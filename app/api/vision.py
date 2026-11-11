@@ -3,6 +3,7 @@ from __future__ import annotations
 import hashlib
 from io import BytesIO
 import json
+import math
 import re
 import time
 from copy import deepcopy
@@ -1345,27 +1346,67 @@ def _vista_point_prompt(
     coordinate_space: str = "screenshot",
 ) -> str:
     candidate_lines = []
+    bound_alias_hints = []
+    bound_button_primary = None
     for candidate in candidates[:8]:
         bbox = _candidate_bbox_for_prompt(candidate, coordinate_transform=coordinate_transform)
-        candidate_lines.append(
+        line = (
             f"- {candidate.candidate_id}: label={candidate.label!r}, role={candidate.role!r}, "
             f"bbox=[{bbox['x']},{bbox['y']},{bbox['w']},{bbox['h']}]"
         )
+        evidence = getattr(candidate.element, "evidence", None)
+        evidence = evidence if isinstance(evidence, dict) else {}
+        binding = evidence.get("current_uia_form_label_binding")
+        if isinstance(binding, dict) and binding.get("label") == candidate.label:
+            raw_name = evidence.get("current_uia_form_control_name")
+            line += f", associated_label={candidate.label!r}, actual_control_name={raw_name!r}"
+            if len(candidates) == 1 and candidate.role == "button" and isinstance(raw_name, str) and raw_name.strip():
+                bound_button_primary = (raw_name.strip(), candidate.label)
+                bound_alias_hints.append(
+                    f"Target constraints: Associated label {candidate.label!r} is separate visible text; "
+                    f"the actual control has role='button', accessibility name={raw_name!r}. "
+                    "This accessibility name may include the field label and current value; "
+                    "it is not necessarily text printed on the button. "
+                    "Locate the button itself, not the printed label."
+                )
+        candidate_lines.append(line)
     candidate_block = "\n".join(candidate_lines) if candidate_lines else "- none"
-    input_only = bool(candidates) and all(
-        candidate.role in {"input", "combobox"} for candidate in candidates
+    from app.operation.recognition.text_match import explicit_target_role, explicit_target_label
+    from app.operation.recognition.control_target import _field_target_label
+
+    target_role = explicit_target_role(goal)
+    # ComboBox 也可能只用于选择；仅明确字段目标可附加输入区域约束。
+    input_only = bool(candidates) and target_role in {None, "input", "field"} and all(
+        candidate.role == "input"
+        or (candidate.role == "combobox" and target_role in {"input", "field"})
+        for candidate in candidates
     )
     # 在主指令中保留字段角色，不能只在后文解释同名标签与输入框的区别。
     model_goal = f"the editable text input field labeled {goal!r}" if input_only else goal
+    explicit_label = (explicit_target_label(goal) or _field_target_label(goal)) if input_only else None
+    if explicit_label is not None:
+        # 标签只取明确原文；原动作与位置语境仍放在服务端会保留的 Goal 内。
+        model_goal = f"the editable text input field labeled {explicit_label!r}. Original instruction: {goal}"
+    elif input_only:
+        from app.operation.recognition.control_target import generic_field_target
+        if generic_field_target(goal):
+            model_goal = f"the editable text input field. Original instruction: {goal}"
+    if bound_button_primary is not None:
+        raw_name, associated_label = bound_button_primary
+        # UIA 名称可能拼接字段标签和当前文件名，不能伪装成可见按钮文案。
+        model_goal = (f"Click the button associated with the visible field label "
+                      f"{associated_label!r}, not the printed label itself. Original instruction: {goal}")
     input_hint = (
         "Target constraints: The target is the editable area of an input field. Locate where text can be entered, "
         "not the printed label, caption, or a text display next to it. The editable area may be empty.\n"
         if input_only else ""
     )
+    bound_label_hint = "\n".join(bound_alias_hints) + ("\n" if bound_alias_hints else "")
     return (
         "Locate the requested GUI target in the screenshot.\n"
         f"Goal: {model_goal}\n"
         f"{input_hint}"
+        f"{bound_label_hint}"
         f"Candidate bboxes are in {coordinate_space} pixel coordinates. Use the candidate list only as context. Return the center point of the actual target.\n"
         "Return normalized 0-1000 coordinates only, preferably as [x, y].\n"
         "Candidates:\n"
@@ -1433,6 +1474,7 @@ def _call_vista_point_prompt(
     timeout_seconds: float,
     max_tokens: int,
     provider_name: str,
+    strict_direct_visual: bool = False,
 ) -> dict[str, Any]:
     endpoint = str(local_config.get("endpoint") or "").strip()
     if not endpoint:
@@ -1452,14 +1494,26 @@ def _call_vista_point_prompt(
         request_timeout_seconds=server_timeout_seconds,
     )
     raw_text = provider._extract_message_text(raw_response).strip()
-    parsed = _parse_vista_point_text(raw_text)
-    processed_point = _vista_point_to_original_pixel(parsed, image_size=image_size)
+    parsed = None
+    try:
+        parsed = _parse_vista_point_text(raw_text, strict_direct_visual=strict_direct_visual)
+        if strict_direct_visual:
+            from app.operation.recognition.direct_visual import validate_direct_point_payload
+            validate_direct_point_payload(parsed, image_size=image_size)
+        processed_point = _vista_point_to_original_pixel(parsed, image_size=image_size)
+    except (ValueError, TypeError, OverflowError) as error:
+        if strict_direct_visual:
+            error.diagnostics = {"provider":provider_name,"model_name":model_name,"attempt_count":1,
+                "model_io":{"prompt":prompt,"raw_text":raw_text,"raw_response":raw_response,
+                    "parsed_model_json":parsed,"parse_error":str(error),"image_path":str(image_path)}}
+        raise
     output_image_size = original_image_size or image_size
     point = (
         _map_vista_processed_point_to_original(
             processed_point,
             original_image_size=output_image_size,
             coordinate_transform=coordinate_transform,
+            strict_direct_visual=strict_direct_visual,
         )
         if coordinate_transform
         else processed_point
@@ -1502,12 +1556,18 @@ def _call_vista_point_prompt(
     }
 
 
-def _parse_vista_point_text(raw_text: str) -> dict[str, Any]:
+def _parse_vista_point_text(raw_text: str, *, strict_direct_visual: bool = False) -> dict[str, Any]:
     text = raw_text.strip()
     parsed: Any
     try:
-        parsed = json.loads(text)
+        if strict_direct_visual:
+            from app.vision.recognition_source import _unique_object, _invalid_constant
+            parsed = json.loads(text, object_pairs_hook=_unique_object, parse_constant=_invalid_constant)
+        else:
+            parsed = json.loads(text)
     except Exception:
+        if strict_direct_visual:
+            raise ValueError("direct_visual_model_point_json_invalid") from None
         start = text.find("[")
         end = text.find("]", start + 1)
         if start < 0 or end < 0:
@@ -1515,7 +1575,7 @@ def _parse_vista_point_text(raw_text: str) -> dict[str, Any]:
         parsed = json.loads(text[start : end + 1])
     if isinstance(parsed, dict):
         if parsed.get("point") is None and isinstance(parsed.get("raw_text"), str) and parsed.get("raw_text"):
-            nested = _parse_vista_point_text(str(parsed["raw_text"]))
+            nested = _parse_vista_point_text(str(parsed["raw_text"]), strict_direct_visual=strict_direct_visual)
             nested["wrapped_unparsed_payload"] = parsed
             return nested
         point = parsed.get("point") if isinstance(parsed.get("point"), dict) else parsed
@@ -1542,10 +1602,19 @@ def _parse_vista_point_text(raw_text: str) -> dict[str, Any]:
         raise ValueError(f"Unsupported VISTA point payload: {raw_text[:200]}")
     if x is None or y is None:
         raise ValueError(f"VISTA point payload missing x/y: {raw_text[:200]}")
-    return {
+    if strict_direct_visual and (type(x) not in {int, float} or type(y) not in {int, float}):
+        raise ValueError("direct_visual_model_point_numbers_required")
+    result = {
         "contract_version": "vista_point_v1",
         "point": {"x": float(x), "y": float(y), "coordinate_space": space},
     }
+    if isinstance(parsed, dict):
+        for key in ("confidence", "status"):
+            if key in parsed:
+                result[key] = parsed[key]
+            elif isinstance(parsed.get("point"), dict) and key in parsed["point"]:
+                result[key] = parsed["point"][key]
+    return result
 
 
 def _vista_point_to_original_pixel(parsed: dict[str, Any], *, image_size: ImageSize) -> dict[str, int]:
@@ -1725,33 +1794,37 @@ def _expand_bbox_roi(
     image_size: ImageSize,
     padding: int,
     min_size: int,
+    min_width: int | None = None,
+    min_height: int | None = None,
 ) -> dict[str, int]:
     width = int(image_size.width)
     height = int(image_size.height)
+    minimum_width = max(min_size, min_width or min_size)
+    minimum_height = max(min_size, min_height or min_size)
     x1 = int(bbox["x"]) - int(padding)
     y1 = int(bbox["y"]) - int(padding)
     x2 = int(bbox["x"]) + int(bbox["w"]) + int(padding)
     y2 = int(bbox["y"]) + int(bbox["h"]) + int(padding)
-    if x2 - x1 < min_size:
-        extra = min_size - (x2 - x1)
+    if x2 - x1 < minimum_width:
+        extra = minimum_width - (x2 - x1)
         x1 -= extra // 2
         x2 += extra - extra // 2
-    if y2 - y1 < min_size:
-        extra = min_size - (y2 - y1)
+    if y2 - y1 < minimum_height:
+        extra = minimum_height - (y2 - y1)
         y1 -= extra // 2
         y2 += extra - extra // 2
     x1 = max(0, min(width - 1, x1))
     y1 = max(0, min(height - 1, y1))
     x2 = max(x1 + 1, min(width, x2))
     y2 = max(y1 + 1, min(height, y2))
-    if x2 - x1 < min_size and width >= min_size:
-        shift = min(min_size - (x2 - x1), x1)
+    if x2 - x1 < minimum_width and width >= minimum_width:
+        shift = min(minimum_width - (x2 - x1), x1)
         x1 -= shift
-        x2 = min(width, x1 + min_size)
-    if y2 - y1 < min_size and height >= min_size:
-        shift = min(min_size - (y2 - y1), y1)
+        x2 = min(width, x1 + minimum_width)
+    if y2 - y1 < minimum_height and height >= minimum_height:
+        shift = min(minimum_height - (y2 - y1), y1)
         y1 -= shift
-        y2 = min(height, y1 + min_size)
+        y2 = min(height, y1 + minimum_height)
     return {"x": x1, "y": y1, "w": x2 - x1, "h": y2 - y1}
 
 
@@ -1764,6 +1837,7 @@ def _prepare_vista_candidate_roi_image(
     padding: int,
     min_size: int,
     roi_source: str,
+    uia_snapshot: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     if not candidates:
         raise ValueError("PathGraph candidate ROI refine requires at least one candidate")
@@ -1772,11 +1846,52 @@ def _prepare_vista_candidate_roi_image(
     y1 = min(int(item["y"]) for item in bboxes)
     x2 = max(int(item["x"]) + int(item["w"]) for item in bboxes)
     y2 = max(int(item["y"]) + int(item["h"]) for item in bboxes)
+    small_text_context = (roi_source == "current_uia_candidate_v1" and len(candidates) == 1
+        and candidates[0].role == "input" and 64 <= x2 - x1 <= 512 and 16 <= y2 - y1 <= 32)
+    selection_context = (roi_source == "current_uia_candidate_v1" and len(candidates) == 1
+        and candidates[0].role in {"checkbox", "radio", "combobox", "listitem"}
+        and 0 < x2 - x1 <= (512 if candidates[0].role in {"combobox", "listitem"} else 64) and 0 < y2 - y1 <= 64)
+    wide_form_context = (roi_source == "current_uia_candidate_v1" and len(candidates) == 1
+        and candidates[0].role in {"input", "combobox", "listitem"}
+        and 512 < x2 - x1 and 0 < y2 - y1 <= 64)
+    button_evidence = getattr(candidates[0].element, "evidence", None) or {}
+    button_binding = button_evidence.get("current_uia_form_label_binding") or {}
+    bound_button_context = (roi_source == "current_uia_candidate_v1" and len(candidates) == 1
+        and candidates[0].role == "button" and 0 < x2 - x1 <= 1024 and 0 < y2 - y1 <= 96
+        and button_binding.get("label") == candidates[0].label and button_binding.get("bbox") == bboxes[0])
+    context_labels = 0
+    context_min_width = context_min_height = None
+    if selection_context or small_text_context:
+        # 小控件的标签常在框外；只扩展模型上下文，绝不改候选框或赋予点击许可。
+        target = dict(x=x1, y=y1, w=x2-x1, h=y2-y1)
+        snapshot = uia_snapshot or {}
+        label_key = lambda value: " ".join(str(value or "").casefold().split()).rstrip(":：")
+        for control in snapshot.get("controls", []) if snapshot.get("scan_complete") is True and snapshot.get("truncated") is not True else []:
+            box = control.get("bbox") or {}
+            if (control.get("control_type") != "Text" or control.get("visible") is not True
+                    or label_key(control.get("name")) != label_key(candidates[0].label)
+                    or not all(type(box.get(key)) is int for key in ("x", "y", "w", "h"))
+                    or box["w"] <= 0 or box["h"] <= 0):
+                continue
+            gap_x = max(target["x"] - box["x"] - box["w"], box["x"] - target["x"] - target["w"], 0)
+            gap_y = max(target["y"] - box["y"] - box["h"], box["y"] - target["y"] - target["h"], 0)
+            left, top = min(x1, box["x"]), min(y1, box["y"])
+            right, bottom = max(x2, box["x"]+box["w"]), max(y2, box["y"]+box["h"])
+            if gap_x <= 192 and gap_y <= 48 and right-left+2*padding <= 768 and bottom-top+2*padding <= 256:
+                x1, y1, x2, y2 = left, top, right, bottom
+                context_labels += 1
+        context_min_width = 320 if context_labels else min(768, max(320, target["w"]+384))
+        context_min_height = 128
+    # 已唯一绑定的按钮只给实际控件像素，避免把框外字段标题作为按钮文案定位。
+    if bound_button_context:
+        padding, min_size = 0, 1
     roi = _expand_bbox_roi(
         {"x": x1, "y": y1, "w": x2 - x1, "h": y2 - y1},
         image_size=image_size,
         padding=padding,
         min_size=min_size,
+        min_width=context_min_width,
+        min_height=context_min_height,
     )
     preserve_full_resolution = _vista_union_roi_requires_full_resolution(
         roi,
@@ -1794,6 +1909,25 @@ def _prepare_vista_candidate_roi_image(
         processed_width = crop_width
         processed_height = crop_height
         strategy = "pathgraph_union_full_screen_preserve_resolution"
+    elif bound_button_context:
+        scale = max(1.0, min(3.0, 96.0 / crop_height, 2048.0 / crop_width))
+        processed_width = max(1, int(round(crop_width * scale)))
+        processed_height = max(1, int(round(crop_height * scale)))
+        strategy = "current_bound_button_control_pixels"
+    elif selection_context or small_text_context:
+        # 首次定位即提高小控件像素尺寸；仅缩放有界裁图，原目标框与门控不变。
+        scale = min(3.0, max(1.0, 40.0 / min(bboxes[0]["w"], bboxes[0]["h"])))
+        processed_width = max(1, int(round(crop_width * scale)))
+        processed_height = max(1, int(round(crop_height * scale)))
+        strategy = "current_selection_control_context_upscale" if scale > 1.0 else "current_selection_control_context_preserve_pixels"
+        if small_text_context:
+            strategy = "current_small_text_field_context_upscale" if scale > 1.0 else "current_small_text_field_context_preserve_pixels"
+    elif wide_form_context:
+        # 细长字段缩到 448 宽会把文字和行高压扁；保留原像素，仅在有界预算内放大。
+        scale = max(1.0, min(3.0, 40.0 / bboxes[0]["h"], 2048.0 / longest))
+        processed_width = max(1, int(round(crop_width * scale)))
+        processed_height = max(1, int(round(crop_height * scale)))
+        strategy = "current_wide_form_control_preserve_pixels"
     elif max_edge > 0 and longest > max_edge:
         scale = float(max_edge) / float(longest)
         processed_width = max(1, int(round(crop_width * scale)))
@@ -1840,6 +1974,13 @@ def _prepare_vista_candidate_roi_image(
         "locate_strategy": "pathgraph_candidate_roi_refine",
         "roi_source": roi_source,
         "roi_padding_px": int(padding),
+        **({"context_reason": "current_bound_button_control_pixels", "control_upscale_factor": scale}
+           if bound_button_context else {}),
+        **({"context_reason": "small_text_field_label_context" if small_text_context else "selection_control_label_context", "context_label_count": context_labels,
+            "small_control_pixels_preserved": scale == 1.0, "small_control_upscale_factor": scale,
+            "small_control_min_dimension_px": 40, "small_control_upscale_limit": 3.0} if selection_context or small_text_context else {}),
+        **({"context_reason": "wide_thin_form_control_pixels", "control_pixels_preserved": True,
+            "control_upscale_factor": scale} if wide_form_context else {}),
         "max_edge": max_edge,
         "full_resolution_preserved": preserve_full_resolution,
         "full_resolution_reason": "ambiguous_union_roi_covers_large_screen_fraction" if preserve_full_resolution else None,
@@ -1999,10 +2140,21 @@ def _map_vista_processed_point_to_original(
     *,
     original_image_size: ImageSize,
     coordinate_transform: dict[str, Any] | None,
+    strict_direct_visual: bool = False,
 ) -> dict[str, int]:
     transform = coordinate_transform if isinstance(coordinate_transform, dict) else {}
     origin = transform.get("origin_original") if isinstance(transform.get("origin_original"), dict) else {}
     scale = transform.get("scale_processed_to_original") if isinstance(transform.get("scale_processed_to_original"), dict) else {}
+    if strict_direct_visual:
+        # 严格执行路线不能用缺失、非有限比例或截断掩盖坐标映射错误。
+        values = [origin.get("x"), origin.get("y"), scale.get("x"), scale.get("y")]
+        if (any(type(value) not in {int, float} or not math.isfinite(value) for value in values)
+                or min(values[:2]) < 0 or min(values[2:]) <= 0):
+            raise ValueError("direct_visual_coordinate_transform_invalid")
+        mapped = {axis: round(origin[axis] + point[axis] * scale[axis]) for axis in ("x", "y")}
+        if not (0 <= mapped["x"] < original_image_size.width and 0 <= mapped["y"] < original_image_size.height):
+            raise ValueError("direct_visual_coordinate_transform_invalid")
+        return mapped
     x = round(float(origin.get("x") or 0) + float(point.get("x") or 0) * float(scale.get("x") or 1.0))
     y = round(float(origin.get("y") or 0) + float(point.get("y") or 0) * float(scale.get("y") or 1.0))
     return {
@@ -2044,6 +2196,9 @@ def _vista_direct_grounding_options(request: VisionRecognitionPlanRequestModel) 
 
 
 def _vista_direct_prompt(goal: str, control_target: dict[str, Any] | None = None, semantic_action: str | None = None) -> str:
+    focus_instruction = (' Return a suitable focus point in the interior of the editable field, '
+                         'away from its borders; not the search/action button and not merely '
+                         'the placeholder text glyphs.')
     if semantic_action == "fill_field":
         label = control_target["label"] if control_target is not None else goal
         return (f'Locate the editable text field for "{label}". Return a suitable focus point '
@@ -2052,8 +2207,14 @@ def _vista_direct_prompt(goal: str, control_target: dict[str, Any] | None = None
     if control_target is not None:
         from app.operation.recognition.control_target import validate_control_target
         target = validate_control_target(control_target)
-        return f'Locate the exact visible {target["role"]} "{target["label"]}". {goal}'
+        return (f'Locate the exact visible {target["role"]} "{target["label"]}". {goal}'
+                + (focus_instruction if target["role"] == "input" else ""))
     from app.operation.recognition.text_match import explicit_target_label, explicit_word_target
+    from app.operation.recognition.control_target import _field_target_label
+    from app.core.local_text_focus import has_local_text_focus
+    # 点击输入框与填写共享内部聚焦语义；保留完整目标，不把框内单词或按钮改成字段。
+    if explicit_word_target(goal) is None and (has_local_text_focus() or _field_target_label(goal) is not None):
+        return goal + focus_instruction
     from app.operation.recognition.candidate_ranker import _goal_label_match
     label = explicit_target_label(goal)
     if label and not explicit_word_target(goal) and _goal_label_match(goal, [label], negated=False):
@@ -2066,6 +2227,18 @@ def _vista_direct_prompt(goal: str, control_target: dict[str, Any] | None = None
     if lowered.startswith(("click ", "locate ", "press ", "tap ")) or text.startswith(("点击", "定位", "选择", "打开")):
         return text
     return f"Click {text}"
+
+
+def _field_focus_uses_full_context(goal, control_target=None):
+    """聚焦字段保留整图语境，不把位置描述重新解释为局部裁图中的另一个字段。"""
+    from app.operation.recognition.control_target import _field_target_label
+    from app.operation.recognition.text_match import explicit_word_target
+    if explicit_word_target(goal) is not None:
+        return False
+    if control_target is not None:
+        return control_target.get("role") == "input"
+    from app.core.local_text_focus import has_local_text_focus
+    return has_local_text_focus() or _field_target_label(goal) is not None
 
 
 def _bbox_around_point(point: dict[str, int], *, image_size: ImageSize, size: int) -> dict[str, int]:
@@ -2329,6 +2502,45 @@ def _corroborate_vista_direct_point(
     return result
 
 
+def _vista_direct_composite_field_candidate(*, image_path, image_size, goal, point, source_candidate,
+                                           fast_inventory):
+    """明确聚焦能力只解析同帧复合字段，不改变原点击策略或授予权限。"""
+    from app.agent.windows_text_field_reader import TextFieldReadError
+    from app.operation.recognition.composite_field_target import resolve_composite_field_target, EVIDENCE_KEY
+    from app.operation.screen_inventory.builder import _action_from_uia
+    from app.operation.recognition.candidate_ranker import _page_element_from_screen_inventory_action
+
+    try:
+        resolved, reason = resolve_composite_field_target(fast_inventory, image_path=image_path,
+            image_size=image_size.to_dict(), point=point)
+    except TextFieldReadError as error:
+        source_candidate.element.evidence["text_field_diagnostic"] = error.to_reference()
+        return None, None, error.reason_code
+    except ValueError as error:
+        return None, None, str(error)
+    if resolved is None:
+        return None, None, reason
+    control = resolved.pop("control")
+    action = _action_from_uia(control, source_index=0)
+    action["click_point"] = dict(resolved["point"])
+    element = _page_element_from_screen_inventory_action(action, index=0, goal=goal)
+    element.evidence[EVIDENCE_KEY] = resolved
+    ranked = rank_candidates(CandidateRankRequest(goal=goal, page_structure=PageStructure(
+        image_size=image_size, screen_summary="current composite field child", state_guess=None,
+        elements=[element], texts=[]), top_k=1)).candidates
+    if len(ranked) != 1 or not ranked[0].eligible or not ranked[0].element.interaction_policy.allowed:
+        return None, None, "composite_field_current_candidate_not_eligible"
+    candidate = ranked[0]
+    candidate.refined_bbox = dict(control["bbox"])
+    candidate.bbox_refine_reason = "current_composite_field_child_bbox"
+    local = LocalGroundingCandidateResult(candidate_id=candidate.candidate_id, element_id=candidate.element_id,
+        status="grounded", crop_path=None, crop_bbox=dict(control["bbox"]),
+        refined_click_point=dict(resolved["point"]), coordinate_source="current_composite_field_child_center",
+        confidence=0.9, matched_text=None, matched_text_bbox=None,
+        reasons=["current_composite_field_child_geometry", "live_focus_and_readback_required"])
+    return candidate, local, None
+
+
 def _vista_direct_editable_candidate(*, image_path, image_size, goal, point, source_candidate,
                                      uia_snapshot, app_name, control_target=None):
     """填写语义从完整本帧树选真实字段，再用框内 OCR 排序；不提升合成框。"""
@@ -2383,12 +2595,92 @@ def _vista_direct_editable_candidate(*, image_path, image_size, goal, point, sou
     return candidate, local, None
 
 
+def _generic_page_field_primary_candidate(*, goal, target_text, control_target, fast_inventory, image_size):
+    """显式网页范围只从当前完整树的真实祖先关系取唯一字段，不猜名称或排名第一项。"""
+    from app.operation.recognition.control_target import generic_field_target, uia_control_has_text_entry_patterns
+
+    page_scope = re.search(r"\b(?:of|in|on)\s+(?:the\s+)?web\s*page\b", goal, re.I)
+    if (not generic_field_target(goal, control_target=control_target, target_text=target_text)
+            or page_scope is None or re.search(r"\b(?:not|except)\s*$", goal[:page_scope.start()], re.I)
+            or fast_inventory.get("status") != "ready"):
+        return None
+    raw = fast_inventory.get("raw_uia_snapshot") or {}
+    reading = fast_inventory.get("screen_reading") or {}
+    layer = (reading.get("source_layers") or {}).get("windows_uia") or {}
+    chrome = raw.get("browser_chrome_scope") or {}
+    window = raw.get("window") or {}
+    if (any(scope.get("status") != "ok" or scope.get("scan_complete") is not True
+            or scope.get("truncated") is not False for scope in (raw, layer, chrome))
+            or raw.get("scan_scope", "bound_window") != "bound_window"
+            or chrome.get("scan_scope") != "browser_chrome"
+            or str(window.get("process_name")).casefold() not in {"msedge.exe", "chrome.exe", "chromium.exe"}
+            or any(type(window.get(key)) is not int or window[key] <= 0
+                   or (chrome.get("window") or {}).get(key) != window[key] for key in ("handle", "process_id"))):
+        return None
+    controls = raw.get("controls") or []
+    if not all(isinstance(c, dict) for c in controls):
+        return None
+    documents = [c for c in controls if c.get("control_type") == "Document"]
+    if (len(documents) != 1 or not documents[0].get("control_id")
+            or documents[0].get("visible") is not True or documents[0].get("enabled") is not True):
+        return None
+    document = documents[0]
+    fields = [c for c in controls if uia_control_has_text_entry_patterns(c)
+              and c.get("visible") is True and c.get("enabled") is True]
+    page_fields = []
+    for field in fields:
+        if not field.get("control_id") or sum(c.get("control_id") == field["control_id"] for c in controls) != 1:
+            return None
+        if document["control_id"] in (field.get("ancestor_control_ids") or []):
+            page_fields.append(field)
+            continue
+        # 祖先缺失不能充当网页外证据；只允许同帧外壳树中原身份、原几何均一致的字段。
+        identity_keys = ("runtime_id", "control_type", "bbox", "patterns")
+        if not field.get("runtime_id") or sum(all(c.get(k) == field.get(k) for k in identity_keys)
+                for c in chrome.get("controls", []) if isinstance(c, dict)) != 1:
+            return None
+    if len(page_fields) != 1:
+        return None
+    field = page_fields[0]
+    if sum(c.get("control_id") == document["control_id"] for c in controls) != 1:
+        return None
+    bbox = field.get("bbox") or {}
+    docbox = document.get("bbox") or {}
+    if (not all(type(box.get(k)) is int for box in (bbox, docbox) for k in ("x", "y", "w", "h"))
+            or any(box[k] <= 0 for box in (bbox, docbox) for k in ("w", "h"))
+            or bbox["x"] < max(0, docbox["x"]) or bbox["y"] < max(0, docbox["y"])
+            or bbox["x"] + bbox["w"] > min(image_size.width, docbox["x"] + docbox["w"])
+            or bbox["y"] + bbox["h"] > min(image_size.height, docbox["y"] + docbox["h"])):
+        return None
+    inventory = fast_inventory.get("screen_inventory") or {}
+    actions = [a for a in inventory.get("available_actions", []) if isinstance(a, dict)
+               and a.get("source") == "windows_uia.controls" and a.get("source_id") == field["control_id"]]
+    if len(actions) != 1 or actions[0].get("bbox") != bbox:
+        return None
+    ranked = rank_candidates(CandidateRankRequest(goal=goal,
+        page_structure=PageStructure(image_size=image_size, screen_summary="current page field scope",
+                                     state_guess=None, elements=[], texts=[]),
+        top_k=1, screen_reading={**reading, "screen_inventory": {**inventory, "available_actions": actions}}))
+    if len(ranked.candidates) != 1:
+        return None
+    candidate = ranked.candidates[0]
+    if (not candidate.eligible or not candidate.element.interaction_policy.allowed
+            or candidate.role not in {"input", "combobox"} or _candidate_bbox(candidate) != bbox):
+        return None
+    candidate.element.evidence["current_generic_page_field_scope"] = {
+        "document_control_id": document["control_id"], "field_control_id": field["control_id"],
+        "source": "current_uia_document_ancestry", "matching_field_count": 1}
+    return candidate
+
+
 def _vista_direct_current_uia_identity(
     *, goal: str, target_text: str | None, control_target: dict[str, Any] | None = None, point: dict[str, int],
     fast_inventory: dict[str, Any], candidates: list[RecognitionCandidate],
 ) -> tuple[RecognitionCandidate | None, str | None]:
     """以本次截图模型点和原始 UIA 树共同确认身份，不用列表顺序或旧坐标消歧。"""
-    from app.operation.recognition.control_target import uia_action_identity_matches, generic_field_target
+    from app.operation.recognition.control_target import (
+        uia_action_identity_matches, uia_control_is_action_identity, uia_form_label, uia_point_form_role_matches,
+        generic_field_target, _field_target_label)
 
     field_target = generic_field_target(goal, control_target=control_target, target_text=target_text)
 
@@ -2422,15 +2714,35 @@ def _vista_direct_current_uia_identity(
         control for control in uia.get("controls", [])
         if uia_action_identity_matches(control, goal=goal, control_target=control_target, target_text=target_text)
     ]
-    if not matches:
-        return None, "control_target_current_uia_missing" if control_target is not None else None
     point_matches = [
         control for control in matches
         if point_hits(control)
     ]
+    point_form_role = False
+    if not point_matches and uia.get("scan_complete") is True and fast_inventory.get("uia_scan_complete") is True:
+        # 页内标题可在语义排序中压过无名控件；只让同帧点位下唯一真实表单控件证明自身身份。
+        action_hits = [control for control in uia.get("controls", [])
+            if point_hits(control) and uia_control_is_action_identity(control)]
+        form_hits = [control for control in uia.get("controls", [])
+            if point_hits(control) and control.get("visible") is True and control.get("enabled") is True
+            and uia_point_form_role_matches(control, goal=goal, control_target=control_target,
+                                             target_text=target_text)]
+        if len(form_hits) == 1 and len(action_hits) == 1:
+            matches = form_hits
+            point_matches = form_hits
+            point_form_role = True
+        elif form_hits and len(action_hits) > 1:
+            return None, "vista_direct_current_uia_identity_ambiguous"
+    if not matches:
+        if control_target is not None:
+            return None, "control_target_current_uia_missing"
+        if field_target and uia.get("scan_complete") is True:
+            return None, "generic_field_current_uia_point_missing"
+        # 命名字段缺失是目标解析失败，不能以模型点周围的合成按钮替代。
+        return None, "named_field_current_uia_missing" if _field_target_label(goal) else None
     if field_target and not point_matches:
-        # 角色相同不等于精确标签相同；框外地址栏等字段不能否定当前视觉点。
-        return None, None
+        # 完整当前树已证明模型点未命中字段，不能用该点周围的合成按钮替代字段。
+        return None, "generic_field_current_uia_point_missing" if uia.get("scan_complete") is True else None
     if len(matches) > 1 and len(point_matches) != 1:
         return None, "vista_direct_current_uia_identity_ambiguous"
     control = point_matches[0] if point_matches else matches[0]
@@ -2444,7 +2756,7 @@ def _vista_direct_current_uia_identity(
     ) != 1:
         return None, "vista_direct_current_uia_identity_not_eligible"
     pool = candidates
-    if len(matches) > 1 or field_target:
+    if len(matches) > 1 or field_target or point_form_role:
         # 原 ranker 在模型点产生前正确拒绝了同名多项；现仅重排当前点唯一命中的 source_id。
         screen_reading = fast_inventory.get("screen_reading") or {}
         inventory = fast_inventory.get("screen_inventory") or {}
@@ -2472,7 +2784,10 @@ def _vista_direct_current_uia_identity(
     exact_candidates = [
         candidate for candidate in pool
         if candidate.eligible and candidate.element.interaction_policy.allowed
-        and label_key(candidate.label) == label_key(control.get("name"))
+        and (point_form_role and (candidate.element.evidence.get("screen_inventory_action") or {}).get("bbox") == control.get("bbox")
+             or label_key(candidate.label) == label_key(control.get("name"))
+             or (label_key(candidate.label) == label_key(uia_form_label(control))
+                 and (candidate.element.evidence.get("screen_inventory_action") or {}).get("bbox") == control.get("bbox")))
         and (control_target is None or control_target["role"] == "control" or candidate.role == control_target["role"])
         and isinstance(candidate.element.evidence.get("screen_inventory_action"), dict)
         and candidate.element.evidence["screen_inventory_action"].get("source") == "windows_uia.controls"
@@ -2481,6 +2796,12 @@ def _vista_direct_current_uia_identity(
     ]
     if len(exact_candidates) != 1:
         return None, "vista_direct_current_uia_identity_not_eligible"
+    if point_form_role:
+        exact_candidates[0].element.evidence["current_uia_point_form_role"] = {
+            "source": "current_screenshot_vista_point_and_uia_form_role_v1",
+            "point": dict(point), "control_id": control_id,
+            "control_type": control.get("control_type"), "bbox": dict(control["bbox"]),
+        }
     if len(matches) > 1:
         exact_candidates[0].element.evidence["current_uia_point_disambiguation"] = {
             "source": "current_screenshot_vista_point_and_uia_bbox_v1",
@@ -2554,8 +2875,12 @@ def _execute_fast_inventory_from_uia(
             max_controls = max(1, min(int(options.get("max_controls")), HARD_UIA_MAX_CONTROLS))
         except (TypeError, ValueError):
             max_controls = HARD_UIA_MAX_CONTROLS
+    from app.operation.recognition.control_target import explicit_menu_item_goal, explicit_browser_navigation_goal
+    chrome_goal = (explicit_browser_navigation_goal(goal)
+        and all((metadata or {}).get(key) is None for key in ("task_plan_target", "control_target")))
     try:
-        uia_snapshot = uia_provider.snapshot_bound_window(max_controls=max_controls)
+        uia_snapshot = uia_provider.snapshot_bound_window(max_controls=max_controls,
+            **({"browser_chrome_only": True} if chrome_goal else {}))
     except Exception as exc:
         return {
             "contract_version": "execute_fast_inventory_v1",
@@ -2565,9 +2890,8 @@ def _execute_fast_inventory_from_uia(
             "error": str(exc),
         }
     # 明确菜单动作只使用同一窗口中完整采集的唯一菜单；整页截断事实仍保留。
-    from app.operation.recognition.control_target import explicit_menu_item_goal, explicit_browser_navigation_goal
     chrome = uia_snapshot.get("browser_chrome_scope") or {}
-    if (explicit_browser_navigation_goal(goal) and chrome.get("status") == "ok"
+    if (chrome_goal and chrome.get("status") == "ok"
             and chrome.get("scan_scope") == "browser_chrome" and chrome.get("scan_complete") is True
             and chrome.get("truncated") is False
             and chrome.get("window", {}).get("handle") == uia_snapshot.get("window", {}).get("handle")
@@ -2576,7 +2900,7 @@ def _execute_fast_inventory_from_uia(
                         "parent_scan_visited_count": uia_snapshot.get("scan_visited_count")}
     menu_goal = explicit_menu_item_goal(goal)
     scopes = uia_snapshot.get("menu_scopes") or []
-    if menu_goal and len(scopes) == 1:
+    if not (metadata or {}).get("task_plan_target") and menu_goal and len(scopes) == 1:
         scope = scopes[0]
         root = (scope.get("controls") or [{}])[0]
         if (scope.get("status") == "ok" and scope.get("scan_complete") is True
@@ -2707,6 +3031,15 @@ def _recognition_plan_from_vista_point(
     from app.operation.recognition.control_target import validate_control_target, uia_control_is_action_identity
     raw_target = (request.metadata or {}).get("control_target")
     control_target = validate_control_target(raw_target) if raw_target is not None else None
+    from app.execution.task_plan_target import (validate_task_plan_control_target, resolve_current_uia_target,
+        task_plan_visual_goal, validate_task_plan_visual_selection)
+    structured_target = (request.metadata or {}).get("task_plan_target")
+    if structured_target is not None:
+        structured_target = validate_task_plan_control_target(structured_target)
+        if (control_target is not None or seeded_candidate is not None or path_graph_recall.get("candidates")
+                or isinstance(observe_reuse.get("screen_inventory"), dict)
+                or ((request.metadata or {}).get("visual_asset_recall") or {}).get("matches")):
+            raise ValueError("task_plan_target_requires_fresh_recognition")
     if control_target is not None and (
         seeded_candidate is not None or path_graph_recall.get("candidates")
         or isinstance(observe_reuse.get("screen_inventory"), dict)
@@ -2822,8 +3155,41 @@ def _recognition_plan_from_vista_point(
     # 全新空白字段也使用本次 UIA；唯一性在合并和截断前检查，不复用旧坐标。
     current_uia_primary = False
     current_uia_literal_identity = False
+    current_uia_generic_page_field = False
+    structured_resolution = None
+    structured_primary = None
+    if structured_target is not None:
+        structured_resolution = resolve_current_uia_target(structured_target,
+            capture=(request.metadata or {}).get("task_plan_capture"),
+            snapshot=fast_inventory.get("raw_uia_snapshot") or fast_inventory)
+        if structured_resolution["status"] == "matched":
+            actions = [item for item in (screen_inventory or {}).get("available_actions", [])
+                if item.get("source") == "windows_uia.controls"
+                and item.get("source_id") == structured_resolution["control_id"]
+                and item.get("bbox") == structured_resolution["bbox"]]
+            if len(actions) != 1:
+                raise ValueError("task_plan_target_uia_candidate_unavailable")
+            focused_reading = {**screen_reading_from_fast_inventory,
+                "screen_inventory": {**screen_inventory, "available_actions": actions}}
+            focused = rank_candidates(CandidateRankRequest(goal=goal,
+                page_structure=PageStructure(image_size=input_image_size, screen_summary="current structured UIA target",
+                    state_guess=request.state_hint, elements=[], texts=[]), top_k=1,
+                state_hint=request.state_hint, screen_reading=focused_reading))
+            exact = [item for item in focused.candidates
+                if item.element.evidence.get("screen_inventory_action", {}).get("source_id") == structured_resolution["control_id"]
+                and item.element.bbox.to_dict() == structured_resolution["bbox"]]
+            if len(exact) != 1:
+                raise ValueError("task_plan_target_uia_candidate_unavailable")
+            structured_primary = structured_resolution
+            candidates = exact
+            current_uia_primary = True
+            candidates[0].element.click_point = dict(structured_primary["click_point"])
+            candidates[0].element.evidence["task_plan_current_uia_target"] = dict(structured_primary)
+        else:
+            # 回到视觉也不能丢弃调用方显式语义；原提示和后续门禁都保留这些约束。
+            goal = task_plan_visual_goal(goal, structured_target)
     from app.operation.recognition.native_edit_target import native_edit_primary_point
-    native_edit_primary = native_edit_primary_point(fast_inventory, goal=goal,
+    native_edit_primary = None if structured_target is not None else native_edit_primary_point(fast_inventory, goal=goal,
         image_path=image_path, image_size=input_image_size.to_dict(), control_target=control_target,
         target_text=request.metadata.get("target_text") or request.metadata.get("observed_text"))
     if native_edit_primary and not candidates:
@@ -2841,24 +3207,31 @@ def _recognition_plan_from_vista_point(
     else:
         native_edit_primary = None
     from app.operation.recognition.text_match import explicit_target_label, explicit_target_role, explicit_word_target
-    from app.operation.recognition.control_target import uia_action_identity_matches
-    literal_label = explicit_target_label(goal)
+    from app.operation.recognition.control_target import uia_action_identity_matches, uia_form_label, _field_target_label
+    explicit_label = explicit_target_label(goal)
+    plain_field_label = _field_target_label(goal) if explicit_label is None else None
+    literal_label = explicit_label or plain_field_label
     literal_identity_diagnostics = {"label": literal_label, "entered": False}
-    if (literal_label and not explicit_word_target(goal) and control_target is None and not candidates
+    if (structured_target is None and literal_label and not explicit_word_target(goal) and control_target is None and not candidates
             and fast_inventory.get("status") == "ready"):
         raw_uia = fast_inventory.get("raw_uia_snapshot") or {}
         literal_identity_diagnostics.update(entered=True, scan_complete=raw_uia.get("scan_complete"),
                                             truncated=raw_uia.get("truncated"))
         def caption_key(value: str) -> str:
             # 只移除按钮末尾的单字母快捷键提示，不改写否定词或任意括号正文。
-            if literal_control_type == "button":
+            if literal_role == "button" or literal_role is None:
                 value = re.sub(r"\s*[（(]&?[a-zA-Z][)）]\s*$", "", value)
             return " ".join(value.casefold().split())
-        literal_role = explicit_target_role(goal)
-        literal_control_type = {"button": "button", "link": "hyperlink", "hyperlink": "hyperlink"}.get(
-            literal_role or "button"
-        )
-        literal_candidate_role = {"button": "button", "hyperlink": "link"}.get(literal_control_type)
+        literal_role = explicit_target_role(goal) or ("input" if plain_field_label else None)
+        literal_control_types = {"button": {"button"}, "link": {"hyperlink"}, "hyperlink": {"hyperlink"},
+            "dropdown": {"combobox"}, "option": {"listitem", "menuitem"},
+            "checkbox": {"checkbox"}, "radio button": {"radiobutton"},
+            "input": {"edit", "textbox", "combobox"}, "field": {"edit", "textbox", "combobox"}}.get(
+                literal_role or "button", set())
+        literal_candidate_roles = {"button": {"button"}, "link": {"link"}, "hyperlink": {"link"},
+            "dropdown": {"combobox"}, "option": {"listitem", "list item", "menu_item"},
+            "checkbox": {"checkbox"}, "radio button": {"radio"},
+            "input": {"input", "combobox"}, "field": {"input", "combobox"}}.get(literal_role or "button", set())
         def outside_capture(control: dict[str, Any]) -> bool:
             # 只排除几何上完全离屏的同名项；部分可见或缺少几何仍参与消歧。
             box = control.get("bbox") or {}
@@ -2869,24 +3242,61 @@ def _recognition_plan_from_vista_point(
             return (box["x"] >= input_image_size.width or box["y"] >= input_image_size.height
                     or box["x"] + box["w"] <= 0 or box["y"] + box["h"] <= 0)
         matches = [control for control in raw_uia.get("controls", [])
-            if str(control.get("control_type") or "").casefold() == literal_control_type
-            and caption_key(str(control.get("name") or "")) == caption_key(literal_label)
+            if str(control.get("control_type") or "").casefold() in literal_control_types
+            and (not plain_field_label or caption_key(uia_form_label(control) or "") == caption_key(literal_label))
+            and (caption_key(str(control.get("name") or "")) == caption_key(literal_label)
+                 or caption_key(uia_form_label(control) or "") == caption_key(literal_label))
             and not outside_capture(control)
             and uia_action_identity_matches(control, goal=goal)]
         literal_identity_diagnostics.update(role=literal_role, match_count=len(matches))
         if (raw_uia.get("scan_complete") is True and raw_uia.get("truncated") is not True
                 and len(matches) == 1 and matches[0].get("visible") is True and matches[0].get("enabled") is True):
             control_id = matches[0].get("control_id")
+            bound_alias = uia_form_label(matches[0])
             exact_candidates = [candidate for candidate in current_uia_candidates
-                if candidate.role == literal_candidate_role and candidate.eligible and candidate.element.interaction_policy.allowed
-                and candidate.element.evidence.get("screen_inventory_action", {}).get("source_id") == control_id]
+                if candidate.role in literal_candidate_roles and candidate.eligible and candidate.element.interaction_policy.allowed
+                and candidate.element.evidence.get("screen_inventory_action", {}).get("source_id") == control_id
+                and (not bound_alias or candidate.element.evidence["screen_inventory_action"].get("bbox") == matches[0].get("bbox"))]
+            if not exact_candidates and bound_alias and isinstance(screen_inventory, dict):
+                # 无名控件可能被全页 top_k 淘汰；只从同帧原动作重排，不改 UIA Name 或几何。
+                actions = [action for action in screen_inventory.get("available_actions", [])
+                    if isinstance(action, dict) and action.get("source") == "windows_uia.controls"
+                    and action.get("source_id") == control_id and action.get("bbox") == matches[0].get("bbox")]
+                if len(actions) == 1:
+                    focused_reading = {**screen_reading_from_fast_inventory,
+                        "screen_inventory": {**screen_inventory, "available_actions": actions}}
+                    focused = rank_candidates(CandidateRankRequest(goal=goal,
+                        page_structure=PageStructure(image_size=input_image_size,
+                            screen_summary="execute fast inventory", state_guess=request.state_hint,
+                            elements=[], texts=[]), top_k=1, state_hint=request.state_hint,
+                        screen_reading=focused_reading))
+                    exact_candidates = [candidate for candidate in focused.candidates
+                        if candidate.role in literal_candidate_roles and candidate.eligible
+                        and candidate.element.interaction_policy.allowed
+                        and candidate.element.evidence.get("screen_inventory_action", {}).get("source_id") == control_id]
+                    if len(exact_candidates) == 1:
+                        current_uia_candidates.append(exact_candidates[0])
+            if len(exact_candidates) == 1 and bound_alias and caption_key(bound_alias) == caption_key(literal_label):
+                bound = exact_candidates[0]
+                bound.label = literal_label
+                bound.element.label = literal_label
+                bound.element.evidence["current_uia_form_label_binding"] = dict(matches[0]["form_label_binding"])
+                bound.element.evidence["current_uia_form_control_name"] = str(matches[0].get("name") or "")
             literal_identity_diagnostics["eligible_candidate_count"] = len(exact_candidates)
             if control_id and len(exact_candidates) == 1:
                 # 首次推理就给模型本帧唯一控件作为定位上下文，不在模型失败后换点兜底。
                 candidates = exact_candidates
                 current_uia_primary = True
                 current_uia_literal_identity = True
-    if ((request.metadata or {}).get("semantic_action") == "fill_field"
+    if not candidates and structured_target is None:
+        page_field = _generic_page_field_primary_candidate(goal=goal, control_target=control_target,
+            target_text=request.metadata.get("target_text") or request.metadata.get("observed_text"),
+            fast_inventory=fast_inventory, image_size=input_image_size)
+        if page_field is not None:
+            candidates = [page_field]
+            current_uia_primary = True
+            current_uia_generic_page_field = True
+    if (structured_target is None and (request.metadata or {}).get("semantic_action") == "fill_field"
             and control_target is None and not candidates
             and fast_inventory.get("status") == "ready" and isinstance(screen_inventory, dict)):
         normalized_goal = re.sub(r"\s+", " ", goal.strip().casefold())
@@ -2933,7 +3343,25 @@ def _recognition_plan_from_vista_point(
     vista_current_uia_near_bbox_reconciled = False
     vista_evaluated_candidate_ids: set[str] = set()
     fast_grounding_identifier_reason: str | None = None
-    if native_edit_primary:
+    current_text_primary = None
+    if ((request.metadata or {}).get("text_focus_route") == "current_uia_primary"
+            and current_uia_literal_identity and len(candidates) == 1
+            and literal_role in {"input", "field"} and not explicit_word_target(goal)
+            and control_target is None and seed_candidate is None and not recalled_candidates_available):
+        from app.operation.recognition.current_text_target import current_text_primary_point
+        current_text_primary = current_text_primary_point(fast_inventory, candidate=candidates[0],
+            image_path=image_path, image_size=input_image_size.to_dict(), literal_label=literal_label)
+    if structured_primary:
+        selected_candidate = candidates[0]
+        selected_candidate.reasons.append("current_unique_structured_uia_target")
+    elif current_text_primary:
+        # 在调用模型之前选择当前字段主路径，绝不在模型拒绝后换点兜底。
+        selected_candidate = candidates[0]
+        selected_candidate.element.click_point = dict(current_text_primary["point"])
+        selected_candidate.element.evidence["current_uia_text_primary"] = {
+            **current_text_primary, "screenshot_sha256": hashlib.sha256(image_path.read_bytes()).hexdigest()}
+        selected_candidate.reasons.append("current_unique_named_text_primary")
+    elif native_edit_primary:
         selected_candidate = candidates[0]
         selected_candidate.reasons.append("current_native_edit_client_primary")
     elif candidates:
@@ -3099,6 +3527,7 @@ def _recognition_plan_from_vista_point(
                     padding=roi_padding,
                     min_size=roi_min_size,
                     roi_source=roi_source,
+                    uia_snapshot=fast_inventory.get("raw_uia_snapshot"),
                 )
             pathgraph_roi_preprocess["roi_policy"] = roi_policy["policy"]
             pathgraph_roi_preprocess["fallback_tier"] = roi_policy["fallback_tier"]
@@ -3135,9 +3564,13 @@ def _recognition_plan_from_vista_point(
             point = vista_payload["point"]
             for candidate in roi_candidates:
                 bbox = candidate.refined_bbox or candidate.element.bbox.to_dict()
-                if _point_inside_map_bbox(point, bbox, padding=0 if current_uia_literal_identity else 8):
+                # 唯一精确字段只校正已复现的两像素边界偏差；实际派发仍在本帧真实框中心。
+                near_exact_field = (current_uia_literal_identity and len(roi_candidates) == 1
+                    and candidate.role in {"input", "combobox"} and min(bbox["w"], bbox["h"]) >= 16
+                    and _point_inside_map_bbox(point, bbox, padding=2))
+                if near_exact_field or _point_inside_map_bbox(point, bbox, padding=0 if current_uia_literal_identity or current_uia_generic_page_field else 8):
                     selected_candidate = candidate
-                    vista_point_inside_selected_bbox = True
+                    vista_point_inside_selected_bbox = _point_inside_map_bbox(point, bbox, padding=0)
                     break
             if (
                 selected_candidate is None
@@ -3156,6 +3589,8 @@ def _recognition_plan_from_vista_point(
                         *selected_candidate.reasons,
                         "vista_point_inside_candidate_bbox"
                         if vista_point_inside_selected_bbox
+                        else "current_uia_exact_field_point_near_boundary"
+                        if current_uia_literal_identity
                         else "seeded_candidate_primary_point_used_after_vista_disagreement",
                     ]
                 )
@@ -3220,6 +3655,8 @@ def _recognition_plan_from_vista_point(
                 coarse_identity = None
                 coarse_identity_error = None
                 coarse_control_proof = None
+                field_focus_full_context = ((request.metadata or {}).get("semantic_action") != "fill_field"
+                    and _field_focus_uses_full_context(goal, control_target))
                 if direct_options.get("refine") is not False:
                     from app.operation.recognition.text_match import explicit_word_target
                     coarse_identity, coarse_identity_error = _vista_direct_current_uia_identity(
@@ -3246,7 +3683,8 @@ def _recognition_plan_from_vista_point(
                         if has_current_control_ocr_binding(probe, local,
                                 fast_inventory.get("raw_uia_snapshot"), hashlib.sha256(image_path.read_bytes()).hexdigest()):
                             coarse_control_proof = deepcopy(probe.element.evidence[EVIDENCE_KEY])
-                if direct_options.get("refine") is not False and coarse_control_proof is None:
+                if (direct_options.get("refine") is not False and coarse_control_proof is None
+                        and not field_focus_full_context):
                     # 本帧粗定位若已命中唯一身份，裁图须包含完整控件，不能从左侧落点截断长标签。
                     if coarse_identity is not None and coarse_identity_error is None:
                         refine_preprocess = _prepare_vista_candidate_roi_image(
@@ -3307,6 +3745,8 @@ def _recognition_plan_from_vista_point(
                     if coarse_control_proof is not None:
                         vista_payload.update(refine_skipped_reason="current_control_ocr_already_grounded",
                                              coarse_control_ocr_binding=coarse_control_proof)
+                    elif field_focus_full_context:
+                        vista_payload.update(refine_skipped_reason="field_focus_preserves_full_image_context")
                 if (_point_in_browser_chrome(vista_payload["point"], image_size=input_image_size, app_name=request.app_name)
                         and (fast_inventory.get("raw_uia_snapshot") or {}).get("scan_scope") != "browser_chrome"):
                     selected_candidate = None
@@ -3391,7 +3831,15 @@ def _recognition_plan_from_vista_point(
         from app.operation.recognition.control_target import generic_field_target
         field_direct = generic_field_target(goal, control_target=control_target,
             target_text=request.metadata.get("target_text") or request.metadata.get("observed_text"))
-        if word_direct:
+        composite_candidate, composite_local, composite_rejection = _vista_direct_composite_field_candidate(
+            image_path=image_path, image_size=input_image_size, goal=goal, point=vista_payload["point"],
+            source_candidate=selected_candidate, fast_inventory=fast_inventory)
+        if composite_candidate is not None or composite_rejection is not None:
+            field_direct = True
+            identity_candidate = composite_candidate
+            editable_direct_local = composite_local
+            vista_direct_identity_rejection = composite_rejection
+        elif word_direct:
             # 单词不是包含它的整块控件；保留文字点给本帧 OCR 定位，不换成输入框中心。
             candidates = [selected_candidate]
             identity_candidate = None
@@ -3409,7 +3857,7 @@ def _recognition_plan_from_vista_point(
                 point=vista_payload["point"], fast_inventory=fast_inventory,
                 candidates=current_uia_candidates,
             )
-        vista_direct_uia_conflict_ids = [] if fill_direct or word_direct else _vista_direct_uia_conflicts(
+        vista_direct_uia_conflict_ids = [] if fill_direct or word_direct or composite_candidate is not None else _vista_direct_uia_conflicts(
             goal=goal,
             target_text=(
                 request.metadata.get("target_text") or request.metadata.get("observed_text")
@@ -3419,6 +3867,18 @@ def _recognition_plan_from_vista_point(
             point=vista_payload["point"],
             candidates=candidates,
         )
+        point_form_role = bool(identity_candidate is not None and
+            identity_candidate.element.evidence.get("current_uia_point_form_role"))
+        if point_form_role and vista_direct_uia_conflict_ids:
+            # 标题虽在目标语句中，却不是点位下的表单控件；仅忽略与点位分离的非表单冲突。
+            conflicting = [candidate for candidate in candidates
+                if candidate.candidate_id in vista_direct_uia_conflict_ids]
+            if (len(conflicting) == len(vista_direct_uia_conflict_ids)
+                    and all(candidate.role not in {"input", "combobox"}
+                        and not _point_inside_map_bbox(vista_payload["point"],
+                            candidate.refined_bbox or candidate.element.bbox.to_dict(), padding=0)
+                        for candidate in conflicting)):
+                vista_direct_uia_conflict_ids = []
         if identity_candidate is not None and not vista_direct_uia_conflict_ids:
             source_candidate = selected_candidate
             reconciled_candidates = [
@@ -3438,6 +3898,9 @@ def _recognition_plan_from_vista_point(
                 # 字段整体目标由模型点与唯一当前字段框确认，不与页面标题和按钮竞争。
                 reconciled_candidates = [identity_candidate]
                 identity_candidate.reasons.append("generic_field_current_uia_geometry_reconciled")
+            if point_form_role:
+                reconciled_candidates = [identity_candidate]
+                identity_candidate.reasons.append("point_form_role_current_uia_geometry_reconciled")
             point_disambiguation = identity_candidate.element.evidence.get("current_uia_point_disambiguation")
             if isinstance(point_disambiguation, dict):
                 excluded_ids = set(point_disambiguation["excluded_control_ids"])
@@ -3485,6 +3948,16 @@ def _recognition_plan_from_vista_point(
             candidates = []
             selected_candidate = None
 
+    if current_uia_generic_page_field and selected_candidate is None:
+        # 主 ROI 只是输入上下文；模型未命中原字段时不能让候选排序冒充模型选择。
+        vista_direct_identity_rejection = "generic_page_field_model_point_unconfirmed"
+        for candidate in candidates:
+            candidate.eligible = False
+            candidate.element.interaction_policy.allowed = False
+            candidate.reasons = _unique_list([*candidate.reasons, vista_direct_identity_rejection])
+        rejected_candidates.extend(candidates)
+        candidates = []
+
     # 明确版本目标必须由当前 UIA、模型点和独立 OCR 共同验证，不能退为合成框或 UIA 中心点。
     if control_target is not None and not vista_direct_identity_reconciled:
         vista_direct_identity_rejection = vista_direct_identity_rejection or "control_target_requires_current_identity"
@@ -3500,6 +3973,28 @@ def _recognition_plan_from_vista_point(
             item for item in screen_inventory_rank_result.rejected if item.candidate_id not in resolved_ids
         )
         rejected_candidates.sort(key=lambda candidate: candidate.score, reverse=True)
+
+    structured_visual_selection = None
+    if structured_target is not None and structured_primary is None:
+        try:
+            if selected_candidate is None or vista_payload is None:
+                raise ValueError("task_plan_target_visual_semantics_unconfirmed")
+            structured_visual_selection = validate_task_plan_visual_selection(structured_target,
+                capture=(request.metadata or {}).get("task_plan_capture"), snapshot=fast_inventory.get("raw_uia_snapshot"),
+                action=selected_candidate.element.evidence.get("screen_inventory_action"),
+                bbox=selected_candidate.element.bbox.to_dict(), point=vista_payload["point"])
+            selected_candidate.element.evidence["task_plan_current_uia_target"] = dict(structured_visual_selection)
+            candidates = [selected_candidate]
+        except ValueError as error:
+            structured_visual_selection = {"status": "rejected", "target": structured_target, "reason": str(error)}
+            vista_error = str(error)
+            for candidate in candidates:
+                candidate.eligible = False
+                candidate.element.interaction_policy.allowed = False
+                candidate.reasons = _unique_list([*candidate.reasons, str(error)])
+            rejected_candidates.extend(candidates)
+            candidates = []
+            selected_candidate = None
 
     vista_unselected_candidate_ids = []
     if (vista_direct_used and selected_candidate is not None and not vista_direct_identity_reconciled
@@ -3527,6 +4022,8 @@ def _recognition_plan_from_vista_point(
         recommended_candidate_id=recommendation.candidate_id if recommendation is not None else None,
         margin_to_second=margin,
         summary={
+            **({"task_plan_target_resolution": structured_resolution} if structured_resolution is not None else {}),
+            **({"task_plan_target_visual_selection": structured_visual_selection} if structured_visual_selection is not None else {}),
             **({"control_target": control_target} if control_target is not None else {}),
             "vista_unselected_candidate_ids": vista_unselected_candidate_ids,
             "returned_count": len(candidates),
@@ -3534,6 +4031,7 @@ def _recognition_plan_from_vista_point(
             "has_recommendation": bool(candidates),
             "path_graph_recall_used": not current_uia_primary,
             "current_uia_primary_candidate_used": current_uia_primary,
+            "current_uia_generic_page_field_primary": current_uia_generic_page_field,
             "current_uia_literal_identity": literal_identity_diagnostics,
             "path_graph_recall_candidate_count": len([item for item in candidates if "path_graph_recall" in item.reasons]),
             "path_graph_recall_selected_count": len([item for item in candidates if "path_graph_recall" in item.reasons]),
@@ -3563,6 +4061,23 @@ def _recognition_plan_from_vista_point(
         },
     )
     grounding_results: list[LocalGroundingCandidateResult] = []
+    if structured_primary and selected_candidate is not None:
+        grounding_results.append(LocalGroundingCandidateResult(
+            candidate_id=selected_candidate.candidate_id, element_id=selected_candidate.element_id,
+            status="grounded", crop_path=None, crop_bbox=structured_primary["bbox"],
+            refined_click_point=dict(structured_primary["click_point"]), coordinate_source="windows_uia",
+            confidence=0.9, matched_text=structured_target["name"], matched_text_bbox=None,
+            reasons=["current_unique_structured_uia_target", "original_action_gate_required",
+                     "task_effect_requires_agent_review"]))
+    if current_text_primary and selected_candidate is not None:
+        grounding_results.append(LocalGroundingCandidateResult(
+            candidate_id=selected_candidate.candidate_id, element_id=selected_candidate.element_id,
+            status="grounded", crop_path=None, crop_bbox=current_text_primary["bbox"],
+            refined_click_point=dict(current_text_primary["point"]),
+            coordinate_source=current_text_primary["coordinate_source"], confidence=0.9,
+            matched_text=literal_label, matched_text_bbox=None,
+            reasons=["current_unique_named_text_geometry", "live_focus_and_readback_required",
+                     "task_effect_requires_agent_review"]))
     if native_edit_primary and selected_candidate is not None:
         grounding_results.append(LocalGroundingCandidateResult(
             candidate_id=selected_candidate.candidate_id, element_id=selected_candidate.element_id,
@@ -3726,8 +4241,8 @@ def _recognition_plan_from_vista_point(
         results=grounding_results,
         recommended_candidate_id=recommended_local_candidate_id,
         summary={
-            "provider": "current_native_edit_client_center" if native_edit_primary else "current_uia_unique_match_v1" if fast_grounding_used else "vista_point_grounding",
-            "output_contract": "native_edit_client_target_v1" if native_edit_primary else "vista_point_v1",
+            "provider": "windows_uia" if structured_primary else "current_uia_named_text_center" if current_text_primary else "current_native_edit_client_center" if native_edit_primary else "current_uia_unique_match_v1" if fast_grounding_used else "vista_point_grounding",
+            "output_contract": "task_plan_current_uia_target_v1" if structured_primary else "current_named_text_target_v1" if current_text_primary else "native_edit_client_target_v1" if native_edit_primary else "vista_point_v1",
             "candidate_count": len(candidates),
             "grounded_count": sum(1 for result in grounding_results if result.status == "grounded"),
             "error": vista_error,
@@ -3758,6 +4273,12 @@ def _recognition_plan_from_vista_point(
         )
     recommended = recommendation.to_dict() if recommendation is not None else None
     model_io = vista_direct_failure_model_io or _vista_model_io_trace(vista_payload, error=vista_error)
+    if structured_primary:
+        model_io = {"contract_version": "model_io_trace_v1", "status": "skipped",
+                    "reason": "current_unique_structured_uia_target", "attempt_count": 0}
+    if current_text_primary:
+        model_io = {"contract_version": "model_io_trace_v1", "status": "skipped",
+                    "reason": "current_unique_named_text_primary", "attempt_count": 0}
     result_payload = {
         "contract_version": "recognition_plan_v1",
         **_mode_payload(request, fallback_contract="recognition_plan_v1"),
@@ -3775,7 +4296,12 @@ def _recognition_plan_from_vista_point(
             grounding=narrow_search_result,
             selected_candidate=selected_candidate,
             current_candidate_source=(
-                "current_uia_unique_match_v1"
+                "windows_uia"
+                if structured_primary
+                else
+                "current_uia_named_text_center"
+                if current_text_primary
+                else "current_uia_unique_match_v1"
                 if fast_grounding_used
                 else "current_uia_vista_grounded_v1"
                 if selected_candidate is not None
@@ -3789,13 +4315,15 @@ def _recognition_plan_from_vista_point(
         "parse_result": {
             "vision_regions": {
                 "contract_version": "vision_regions_v1",
-                "provider": "vista_point_grounding",
+                "provider": "windows_uia" if structured_primary else "current_uia_named_text_center" if current_text_primary else "vista_point_grounding",
                 "image_size": input_image_size.to_dict(),
-                "screen_summary": "VISTA point grounding uses PathGraph recall instead of full-screen region parsing.",
+                "screen_summary": ("Current uniquely matched structured UIA control geometry; no visual model inference."
+                    if structured_primary else "Current uniquely labelled writable control geometry; no visual model inference."
+                    if current_text_primary else "VISTA point grounding uses PathGraph recall instead of full-screen region parsing."),
                 "regions": [],
                 "targets": [],
                 "observers": [],
-                "notes": ["vista_point_grounding_only"],
+                "notes": ["current_unique_structured_uia_target"] if structured_primary else ["current_unique_named_text_primary"] if current_text_primary else ["vista_point_grounding_only"],
             },
             "ocr_result": None,
             "ocr_anchors": observe_reuse.get("ocr_anchors"),
@@ -3812,13 +4340,15 @@ def _recognition_plan_from_vista_point(
         "pre_click_decision": pre_click_decision.to_dict(),
         "verification_plan": {
             "status": "planned_not_executed",
-            "pre_click_checks": [
+            "pre_click_checks": (["current_unique_structured_uia_target", "current_capture_window_geometry",
+                "candidate_policy_allowed", "click_point_inside_candidate_bbox"] if structured_primary else ["current_unique_named_text_geometry", "live_writable_target_identity",
+                "candidate_policy_allowed", "click_point_inside_candidate_bbox"] if current_text_primary else [
                 "path_graph_state_match",
                 "vista_point_inside_candidate_bbox",
                 "vista_direct_point_grounding",
                 "candidate_policy_allowed",
                 "click_point_inside_candidate_bbox",
-            ],
+            ]),
             "post_click_checks": ["ocr_change", "content_change", "focus_or_state_change"],
         },
         "recommended_target": recommended,
@@ -3832,7 +4362,12 @@ def _recognition_plan_from_vista_point(
                 ocr_region_refine_used=False,
             ),
             "vision_provider_used": (
-                "current_native_edit_client_center"
+                "windows_uia"
+                if structured_primary
+                else
+                "current_uia_named_text_center"
+                if current_text_primary
+                else "current_native_edit_client_center"
                 if native_edit_primary
                 else
                 "current_uia_unique_match_v1"
@@ -8218,6 +8753,175 @@ def _path_bbox_conflicts(observed: dict[str, Any], ai_candidate: dict[str, Any])
 
 
 
+def _recognition_plan_direct_visual(*, request, timer, config, provider, image_path,
+                                    input_image_size, goal, operation_context):
+    """普通执行的视觉分支先于任何学习复用；仍只返回既有识别计划。"""
+    from app.operation.recognition.direct_visual import (
+        MIN_VISUAL_CONFIDENCE, decide_direct_visual, validate_direct_point_payload,
+    )
+    metadata = request.metadata or {}
+    if any(metadata.get(key) is not None for key in ("control_target", "task_plan_target")):
+        raise ValueError("direct_visual_requires_visual_target_instead_of_control_target")
+    model_goal = goal
+    if metadata.get("visual_target") is not None:
+        from app.execution.task_plan_target import validate_task_plan_control_target
+        visual_target = validate_task_plan_control_target(metadata["visual_target"])
+        model_goal += "\nVisible target constraints: " + json.dumps(visual_target, ensure_ascii=False)
+    identity = _capture_identity(image_path, image_size=input_image_size,
+        capture_id=_capture_id_from_request_metadata(metadata))
+    if identity is None:
+        raise ValueError("direct_visual_capture_identity_unavailable")
+    mode = str(request.provider_mode or (config.get("vision") or {}).get("mode") or "local").lower()
+    local_config = _selected_local_vision_config(config, mode)
+    point_payload = None
+    model_io = None
+    if mode in {"local", "local_grounding", "local_understanding"} and _uses_vista_point_grounding(local_config):
+        direct_options = metadata.get("vista_direct_grounding")
+        direct_options = direct_options if isinstance(direct_options, dict) else {}
+        point_timeout = float(direct_options.get("timeout_seconds") or (config.get("vision") or {}).get("timeout_seconds") or 15)
+        max_edge = direct_options.get("max_edge", 0)
+        if type(max_edge) is not int or max_edge < 0:
+            raise ValueError("direct_visual_max_edge_invalid")
+        preprocess = _prepare_vista_direct_image(image_path, input_image_size, max_edge=max_edge)
+        inference_image_size = ImageSize(**preprocess["processed_size"])
+        with timer.step("direct_visual_point_model", provider_mode=mode):
+            point_payload = _call_vista_point_prompt(local_config=local_config,
+                image_path=Path(preprocess["processed_image_path"]),
+                goal=model_goal, prompt=_vista_direct_prompt(model_goal, semantic_action=metadata.get("semantic_action")),
+                image_size=inference_image_size, original_image_size=input_image_size,
+                coordinate_transform=preprocess["transform"], image_preprocess=preprocess,
+                timeout_seconds=point_timeout,
+                max_tokens=int(local_config.get("max_new_tokens") or 64), provider_name="direct_visual_model",
+                vista_stage="direct_visual", strict_direct_visual=True)
+        if direct_options.get("refine") is True:
+            coarse_payload = point_payload
+            roi = _prepare_vista_roi_image(image_path, input_image_size, center_point=point_payload["point"],
+                roi_size=int(direct_options.get("refine_roi_size") or 512),
+                max_edge=int(direct_options.get("refine_max_edge") or 640))
+            roi_size = ImageSize(**roi["processed_size"])
+            with timer.step("direct_visual_point_refine", provider_mode=mode):
+                point_payload = _call_vista_point_prompt(local_config=local_config,
+                    image_path=Path(roi["processed_image_path"]), goal=model_goal,
+                    prompt=_vista_direct_prompt(model_goal, semantic_action=metadata.get("semantic_action")),
+                    image_size=roi_size, original_image_size=input_image_size,
+                    coordinate_transform=roi["transform"], image_preprocess=roi,
+                    timeout_seconds=point_timeout, max_tokens=int(local_config.get("max_new_tokens") or 64),
+                    provider_name="direct_visual_model",vista_stage="direct_visual_refine",strict_direct_visual=True)
+            point_payload["model_io_attempts"] = [coarse_payload["model_io_attempt"], point_payload["model_io_attempt"]]
+            point_payload["coarse_vista_point_grounding"] = coarse_payload
+        confidence = validate_direct_point_payload(point_payload["parsed"],
+            image_size=ImageSize(**point_payload["inference_image_size"]))
+        candidate = _recognition_candidate_from_vista_direct(goal=goal, point=point_payload["point"],
+            image_size=input_image_size, bbox_size=48, semantic_action=metadata.get("semantic_action"))
+        candidate.element.fusion_confidence = confidence
+        candidate.element.evidence["direct_visual"] = {"screenshot_sha256":identity["sha256"],
+            "capture_id":str(image_path), "model_bbox":False,
+            "confidence_source":"model" if "confidence" in point_payload["parsed"] else "point_protocol_baseline"}
+        candidate.element.sources = ["direct_visual_model"]
+        candidate.reasons = ["direct_visual_model_point", "requires_post_click_verification"]
+        candidates = CandidateRankResult(goal=goal, top_k=request.top_k, candidates=[candidate],
+            recommended_candidate_id=candidate.candidate_id, summary={"execution_grounding":"direct_visual"})
+        model_io = _vista_model_io_trace(point_payload)
+        response_provider = "direct_visual_model"
+        vision_regions = {"contract_version":"vision_regions_v1", "provider":response_provider,
+            "image_size":input_image_size.to_dict(), "regions":[], "targets":[], "observers":[]}
+    else:
+        with timer.step("direct_visual_provider_analyze", provider_mode=mode):
+            response = provider.analyze(VisionAnalyzeRequest(image_path=str(image_path), task=request.task,
+                app_name=request.app_name, goal=model_goal, state_hint=request.state_hint,
+                provider_mode=mode, metadata={"execution_grounding":"direct_visual"}))
+        if (response.raw_response or {}).get("mode") == "stub":
+            raise ValueError("direct_visual_provider_not_implemented")
+        if response.image_size is None or response.image_size.to_dict() != input_image_size.to_dict():
+            raise ValueError("direct_visual_model_image_size_mismatch")
+        elements = []
+        for index, target in enumerate(response.targets or response.regions):
+            bbox = target.bbox.to_dict()
+            if (any(type(getattr(target.bbox, key)) is not int for key in ("x", "y", "w", "h"))
+                    or min(bbox["x"], bbox["y"]) < 0 or min(bbox["w"], bbox["h"]) <= 0
+                    or bbox["x"] + bbox["w"] > input_image_size.width
+                    or bbox["y"] + bbox["h"] > input_image_size.height):
+                raise ValueError("direct_visual_model_bbox_invalid")
+            raw_confidence = getattr(target, "clickable_confidence", getattr(target, "confidence", None))
+            from math import isfinite
+            if (type(raw_confidence) not in {int, float} or not isfinite(raw_confidence)
+                    or raw_confidence < MIN_VISUAL_CONFIDENCE or raw_confidence > 1):
+                raise ValueError("direct_visual_model_confidence_too_low_or_invalid")
+            role = getattr(target, "kind", getattr(target, "role", "button"))
+            elements.append(PageElement(element_id=f"direct_visual_{index}", label=target.label, role=role,
+                interaction_type="focus" if role in {"input", "textbox"} else "click",
+                description=getattr(target, "description", None) or target.label, text=target.label,
+                bbox=target.bbox, click_point={"x":bbox["x"] + bbox["w"] // 2,
+                                             "y":bbox["y"] + bbox["h"] // 2},
+                semantic_bbox=None, possible_destinations=[], verification_hints=VerificationHints(),
+                interaction_policy=InteractionPolicy(allowed=True), memory_key="",
+                click_strategy="direct_visual_model", fusion_confidence=float(raw_confidence),
+                coordinate_confidence="high", sources=["direct_visual_model"],
+                evidence={"direct_visual":{"screenshot_sha256":identity["sha256"],
+                    "capture_id":str(image_path), "model_bbox":True,"confidence_source":"model"}}))
+        if not elements:
+            raise ValueError("direct_visual_model_target_not_found")
+        candidates = rank_candidates(CandidateRankRequest(goal=goal, top_k=request.top_k,
+            page_structure=PageStructure(image_size=input_image_size, screen_summary=response.screen_summary,
+                state_guess=request.state_hint, elements=elements, texts=[])))
+        model_io = _model_io_trace(response)
+        response_provider = response.provider
+        vision_regions = response.to_dict()
+    identity_after = _capture_identity(image_path, image_size=input_image_size,
+        capture_id=_capture_id_from_request_metadata(metadata))
+    if not _same_capture_identity(identity, identity_after):
+        raise ValueError("direct_visual_capture_changed_during_model_call")
+    locals_ = []
+    for candidate in candidates.candidates:
+        if _looks_like_high_risk_action_text(model_goal) or _looks_like_high_risk_action_text(candidate.label):
+            candidate.eligible = False
+            candidate.element.interaction_policy.allowed = False
+            candidate.reasons.append("high_risk_action_requires_confirmation")
+        bbox = candidate.refined_bbox or candidate.element.bbox.to_dict()
+        locals_.append(LocalGroundingCandidateResult(candidate_id=candidate.candidate_id,
+            element_id=candidate.element_id, status="grounded", crop_path=None, crop_bbox=bbox,
+            refined_click_point=candidate.element.click_point, coordinate_source="direct_visual_model",
+            confidence=candidate.element.fusion_confidence, matched_text=None, matched_text_bbox=None,
+            reasons=["current_screenshot_model_geometry", "requires_post_click_verification"]))
+    grounding = LocalGroundingResult(goal=goal, results=locals_,
+        recommended_candidate_id=candidates.recommended_candidate_id,
+        summary={"provider":response_provider,"execution_grounding":"direct_visual"})
+    decision = decide_direct_visual(candidates=candidates, grounding=grounding,
+        image_size=input_image_size, screenshot_sha256=identity["sha256"])
+    selected = next((c for c in candidates.candidates if c.candidate_id == decision.selected_candidate_id), None)
+    candidates.recommended_candidate_id = selected.candidate_id if selected else None
+    result = {"contract_version":"recognition_plan_v1", **_mode_payload(request, fallback_contract="recognition_plan_v1"),
+        "image_path":str(image_path), "goal":goal, "top_k":request.top_k,
+        "operation_context":operation_context,
+        "operation_trace_link":operation_trace_link(operation_context,result_status="success",evidence_refs=[str(image_path)]),
+        "capture_identity":identity,"observe_trace_reuse":{"status":"not_requested"},
+        "path_graph_recall":{"status":"not_requested","candidates":[]},
+        "visual_asset_recall":{"status":"not_requested","matches":[]}, "seeded_candidate":None,
+        "candidate_freshness_decision":_candidate_freshness_decision_for_trace(None,
+            image_path=image_path,image_size=input_image_size,grounding=grounding,
+            selected_candidate=selected,current_candidate_source="direct_visual_model"),
+        "parse_result":{"vision_regions":vision_regions,"ocr_result":None,"ocr_anchors":None,
+            "page_structure":None,"screen_reading":None,"vista_point_grounding":point_payload},
+        "screen_inventory":None,"candidate_result":candidates.to_dict(),
+        "narrow_search_result":grounding.to_dict(),"pre_click_decision":decision.to_dict(),
+        "recommended_target":selected.to_dict() if selected else None,"model_io":model_io,
+        "verification_plan":{"status":"planned_not_executed",
+            "pre_click_checks":["current_capture_identity","model_confidence","model_point_inside_capture"],
+            "post_click_checks":["content_change","focus_or_state_change"]},
+        "execution_path":{"requested_mode":mode,"effective_mode":mode,"provider":response_provider,
+            "execution_grounding":"direct_visual","coordinate_source":"direct_visual_model",
+            "vision_model_called":True,"screen_inventory_used":False,"screen_reading_used":False,
+            "path_graph_recall_used":False,"visual_asset_recall_used":False,"seeded_candidate_used":False,
+            "ocr_anchor_grounding_used":False,"vista_direct_point_grounding_used":point_payload is not None,
+            "pre_click_decision_used":True,"action_executed":False},"timings":timer.to_dict()}
+    for candidate in result["candidate_result"]["candidates"]:
+        candidate["candidate_freshness"] = build_candidate_freshness(capture_id=str(image_path),
+            viewport_size=input_image_size.to_dict(), source="direct_visual_model")
+    result["trace_path"] = _write_trace_if_enabled(request,category="vision",operation="recognition_plan",
+        payload={"success":True,"request":request.model_dump(),"result":result},name_hint=request.app_name or image_path.stem)
+    return APIResponse(success=True,message="Recognition plan completed",data=VisionResultData(result=result).model_dump())
+
+
 @router.post("/recognition_plan", response_model=APIResponse)
 def recognition_plan(request: VisionRecognitionPlanRequestModel) -> APIResponse:
     timer = RuntimeTimer()
@@ -8249,6 +8953,10 @@ def recognition_plan(request: VisionRecognitionPlanRequestModel) -> APIResponse:
             viewport_size={"width": int(input_image_size.width), "height": int(input_image_size.height)},
             evidence_refs=[str(image_path), *([request.observe_trace_path] if request.observe_trace_path else [])],
         )
+        if request.agent_mode == "execute" and request.metadata.get("execution_grounding") == "direct_visual":
+            return _recognition_plan_direct_visual(request=request, timer=timer, config=config,
+                provider=provider, image_path=image_path, input_image_size=input_image_size,
+                goal=goal, operation_context=operation_context)
         with timer.step("load_observe_trace_reuse", has_observe_trace=bool(request.observe_trace_path)):
             observe_reuse = _load_observe_trace_reuse(request.observe_trace_path, image_path=str(image_path), goal=goal)
         with timer.step("path_graph_recall", observe_reuse_status=observe_reuse.get("status")):

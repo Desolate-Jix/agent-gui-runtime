@@ -12,16 +12,21 @@ from app.core.runtime_input_authority import runtime_backend_input_is_active
 
 WINDOWS_BACKEND_AVAILABLE = False
 WINDOWS_BACKEND_IMPORT_ERROR: Optional[str] = None
+_INVALID_WINDOW_ERRORS: tuple[type[Exception], ...] = ()
+
+# 仅豁免已知录屏宿主的截图矩形遮挡，不豁免实际点位和原生区域门禁。
+_CAPTURE_OVERLAY_ALLOWLIST = frozenset({("nvidia overlay.exe", "CEF-OSC-WIDGET")})
 
 try:
     from pywinauto import Desktop
-    from pywinauto.controls.hwndwrapper import HwndWrapper
+    from pywinauto.controls.hwndwrapper import HwndWrapper, InvalidWindowHandle
     import win32api
     import win32con
     import win32gui
     import win32process
 
     WINDOWS_BACKEND_AVAILABLE = True
+    _INVALID_WINDOW_ERRORS = (InvalidWindowHandle,)
 except Exception as exc:  # pragma: no cover - depends on runtime platform/environment
     Desktop = None  # type: ignore[assignment]
     HwndWrapper = object  # type: ignore[assignment]
@@ -82,7 +87,7 @@ class WindowManager:
             raise ValueError(f"Window handle is not valid: {handle}")
         wrapper = HwndWrapper(handle)  # type: ignore[operator]
         if not self._is_candidate_window(wrapper):
-            raise ValueError(f"Window handle is not a visible top-level titled window: {handle}")
+            raise ValueError(f"Window handle is not a supported visible top-level window: {handle}")
         bound = self._build_bound_window(wrapper)
         self._bound_window = bound
         return bound
@@ -102,12 +107,25 @@ class WindowManager:
                 return None
 
             wrapper = HwndWrapper(self._bound_window.handle)  # type: ignore[operator]
-            if not self._is_candidate_window(wrapper):
-                logger.warning("Bound window is no longer a visible top-level titled window: {}", self._bound_window.handle)
+            previous_pid = self._bound_window.process_id
+            current_pid = self._get_process_id(self._bound_window.handle)
+            if (type(previous_pid) is not int or previous_pid <= 0
+                    or type(current_pid) is not int or current_pid <= 0 or current_pid != previous_pid):
+                logger.warning("Bound window process identity is unavailable or changed: {}", self._bound_window.handle)
+                self._bound_window = None
+                return None
+            if not self._is_candidate_window(wrapper, require_title=False):
+                logger.warning("Bound window is no longer a supported visible top-level window: {}", self._bound_window.handle)
                 self._bound_window = None
                 return None
 
-            self._bound_window = self._build_bound_window(wrapper)
+            refreshed = self._build_bound_window(wrapper)
+            # 刷新前后均保持原 PID；标题只保存本次实际值，不复用旧标题。
+            if type(refreshed.process_id) is not int or refreshed.process_id != previous_pid:
+                logger.warning("Bound window process identity changed during refresh: {}", self._bound_window.handle)
+                self._bound_window = None
+                return None
+            self._bound_window = refreshed
         except Exception as exc:  # pragma: no cover - defensive refresh path
             logger.warning("Failed to refresh bound window state; clearing stale binding: {}", exc)
             self._bound_window = None
@@ -122,6 +140,12 @@ class WindowManager:
         if bound is None:
             raise ValueError("No bound window available to focus")
 
+        # 保留同进程且确切归属当前父窗口的前台弹窗，避免准备阶段自己改变截图。
+        if self.get_owned_foreground_popup_handle(bound) is not None:
+            return bound
+        # 已在前台的同一绑定窗口不重复激活，避免改变当前输入状态。
+        if int(win32gui.GetForegroundWindow() or 0) == bound.handle:  # type: ignore[union-attr]
+            return bound
         logger.info("Focusing bound window: handle={}, title={}", bound.handle, bound.title)
         activation_error = self._activate_window(bound.handle)
 
@@ -139,13 +163,55 @@ class WindowManager:
                     active_root = int(win32gui.GetAncestor(active_handle, win32con.GA_ROOT) or active_handle)  # type: ignore[union-attr]
                 except Exception:
                     active_root = active_handle
-            if active_handle == refreshed.handle or active_root == refreshed.handle:
+            if (active_handle == refreshed.handle or active_root == refreshed.handle
+                    or self.get_owned_foreground_popup_handle(refreshed) is not None):
                 return refreshed
 
         raise RuntimeError(
             "Bound window foreground verification failed: "
             f"expected_handle={bound.handle}, actual_foreground_handle={active_handle}"
         ) from activation_error
+
+    def get_owned_foreground_popup_handle(self, bound: BoundWindow) -> int | None:
+        """只读核对前台弹窗的可见性、进程和确切父窗口归属。"""
+        self._ensure_windows_backend()
+        process_id = getattr(bound, "process_id", None)
+        if not process_id:
+            return None
+        try:
+            active = int(win32gui.GetForegroundWindow() or 0)
+            if not active or active == bound.handle:
+                return None
+            if (not win32gui.IsWindow(bound.handle) or not win32gui.IsWindow(active)
+                    or not win32gui.IsWindowVisible(active) or win32gui.IsIconic(active)
+                    or self._get_process_id(bound.handle) != process_id
+                    or self._get_process_id(active) != process_id):
+                return None
+            if (int(win32gui.GetAncestor(active, win32con.GA_ROOT) or active) != active
+                    or int(win32gui.GetAncestor(active, win32con.GA_ROOTOWNER) or active) != bound.handle):
+                return None
+            return active
+        except Exception as exc:
+            raise RuntimeError("foreground_popup_ownership_unavailable") from exc
+
+    def read_owned_foreground_popup(self, bound: BoundWindow) -> dict[str, object] | None:
+        """读取弹窗事实供 Decision 判断；不按是否启用替上层作语义决定。"""
+        popup = self.get_owned_foreground_popup_handle(bound)
+        if popup is None:
+            return None
+        try:
+            rect = win32gui.GetWindowRect(popup)
+            enabled = win32gui.IsWindowEnabled(bound.handle)
+            if (not isinstance(rect, (tuple, list)) or len(rect) != 4
+                    or any(type(value) is not int for value in rect)
+                    or rect[0] >= rect[2] or rect[1] >= rect[3]
+                    or type(enabled) not in (bool, int) or enabled not in (0, 1)
+                    or self.get_owned_foreground_popup_handle(bound) != popup):
+                raise ValueError("popup_native_snapshot_changed_or_unknown")
+            return {"handle": popup, "parent_handle": bound.handle, "process_id": bound.process_id,
+                    "rect": list(rect), "parent_enabled": bool(enabled)}
+        except Exception as error:
+            raise RuntimeError("foreground_popup_snapshot_unavailable") from error
 
     def prepare_bound_window(self, permit: object) -> BoundWindow:
         """消费本地人工确认许可，只恢复和聚焦同一进程窗口。"""
@@ -202,6 +268,9 @@ class WindowManager:
                                 for x1, y1, x2, y2 in sorted(regions)]}
                 seen.add(current)
                 if win32gui.IsWindowVisible(current) and not win32gui.IsIconic(current):
+                    if self._is_proven_nonrendering_window(current):
+                        current = int(win32gui.GetWindow(current, win32con.GW_HWNDNEXT) or 0)
+                        continue
                     # 绑定窗口拥有的原生弹出菜单属于同一可见表面，不应被截图遮罩。
                     # 无法验证 owner 链时保持原处理，避免把不明窗口误判为内部内容。
                     if current != bound.handle and self._is_owned_popup(current, bound.handle, include_shadow=True):
@@ -210,6 +279,11 @@ class WindowManager:
                     other_left, other_top, other_right, other_bottom = win32gui.GetWindowRect(current)
                     if (max(left, other_left) < min(right, other_right)
                             and max(top, other_top) < min(bottom, other_bottom)):
+                        exemption = self._capture_overlay_allowlist_match(current) if allow_partial else None
+                        if exemption is not None:
+                            base.setdefault("capture_overlay_exemptions", []).append(exemption)
+                            current = int(win32gui.GetWindow(current, win32con.GW_HWNDNEXT) or 0)
+                            continue
                         if not allow_partial:
                             return {**base, "reason": "capture_window_occluded", "occluding_window_handle": current}
                         regions.add((max(left, other_left), max(top, other_top),
@@ -220,6 +294,60 @@ class WindowManager:
             return base
         except Exception as error:
             return {**base, "error_type": type(error).__name__}
+
+    def _capture_overlay_allowlist_match(self, handle: int) -> dict[str, object] | None:
+        """只读识别录屏白名单；保留真实合成像素供模型判断目标遮挡。"""
+        try:
+            window_class = win32gui.GetClassName(handle)
+            if not any(window_class == entry[1] for entry in _CAPTURE_OVERLAY_ALLOWLIST):
+                return None
+            style = win32gui.GetWindowLong(handle, win32con.GWL_EXSTYLE)
+            required = win32con.WS_EX_LAYERED | win32con.WS_EX_TRANSPARENT | win32con.WS_EX_TOPMOST
+            if style & required != required:
+                return None
+            process_id = self._get_process_id(handle)
+            if type(process_id) is not int or process_id <= 0:
+                return None
+            process_name = self._get_process_name(process_id)
+            if (not isinstance(process_name, str)
+                    or (process_name.casefold(), window_class) not in _CAPTURE_OVERLAY_ALLOWLIST
+                    or self._get_process_id(handle) != process_id):
+                return None
+            return {"handle": handle, "process_id": process_id, "process_name": process_name,
+                    "window_class": window_class, "exstyle": style,
+                    "reason": "recording_overlay_capture_rectangle_allowlisted"}
+        except Exception:
+            # 身份或样式无法核实时不获得豁免，仍按普通遮挡处理。
+            return None
+
+    @staticmethod
+    def _is_dwm_cloaked(handle: int) -> bool:
+        """WS_VISIBLE 不代表正在合成；只读查询 DWM 的隐藏状态。"""
+        import ctypes
+        from ctypes import wintypes
+
+        value = wintypes.DWORD()
+        query = ctypes.WinDLL("dwmapi").DwmGetWindowAttribute
+        query.argtypes = [wintypes.HWND, wintypes.DWORD, ctypes.c_void_p, wintypes.DWORD]
+        query.restype = ctypes.c_long
+        result = query(handle, 14, ctypes.byref(value), ctypes.sizeof(value))
+        return result == 0 and bool(value.value)
+
+    def _is_proven_nonrendering_window(self, handle: int) -> bool:
+        """只排除已证实不绘制的窗口；半透明、逐像素透明或查询失败仍算遮挡。"""
+        try:
+            if self._is_dwm_cloaked(handle):
+                return True
+        except (OSError, AttributeError):
+            pass
+        try:
+            if win32gui.GetWindowLong(handle, win32con.GWL_EXSTYLE) & win32con.WS_EX_LAYERED:
+                _, alpha, flags = win32gui.GetLayeredWindowAttributes(handle)
+                return bool(flags & win32con.LWA_ALPHA) and alpha == 0
+        except Exception:
+            # 无法证明完全透明时保守保留遮挡，不放过真实浮窗。
+            return False
+        return False
 
     def _is_owned_popup(self, candidate_handle: int, bound_handle: int, *, include_shadow: bool = False) -> bool:
         """标准菜单可能没有 owner 链，此时核验活动 GUI 线程的菜单归属。"""
@@ -237,7 +365,7 @@ class WindowManager:
                 return False
             state = self._read_gui_menu_state(thread)
             owner = state["menu_owner"]
-            return bool(state["flags"] & 0x10 and state["active"] == bound_handle
+            return bool(state["flags"] & (0x04 | 0x10) and state["active"] == bound_handle
                         and win32gui.GetForegroundWindow() == bound_handle and owner
                         and tuple(win32process.GetWindowThreadProcessId(owner)) == (thread, process)
                         and int(get_ancestor(owner, win32con.GA_ROOT) or owner) == bound_handle)
@@ -337,9 +465,18 @@ class WindowManager:
             or is_child
             or hit_root == int(bound.handle)
         )
-        # 原生菜单是 owned 顶层窗而非 child；同进程且根 owner 匹配才属于当前目标。
-        owned_popup = bool(type(expected_owned_popup_handle) is int and expected_owned_popup_handle > 0
-                           and hit_root == expected_owned_popup_handle and self._is_owned_popup(hit_root, int(bound.handle))
+        # 原生下拉菜单是 owned 顶层窗而非 child；只在 owner、进程和屏幕矩形均匹配时认可。
+        try:
+            popup_rect = tuple(int(value) for value in win32gui.GetWindowRect(hit_root))
+            popup_contains_point = (len(popup_rect) == 4 and popup_rect[0] <= screen_x < popup_rect[2]
+                                    and popup_rect[1] <= screen_y < popup_rect[3])
+        except Exception:
+            popup_contains_point = False
+        expected_popup_matches = (expected_owned_popup_handle is None
+                                  or (type(expected_owned_popup_handle) is int and expected_owned_popup_handle > 0
+                                      and hit_root == expected_owned_popup_handle))
+        owned_popup = bool(hit_root != int(bound.handle) and expected_popup_matches and popup_contains_point
+                           and self._is_owned_popup(hit_root, int(bound.handle))
                            and bound.process_id and process_id == bound.process_id)
         if expected_owned_popup_handle is not None:
             return {**base, "allowed": owned_popup,
@@ -352,6 +489,60 @@ class WindowManager:
                        "target_point_owned_by_bound_popup" if owned_popup else "target_point_occluded"),
             "hit_window": hit_window,
         }
+
+    def validate_nonmodal_parent_click(self, *, bound: BoundWindow, x: int, y: int,
+                                      bbox, popup_handle: int,
+                                      allow_popup_dismissed: bool = False) -> dict[str, object]:
+        """只读证明非模态提示之外的父窗目标仍可点击；未知状态拒绝。"""
+        base = {"contract_version": "nonmodal_parent_click_v1", "allowed": False,
+                "popup_handle": popup_handle, "reason": "nonmodal_parent_click_unavailable"}
+        if bbox is None:
+            return {**base, "reason": "nonmodal_parent_target_bbox_required"}
+        try:
+            self._ensure_windows_backend()
+            current = self.get_bound_window()
+            if (current is None or current.handle != bound.handle
+                    or current.process_id != bound.process_id or current.rect != bound.rect):
+                return {**base, "reason": "nonmodal_parent_identity_changed"}
+            if (not isinstance(bbox, (tuple, list)) or len(bbox) != 4
+                    or any(type(value) not in (int, float) or not math.isfinite(value) for value in bbox)
+                    or not (bbox[0] <= x < bbox[0] + bbox[2] and bbox[1] <= y < bbox[1] + bbox[3])):
+                return {**base, "reason": "nonmodal_parent_point_outside_target"}
+            enabled = win32gui.IsWindowEnabled(int(bound.handle))
+            if (type(enabled) not in (bool, int) or enabled != 1
+                    or not win32gui.IsWindow(int(bound.handle))
+                    or not win32gui.IsWindowVisible(int(bound.handle))
+                    or win32gui.IsIconic(int(bound.handle))
+                    or self._get_process_id(int(bound.handle)) != bound.process_id):
+                return {**base, "reason": "nonmodal_parent_not_enabled"}
+            foreground = int(win32gui.GetForegroundWindow() or 0)
+            if foreground == popup_handle:
+                if self.get_owned_foreground_popup_handle(bound) != popup_handle:
+                    return {**base, "reason": "nonmodal_parent_popup_changed"}
+            elif not (allow_popup_dismissed and foreground == int(bound.handle)):
+                return {**base, "reason": "nonmodal_parent_foreground_changed"}
+            if win32gui.IsWindow(popup_handle) and win32gui.IsWindowVisible(popup_handle):
+                popup_rect = win32gui.GetWindowRect(popup_handle)
+                if (not isinstance(popup_rect, (tuple, list)) or len(popup_rect) != 4
+                        or any(type(value) is not int for value in popup_rect)
+                        or popup_rect[0] >= popup_rect[2] or popup_rect[1] >= popup_rect[3]):
+                    return {**base, "reason": "nonmodal_parent_popup_geometry_unavailable"}
+                left, top = bound.rect.left + bbox[0], bound.rect.top + bbox[1]
+                if (max(left, popup_rect[0]) < min(left + bbox[2], popup_rect[2])
+                        and max(top, popup_rect[1]) < min(top + bbox[3], popup_rect[3])):
+                    return {**base, "reason": "nonmodal_parent_popup_overlaps_target"}
+            point = self.validate_bound_point_visibility(bound=bound, x=x, y=y)
+            hit = point.get("hit_window") or {}
+            if (point.get("allowed") is not True or hit.get("root_handle") != int(bound.handle)
+                    or hit.get("process_id") != bound.process_id):
+                return {**base, "reason": "nonmodal_parent_point_occluded", "point_visibility": point}
+            region = self.validate_bound_region_visibility(bound=bound, bbox=bbox)
+            if region.get("allowed") is not True:
+                return {**base, "reason": "nonmodal_parent_region_occluded", "region_visibility": region}
+            return {**base, "allowed": True, "reason": "nonmodal_parent_target_visible",
+                    "foreground_handle": foreground, "point_visibility": point, "region_visibility": region}
+        except Exception:
+            return base
 
     def validate_bound_region_visibility(self, *, bound: BoundWindow,
                                          bbox: tuple[float, float, float, float]) -> dict[str, object]:
@@ -366,9 +557,12 @@ class WindowManager:
                 or y + height > bound.rect.bottom - bound.rect.top):
             return invalid
         left, top = math.floor(x), math.floor(y)
+        pixel_width, pixel_height = math.ceil(x + width) - left, math.ceil(y + height) - top
+        # 已收窄的点击像素继承截图白名单；普通遮挡仍覆盖整个像素，完整原生区域仍严格核验。
         evidence = self.validate_bound_capture_visibility(bound=bound, rect={
             "left": bound.rect.left + left, "top": bound.rect.top + top,
-            "width": math.ceil(x + width) - left, "height": math.ceil(y + height) - top})
+            "width": pixel_width, "height": pixel_height},
+            allow_partial=pixel_width == 1 and pixel_height == 1)
         return {**evidence, "reason": "target_region_visible" if evidence.get("allowed") is True
                 else "target_region_occluded" if evidence.get("reason") == "capture_window_occluded"
                 else evidence.get("reason", "capture_visibility_unavailable")}
@@ -455,13 +649,7 @@ class WindowManager:
         self._ensure_windows_backend()
         candidates: list[dict[str, Optional[int | str]]] = []
 
-        for wrapper in Desktop(backend="win32").windows():  # type: ignore[operator]
-            if not self._is_candidate_window(wrapper):
-                continue
-
-            window_title = wrapper.window_text() or ""
-            process_id = self._get_process_id(wrapper.handle)
-            process_name = self._get_process_name(process_id)
+        for wrapper, window_title, process_id, process_name, desktop_role in self._enumerate_window_candidates():
             candidates.append(
                 {
                     "handle": int(wrapper.handle),
@@ -470,6 +658,9 @@ class WindowManager:
                     "process_name": process_name,
                 }
             )
+            if desktop_role == "icon_host":
+                # 保留真实空标题；单独提供角色和显示名称，避免伪造窗口身份。
+                candidates[-1].update(window_kind="desktop", display_name="Windows Desktop")
 
         logger.info("Enumerated {} visible top-level windows", len(candidates))
         return candidates
@@ -481,13 +672,7 @@ class WindowManager:
         process_query = process_name.strip().lower() if process_name else None
 
         candidates: list[tuple[HwndWrapper, str, Optional[int], Optional[str]]] = []
-        for wrapper in Desktop(backend="win32").windows():  # type: ignore[operator]
-            if not self._is_candidate_window(wrapper):
-                continue
-
-            window_title = wrapper.window_text() or ""
-            pid = self._get_process_id(wrapper.handle)
-            current_process_name = self._get_process_name(pid)
+        for wrapper, window_title, pid, current_process_name, _ in self._enumerate_window_candidates():
             candidates.append((wrapper, window_title, pid, current_process_name))
 
         logger.info(
@@ -529,7 +714,66 @@ class WindowManager:
 
         raise ValueError("No matching visible top-level window found")
 
-    def _is_candidate_window(self, wrapper: HwndWrapper) -> bool:
+    @staticmethod
+    def _window_disappeared(error: Exception) -> bool:
+        return isinstance(error, _INVALID_WINDOW_ERRORS) or getattr(error, "winerror", None) == 1400
+
+    def _enumerate_window_candidates(
+        self,
+    ) -> list[tuple[HwndWrapper, str, Optional[int], Optional[str], Optional[str]]]:
+        self._ensure_windows_backend()
+        handles: list[int] = []
+        # 原生快照后逐项包装，避免一个刚关闭的窗口中断全部候选发现。
+        win32gui.EnumWindows(lambda handle, _: handles.append(handle) or True, None)
+        candidates = []
+        for handle in handles:
+            try:
+                if not win32gui.IsWindow(handle):
+                    continue
+                wrapper = HwndWrapper(handle)
+                if not self._is_candidate_window(wrapper, strict=True):
+                    continue
+                title = wrapper.window_text() or ""
+                pid = self._get_process_id(handle)
+                process_name = self._get_process_name(pid)
+                desktop_role = self._desktop_window_role(handle)
+                if win32gui.IsWindow(handle):
+                    candidates.append((wrapper, title, pid, process_name, desktop_role))
+            except Exception as error:
+                # 只跳过已明确失效的句柄；其他故障必须保留失败语义。
+                if not self._window_disappeared(error):
+                    raise
+        return candidates
+
+    @staticmethod
+    def _shell_window_handle() -> int:
+        """读取系统 Shell，pywin32 不一定暴露 GetShellWindow。"""
+        import ctypes
+
+        user32 = ctypes.WinDLL("user32", use_last_error=True)
+        get_shell_window = user32.GetShellWindow
+        get_shell_window.argtypes = []
+        get_shell_window.restype = ctypes.c_void_p
+        return int(get_shell_window() or 0)
+
+    def _desktop_window_role(self, handle: int) -> Optional[str]:
+        """仅信任系统 Shell 进程内实际承载桌面图标树的顶层窗口。"""
+        class_name = win32gui.GetClassName(handle)
+        if class_name not in {"Progman", "WorkerW"}:
+            return None
+        shell = self._shell_window_handle()
+        shell_pid = self._get_process_id(shell) if shell else None
+        if not shell_pid:
+            return "unverified_shell"
+        if self._get_process_id(handle) != shell_pid:
+            return None
+        view = win32gui.FindWindowEx(handle, 0, "SHELLDLL_DefView", None)
+        icons = win32gui.FindWindowEx(view, 0, "SysListView32", None) if view else 0
+        return "icon_host" if icons else "shell_background"
+
+    def _is_candidate_window(
+        self, wrapper: HwndWrapper, *, require_title: bool = True, strict: bool = False,
+    ) -> bool:
         """Return whether a window is a usable top-level candidate."""
         if not WINDOWS_BACKEND_AVAILABLE:
             return False
@@ -548,10 +792,15 @@ class WindowManager:
             # GetParent 也返回弹窗 owner；只沿父子链判断，保留独立弹窗身份。
             if win32gui.GetAncestor(handle, win32con.GA_ROOT) != handle:  # type: ignore[union-attr]
                 return rejected("not_top_level")
-            if not wrapper.window_text().strip():
+            desktop_role = self._desktop_window_role(handle)
+            if desktop_role in {"shell_background", "unverified_shell"}:
+                return rejected("desktop_icon_host_unavailable")
+            if require_title and not wrapper.window_text().strip() and desktop_role != "icon_host":
                 return rejected("empty_title")
             return True
         except Exception as error:
+            if strict and not self._window_disappeared(error):
+                raise
             return rejected("candidate_query_failed", error_type=type(error).__name__,
                             winerror=getattr(error, "winerror", None))
 
@@ -576,7 +825,7 @@ class WindowManager:
         return "".join(char for char in value.strip().lower() if unicodedata.category(char) != "Cf")
 
     def _build_bound_window(self, wrapper: HwndWrapper) -> BoundWindow:
-        """截图、UIA 投影和输入共用客户区原点；标题继续作为窗口元数据。"""
+        """截图、UIA 投影和输入共用客户区及已验证原生菜单原点。"""
         self._ensure_windows_backend()
         left, top, right, bottom = self._capture_surface_rect(wrapper.handle)
         process_id = self._get_process_id(wrapper.handle)
@@ -594,7 +843,7 @@ class WindowManager:
 
     @staticmethod
     def _capture_surface_rect(handle: int, *, gui=None) -> tuple[int, int, int, int]:
-        """排除非客户区透明边框；不可把其他窗口像素归属于当前应用。"""
+        """仅纳入客户区与确切归属当前窗口的菜单，排除透明边框。"""
         gui = win32gui if gui is None else gui
         left, top, right, bottom = gui.GetClientRect(handle)
         if right <= left or bottom <= top:
@@ -603,7 +852,40 @@ class WindowManager:
         screen_right, screen_bottom = gui.ClientToScreen(handle, (right, bottom))
         if screen_right <= screen_left or screen_bottom <= screen_top:
             raise ValueError("native_capture_client_area_invalid")
-        return screen_left, screen_top, screen_right, screen_bottom
+        client = (screen_left, screen_top, screen_right, screen_bottom)
+        menu = gui.GetMenu(handle)
+        if not menu:
+            return client
+        count = gui.GetMenuItemCount(menu)
+        if type(count) is not int or count < 0:
+            raise ValueError("native_capture_menu_query_failed")
+        if not count:
+            return client
+        window = gui.GetWindowRect(handle)
+
+        def menu_items():
+            items = []
+            for index in range(count):
+                value = gui.GetMenuItemRect(handle, menu, index)
+                if (not isinstance(value, (tuple, list)) or len(value) != 2
+                        or type(value[0]) not in (bool, int) or not value[0]):
+                    raise ValueError("native_capture_menu_query_failed")
+                rect = value[1]
+                if (not isinstance(rect, (tuple, list)) or len(rect) != 4
+                        or any(type(part) is not int for part in rect)):
+                    raise ValueError("native_capture_menu_area_invalid")
+                left, top, right, bottom = rect
+                if not (screen_left <= left < right <= screen_right
+                        and window[1] <= top < bottom <= screen_top):
+                    raise ValueError("native_capture_menu_area_invalid")
+                items.append(tuple(rect))
+            return items
+
+        # 只扩展当前 HWND 的已显示菜单；不纳入标题栏、透明边框或系统菜单。
+        items = menu_items()
+        if gui.GetMenu(handle) != menu or gui.GetMenuItemCount(menu) != count or menu_items() != items:
+            raise ValueError("native_capture_menu_changed")
+        return screen_left, min(item[1] for item in items), screen_right, screen_bottom
 
     def _activate_window(self, handle: int) -> Optional[Exception]:
         """Best-effort lightweight foreground activation for screen-coordinate capture."""
@@ -617,6 +899,9 @@ class WindowManager:
             activation_error = exc
 
         attached_threads: list[int] = []
+        attachment_errors: list[Exception] = []
+        diagnostics = {"current_thread": 0, "foreground_thread": 0, "target_thread": 0,
+                       "attachment_failures": [], "failure_stage": None}
         current_thread = 0
         thread_ids: tuple[int, int] = (0, 0)
         try:
@@ -629,6 +914,8 @@ class WindowManager:
             )
             target_thread = int(win32process.GetWindowThreadProcessId(handle)[0])  # type: ignore[union-attr]
             thread_ids = (foreground_thread, target_thread)
+            diagnostics.update(current_thread=current_thread, foreground_thread=foreground_thread,
+                               target_thread=target_thread)
         except Exception as exc:
             logger.warning("Input-thread discovery failed for handle {}: {}", handle, exc)
 
@@ -638,6 +925,11 @@ class WindowManager:
             try:
                 win32process.AttachThreadInput(current_thread, thread_id, True)  # type: ignore[union-attr]
             except Exception as exc:
+                from app.core.window_preparation import window_preparation_failure_details
+
+                attachment_errors.append(exc)
+                diagnostics["attachment_failures"].append({"from_thread": current_thread,
+                    "to_thread": thread_id, **window_preparation_failure_details(exc)})
                 logger.warning(
                     "Input-thread attachment failed for handle {}, target_thread={}: {}",
                     handle,
@@ -648,7 +940,9 @@ class WindowManager:
             attached_threads.append(thread_id)
 
         try:
+            diagnostics["failure_stage"] = "BringWindowToTop"
             win32gui.BringWindowToTop(handle)  # type: ignore[union-attr]
+            diagnostics["failure_stage"] = "SetWindowPos_topmost"
             win32gui.SetWindowPos(  # type: ignore[union-attr]
                 handle,
                 win32con.HWND_TOPMOST,  # type: ignore[union-attr]
@@ -658,6 +952,7 @@ class WindowManager:
                 0,
                 win32con.SWP_NOMOVE | win32con.SWP_NOSIZE | win32con.SWP_SHOWWINDOW,  # type: ignore[union-attr]
             )
+            diagnostics["failure_stage"] = "SetWindowPos_notopmost"
             win32gui.SetWindowPos(  # type: ignore[union-attr]
                 handle,
                 win32con.HWND_NOTOPMOST,  # type: ignore[union-attr]
@@ -667,8 +962,14 @@ class WindowManager:
                 0,
                 win32con.SWP_NOMOVE | win32con.SWP_NOSIZE | win32con.SWP_SHOWWINDOW,  # type: ignore[union-attr]
             )
+            # 清除更早附件错误；此 API 未保证扩展错误码可靠。
+            diagnostics["failure_stage"] = "SetLastError"
+            win32api.SetLastError(0)  # type: ignore[union-attr]
+            diagnostics["failure_stage"] = "SetForegroundWindow"
             win32gui.SetForegroundWindow(handle)  # type: ignore[union-attr]
         except Exception as exc:
+            exc.activation_diagnostics = diagnostics
+            exc.activation_attachment_errors = tuple(attachment_errors)
             logger.warning("Foreground activation failed for handle {}: {}", handle, exc)
             activation_error = exc
             from app.core.window_preparation import _window_preparation_is_active

@@ -1,306 +1,238 @@
-# agent-gui-runtime
+Execution **0.1.11** fixes release of an HTTP owner that has never attempted Runtime start, while retaining cleanup gates for started or uncertain sessions. [Release scope and validation](docs/releases/EXECUTION_0111_20261028.md). Amadeus **extension 0.0.9** introduces clearer, user-facing descriptions; [extension release notes](docs/releases/AMADEUS_CONNECTOR_009_20261106.md). Store approval is separate from release availability. [Affected-installation recovery](docs/RUNTIME_018_SETTLEMENT_RECOVERY.md). Learning stays paused; see [archive notes](docs/LEARNING_PAUSED.md).
 
-**Version 0.3.0 · Windows GUI Agent Runtime · Portfolio v1 frozen · bounded Quick Apply-only release**
+<div align="center">
 
-[简体中文](README.zh-CN.md)
+**English** · [简体中文](README.zh-CN.md)
 
-### Experimental selection integration (2026-09-06)
+<h1>
+  <picture>
+    <source media="(max-width: 600px)" srcset="docs/assets/readme-hero.mobile.svg">
+    <img src="docs/assets/readme-hero.svg" width="1120" alt="Agent Review Instant — Plan, Ground, Check, Act, Verify">
+  </picture>
+</h1>
 
-The integration code is now available in the main working directory `D:/agent-gui-runtime` after a local fast-forward. Retained worktrees contain historical evidence and referenced inputs, not competing development entrypoints. See [worktree disposition, checks, limitations and the development loop](docs/WORKTREE_INTEGRATION.md). This does not switch the production default or authorize GUI actions.
+**Execution 0.1.11 — verified execution, updates under your control.**
 
-`hybrid_v1_2` has an explicit **no-action experimental path**: real Omni → GUIActor → optional VISTA → WorkflowService → existing review API → simulated review → learning-region consumer → save and fresh-process reload. The completed actual `integration-20260906-r2` run covers all 35 approved existing targets under `never` / `conditional` / `always` (105 records): each arm has 27 correct, 0 wrong, and 8 abstained; all requested VISTA refinements validated and ordinary provider cleanup receipts passed. Full Omni process-scope cleanup is not proven; see the integration limitations. The raw 26 correct cases were preserved; fixed25 `case-001-target-05` is the only recorded abstained→correct gain. Missing semantics still block compilation. Production stage start remains blocked; live Windows acceptance is not run. No default model or action authority changed. See [verified artifacts, commands and limitations](docs/LEARNING_PIPELINE_STATUS.md).
+Your image-capable Agent reads the target and result.<br>
+Runtime keeps original evidence, input gates and action receipts.
 
-The visible panel has saved and reloaded an explicitly simulated review. Selection edits use one append-only ledger; overlays and diagnostic summaries derive from the verified projection. The panel distinguishes candidate boxes from semantically reviewed learning regions and displays the exact recognition target plus original GUIActor and validated VISTA points separately. This is not final user acceptance or complete state/action understanding.
+**[Download execution 0.1.11](https://github.com/Desolate-Jix/agent-gui-runtime/releases/download/instant-v0.1.11/AgentGUIRuntimeExecution-Setup.exe)** · [Demos](#demos) · [Quick start](#quick-start) · [Architecture](#architecture) · [Evaluation](#evaluation)
 
-## A reliability runtime target between computer-use agents and Windows GUI actions
+**Retained API-route recovery:** After a target is rejected by both model checks before input, Main can inspect the bound screenshot, explicitly review it and separately continue the same job. Settled text-input review also remains available without retyping. [Acceptance and limits →](docs/verification/MAIN_PRE_ACTION_REVIEW_20261023.md)
 
-An in-progress Windows GUI runtime designed to turn uncertain exploration into human-reviewed operational knowledge, then re-locate, gate, execute, and verify semantic actions against the current interface.
+</div>
 
-**Perception is replaceable. Reviewed knowledge is durable.**
+Agent Review Instant is a Windows computer-use runtime for MCP-compatible agents. Give it an explicit linear plan to navigate an application, click targets, replace text, press keys or scroll. It executes supported steps in one session and checks their results, reducing the need to return to the main agent after every successful action.
 
-**Target invariant:** Runtime Authority must be non-bypassable. **The exact released workflow asset now has both deterministic callsite proof and one bounded controlled-live proof: a fresh Job Detail observation led to one Runtime-authorized Windows `open_apply_flow` dispatch, a fresh `Choose documents` stop-boundary observation, and a durable `SAFE_STOP/stop_boundary` receipt.**
+Choose **Use the current Agent** to let your connected, image-capable agent locate targets and check results, or **Use an external model API** for Runtime-managed visual checks. Neither requires local model weights or a GPU. Local models and delegated vision remain advanced options.
 
-> **Target authority model:** Providers propose evidence. Agents propose semantic intent. The runtime alone grants bounded execution authority.
+<a id="demos"></a>
 
-[![Sanitized reviewed workflow overview](docs/media/private-prototype-workflow.png)](docs/media/private-prototype-workflow.png)
+## Watch Runtime work in Excel
 
-*Sanitized workflow overview from the [earlier public showcase repository](https://github.com/Desolate-Jix/windows-gui-agent-runtime): reviewed interface knowledge guides intent, while the runtime must re-locate against the current observation and independently gate each action. This is a product-story illustration, not current Portfolio v1 live proof.*
+Turn 3,000 synthetic orders into a checked sales report: clean the data, calculate gross profit, build a monthly PivotTable, rank stores and create charts. This English walkthrough shows real desktop actions, with planning, review and corrections by the main Agent.
 
-### Product surfaces from the earlier public showcase
+<p align="center">
+  <a href="https://github.com/Desolate-Jix/agent-gui-runtime/releases/download/instant-v0.1.11/AgentReviewInstant-Excel-en-20261108-1080p.mp4">
+    <img src="docs/assets/demos/excel-en-20261108.gif" width="960" alt="English Excel demonstration: monthly PivotTable, sales summaries and charts. Click to watch the full English video.">
+  </a>
+</p>
 
-> **Historical showcase UI.** These panels make the Learn → Human Review → Runtime handoff visible. They show product and design lineage—not current Portfolio v1 live proof—and the current interface may differ.
+**[Watch in English · 3:05](https://github.com/Desolate-Jix/agent-gui-runtime/releases/download/instant-v0.1.11/AgentReviewInstant-Excel-en-20261108-1080p.mp4)** · [4K video](https://github.com/Desolate-Jix/agent-gui-runtime/releases/download/instant-v0.1.11/AgentReviewInstant-Excel-en-20261108-4k.mp4) · [中文演示](README.zh-CN.md#demos)
 
-<table>
-  <tr>
-    <td width="50%" align="center"><a href="docs/media/private-prototype-learn-mode.png"><img src="docs/media/private-prototype-learn-mode.png" alt="Historical Learn Mode panel with workflow graph and boxed interface evidence" width="100%"></a></td>
-    <td width="50%" align="center"><a href="docs/media/private-prototype-execute-mode.png"><img src="docs/media/private-prototype-execute-mode.png" alt="Historical Execute Mode panel with runtime state, available actions, Gate, and Trace" width="100%"></a></td>
-  </tr>
-  <tr>
-    <td valign="top"><strong>Learn / Review</strong><br>A reviewer inspects boxed interface evidence, corrects semantic states, and connects a reusable workflow graph. The panel does not authorize execution.</td>
-    <td valign="top"><strong>Execute / Runtime</strong><br>The intended current-state, available-action, Locate, Gate, and Trace surfaces. This image does not prove a current dispatch, observed semantic effect, or live replay.</td>
-  </tr>
-</table>
+The preview uses selected excerpts at their original playback speed. The full video is an edited walkthrough, including a continuous 20-second 1× PivotTable segment; its duration is not an end-to-end speed benchmark.
 
-![Sanitized historical workflow sequence](docs/media/private-prototype-seek.gif)
+**Current-agent mode (introduced in 0.1.7):** `--current-agent` provides a persistent basic-click loop without a separate Runtime vision or Decision API. The hosting agent's service and quota still apply. Text input, keys, scrolling, task plans and administrator mode are outside this adapter's supported set. [Setup and capability matrix](docs/development/CURRENT_AGENT_MODE.md).
 
-*Sanitized historical illustration: results → detail → application-entry blocker / Safe Stop. It is not a recorded Agent run and does not prove any click, form mutation, or submission.*
+## New in 0.1.11
 
-- **Today:** offline contract foundations; a tracked human-reviewed and CAS-published Job Detail workflow with two reviewed regions and fresh-process exact reload proof; an exact deterministic release-callsite proof; and one independently reviewed bounded controlled-live Windows proof through server-owned confirmation, fresh Apply Entry verification, and durable `SAFE_STOP/stop_boundary`.
-- **Implemented internally:** exact released asset → loopback `LocalAgentRuntimeCallsite` → production current-evidence adapter → strict Observation/Intent → current re-ground → Gate → one-time authority → exactly one deterministic fake dispatch → fresh C2 observation → semantic Safe Stop → durable terminal receipt.
-- **Not yet:** general SEEK navigation, form filling, file upload, Continue/Next, submission, unattended reliability, production readiness, public/external Agent integration, external/remote Provider integration, or live external Agent adapters.
+- **Release a proven never-started HTTP owner:** an initialized owner may be deleted with `cleanup_verified=false` only when lifecycle evidence proves no start attempt, attached resources or pending work. An initial-looking status alone is insufficient.
+- **Keep existing cleanup gates:** the `cleanup_verified=true` release path remains available. Any attempted start, active or unknown work, attached resources or unverified cleanup still requires the original cleanup path.
+- **Connector 0.0.8:** recommends Runtime 0.1.11 with unchanged connection settings, permissions, model policy and operator-only recovery. Exact regression, package and installed results belong to the [release validation record](docs/releases/EXECUTION_0111_20261028.md); no new speed or accuracy result is claimed.
 
-## Why this runtime exists
+## More desktop demos (0.1.4)
 
-The common computer-use loop is short:
+These **0.1.4** demos are compressed previews of the published videos, with lower resolution/frame rate and **no playback acceleration**. Browser and Notepad clips trim the initial wait; GIF length is not a performance measurement. [Full videos and actual plan timings →](#evaluation)
 
-```text
-screenshot → model → coordinate → click
-```
+<p align="center">
+  <a href="https://github.com/Desolate-Jix/agent-gui-runtime/releases/download/instant-v0.1.4/AgentGUIRuntime-0.1.4-Browser.mp4">
+    <img src="docs/assets/demos/browser-0.1.4.gif" alt="Browser: Google URL, java search, first ordinary result">
+  </a>
+</p>
 
-It can fail when responses become stale, windows change, labels repeat, or dispatch is mistaken for verified effect. A stronger model alone creates neither durable knowledge nor authority.
+Google URL → search java → open the first ordinary result. [Full MP4](https://github.com/Desolate-Jix/agent-gui-runtime/releases/download/instant-v0.1.4/AgentGUIRuntime-0.1.4-Browser.mp4)
 
-This project adds the missing reliability layer:
+<p align="center">
+  <a href="https://github.com/Desolate-Jix/agent-gui-runtime/releases/download/instant-v0.1.4/AgentGUIRuntime-0.1.4-Notepad-FullWindow.mp4">
+    <img src="docs/assets/demos/notepad-0.1.4.gif" alt="Notepad: edit a note, open File, Save">
+  </a>
+</p>
 
-```text
-uncertain exploration → evidence → human review → durable semantic workflow
-→ current-interface relocation → Gate → bounded execution → Verify / Safe Stop
-```
+Edit a note → File → Save. [Full MP4](https://github.com/Desolate-Jix/agent-gui-runtime/releases/download/instant-v0.1.4/AgentGUIRuntime-0.1.4-Notepad-FullWindow.mp4)
 
-This project does **not** race the perception releases of Qwen, OpenAI, Anthropic, OmniParser, or similar teams. New perception belongs behind the evidence boundary. Bundled screenshot, UIA, OCR, and recognition are a baseline/fallback—not the moat or proof of general visual understanding.
+<p align="center">
+  <a href="https://github.com/Desolate-Jix/agent-gui-runtime/releases/download/instant-v0.1.4/AgentGUIRuntime-0.1.4-7Zip.mp4">
+    <img src="docs/assets/demos/7zip-0.1.4.gif" alt="7-Zip: navigate folders and a prepared ZIP">
+  </a>
+</p>
 
-## How it differs
+Navigate A → nested → Up → root → B → bundle.zip. [Full MP4](https://github.com/Desolate-Jix/agent-gui-runtime/releases/download/instant-v0.1.4/AgentGUIRuntime-0.1.4-7Zip.mp4)
 
-| Screenshot-to-click systems | Target runtime behavior |
+## What you can do
+
+| Capability | What it means in practice |
 | --- | --- |
-| Model output can become a coordinate. | Provider output remains evidence through trusted adaptation and review. |
-| Past geometry may be replayed. | Reviewed semantics are reused; geometry must be relocated on the current capture. |
-| The model or Agent owns the action decision. | The Agent proposes semantic intent; Runtime Authority decides whether one bounded attempt is allowed. |
-| A sent click may be reported as success. | The observed effect must be verified, otherwise the result is unverified or a safe stop. |
-| Changing models can change everything. | Four contracts separate evidence, assets, Agent intent, and receipts. |
+| **Keep a task moving** | Run multi-step tasks continuously in the same session—for example, open a search engine, enter a query and follow a result. |
+| **Check the step that just happened** | Ground targets from screenshots. Use cropped, annotated evidence to check a target or the requested result with Decision. |
+| **Recover with the original agent** | If Decision does not accept, the standard Luna vision model reviews the same evidence once. Unresolved cases return with evidence; after reviewing it, the original agent can explicitly continue without replaying completed actions. |
 
-## Target lifecycle
+<a id="quick-start"></a>
+## Quick start
 
-Required end state—one narrow controlled-live slice now proves this loop, but broader or production use remains incomplete:
+You need **Windows x64, [uv](https://docs.astral.sh/uv/getting-started/installation/)** and Python: **3.12 recommended for API/Agent use** (existing 3.11 environments remain supported), or **3.11 for local models**. You also need an MCP-compatible agent. The installer includes source and setup scripts; first-time setup installs dependencies. Keys and model weights are not bundled.
 
-1. **Explore** an uncertain path.
-2. **Capture evidence** with identity, coordinates, provenance, and freshness.
-3. **Review** semantics, actions, transitions, effects, and risk.
-   - The Panel now uses one interface-asset library with explicit reusable, pending-review, safe-stop, and stale-review states. **Correct and confirm** opens one full-image workbench over an explicitly declared clean or sanitized-clean capture. Review boxes are independent overlays, never pixels baked into that editable base. Clicking a box must resolve one exact workflow control, action candidate, and outgoing transition before the semantic fields appear or **Confirm and store** becomes available; unknown image provenance or ambiguous/unmapped boxes fail closed with a visible error. The final gesture validates every outgoing operation and records four independently revision-bound facts—the target control/region, exact action candidate, transition edge, and source node—before persistence. A standalone source can save evidence corrections only; it cannot approve a workflow. Compilation plus CAS publication remains a separate non-authorizing **Generate workflow version** action.
-4. **Compile** an immutable semantic asset that grants no authority.
-5. **Observe again** for an Agent intent.
-6. **Relocate** on the current interface; old coordinates are hints only.
-7. **Gate** one attempt using current evidence and danger checks.
-8. **Execute** through the internal Desktop I/O backend seam beneath Runtime Authority. W3b composes the reviewed asset, passive bound-window capture, real UIA origin, pinned recognition, strict intent, current re-ground, Gate, reviewed-target-region pre-dispatch freshness, one-shot Windows backend, and durable receipt.
-9. **Verify** or Safe Stop. Deterministic proof loads the exact released CAS asset and verifies fresh C2 with zero duplicate redispatch. One bounded controlled-live run additionally dispatched exactly one real Windows `open_apply_flow`, resolved fresh `Choose documents` evidence, and persisted `SAFE_STOP/stop_boundary`.
+1. **[Download and install execution 0.1.11](https://github.com/Desolate-Jix/agent-gui-runtime/releases/tag/instant-v0.1.11).** See the [release record](docs/releases/EXECUTION_0111_20261028.md) for downloads, checksums and validation. Versions 0.1.7 and earlier require manual installation; affected 0.1.8/0.1.9 sessions need the [settlement procedure](docs/RUNTIME_018_SETTLEMENT_RECOVERY.md) first. Old evidence may remain insufficient; recovery of every session is not guaranteed.
+2. **Choose a mode below.** For external Luna + Decision, copy the [vision profile](configs/vision-api-openai-luna.example.json) and [Decision profile](configs/decision-profile.visual-execution.example.json), then make `OPENAI_API_KEY` available to the MCP process. For current-agent clicks, use the 0.1.7 entry and declare the client's real image/vision capabilities.
+3. **Run setup and connect your agent.** Follow the [setup commands](docs/EXECUTION_GUIDE.md#install-and-configure), merge the generated `agent-review-instant` MCP entry into your client, and reconnect. Keep other server entries intact.
 
-## Target authority architecture
-
-The public architecture freezes four contracts:
-
-1. **Perception Provider Contract** — native output becomes trusted canonical UEI evidence.
-2. **Reviewed Workflow Asset Contract** — reviewed evidence becomes durable semantic states, transitions, verification policy, provenance, and revision/hash.
-3. **Agent Runtime Contract** — Runtime exposes Observation/actions; Agent returns observation-bound semantic intent.
-4. **Runtime Result & Verification Receipt Contract** — distinguishes Gate, dispatch, effect, next state, and Safe Stop.
-
-The pinned `WorkflowRef` keeps the exact reviewed source `workflow_id` separate from the compiled `asset_id`. The compiler carries that registry/path/SHA-verified identity into immutable lineage, and Runtime/adapter/controller boundaries reject substitution instead of inferring an ID from an asset name. Older v2 objects without this lineage field fail closed and must be recompiled; no historical geometry gains authority.
-
-Internal W3b/W4/W5 controller slices and the exact release-callsite composition are deterministic-test verified. Commit `b9309005` binds CAS asset `a9eb42d9439568770735f69ff109e6d93b86085507414d62ee49cfef33bb1d1b` through the loopback `LocalAgentRuntimeCallsite`, production `ExistingWindowsCurrentEvidenceAdapter`, default `LiveController`, Gate, claim, server-owned confirmation, and receipt path. Pre-approval dispatch is zero; reconstructed execution produces exactly one `DeterministicFakeBackend` dispatch, fresh C2 Apply Entry, durable `SAFE_STOP/stop_boundary`, and duplicate approval/Intent zero redispatch. The bounded controlled-live receipt below is a separate evidence layer, not a general reliability claim:
-
-```text
-Built-in fallback or trusted perception provider
-                    │
-        trusted adapter → Canonical UEI Evidence
-                    │              (non-authorizing)
-                    ▼
-          Learning + Human Review
-                    │
-                    ▼
-       Reviewed Workflow Asset + lineage
-                    │              (non-authorizing)
-                    ▼
-Computer-Use Agent ◄── Observation / Receipt
-        │
-        └── semantic intent only ──► Runtime Authority
-                                      │
-                         current capture + relocation
-                                      │
-                               Gate + bounded attempt
-                                      │
-                       [internal Desktop I/O backend seam]
-                                      │
-                            Verify / Safe Stop / Receipt
-```
-
-Any Provider can target the architecture through a **trusted adapter** into Universal Evidence Interface v1 (UEI). Current proof covers built-in, recorded, and bounded local OmniParser Shadow paths—not a remote marketplace.
-
-The current OmniParser path is a **review-only provider/shadow** prototype. Exact-capture candidates can enter the same large-image human Review surface, but they cannot authorize clicks.
-
-<!-- UEI M2 conformance: 不是主叙事，也不是生产 Learn、GUI、replay 或 Execute 集成；不能成为点击授权。 -->
-
-Future external Agents receive observations/actions and return observation-bound semantic intent. They cannot submit old coordinates, bypass Gate, or verify effects. No external/remote Provider or external Agent adapter is live-integrated today.
-
-The Desktop I/O Backend SPI is an **internal implementation seam**, not a fifth public contract. W3b binds it only after passive bound-window capture, observed UIA origin, pinned recognition, current re-ground, Gate, and reviewed-target-region pre-dispatch freshness; the Windows backend is one-shot and durable duplicate receipts prevent re-dispatch. The deterministic fake backend remains available for tests. Replacement must not expand authority.
-
-## Honest status
-
-| Capability | Status | What the claim means |
+| Main mode | Who locates and checks? | Setup |
 | --- | --- | --- |
-| UEI schemas, refs, registration, static projections | **Current — Contract Proof** | Canonical, provenance-preserving, non-authorizing evidence boundary. |
-| Reviewed Workflow v2 compiler and persistence | **Current — Contract Proof** | Offline compile/store/reload; publication grants no authority. |
-| Agent Observation / Intent / Receipt schemas and internal controller composition | **Current — deterministic + one bounded live proof** | The loopback-only `/runtime/agent` callsite binds the exact released asset, projects server-owned active asset/window state, accepts only geometry-free intent IDs, and returns the durable Receipt contract. Deterministic external-boundary doubles and a fake output backend cover the release callsite, while one bounded Windows/SEEK run proves the same contract through server-owned confirmation and exactly one physical dispatch. |
-| Server-owned one-shot confirmation and safe resume | **Current — deterministic + one bounded live proof** | Immutable request/decision/resume/closed markers bind the exact claim, workflow revision/hashes, transition/action, capture/state evidence, HWND/PID, and fixed expiry. The local approval route accepts only a server confirmation ID and decision. The bounded live proof used this same route before exactly one dispatch. |
-| Bounded SEEK browser navigation recording | **Partial** | Bounded historical live GUI recording; not Portfolio v1 Controlled Live Workflow Proof. It does not prove saved-workflow replay or semantic verification. |
-| Built-in perception baseline/fallback | **Partial** | Screenshot, UIA, OCR, and recognition exist; unfamiliar-interface reliability is unproven. |
-| Built-in and local OmniParser Shadow output entering one provider-neutral review model | **Partial — live provider + contract proof** | Built-in evidence plus recorded and bounded local OmniParser worker results are sealed into UEI and render through the same non-authorizing large-image Review path. On the frozen five unfamiliar Windows screens, deterministic filtering reduced standalone Omni candidates from 404 to 368 while preserving all 78 strict matches; precision/recall/F1 were `0.211957 / 0.382353 / 0.272727`, canonical role coverage remained `0`, and replacement stayed **NO-GO**. UIA role enrichment is separately labelled hybrid evidence; none of this authorizes execution. |
-| Human review and workflow creation | **Current — Portfolio v1 release asset** | The visible Panel flow repaired Quick Apply, added a non-executable Save evidence box, and now rebinds to backend-canonical saved_review before accepting human_approved. The tracked release workspace recompiles and reloads active asset workflow_portfolio_v1_seek_apply_entry_fe297b5738f8c17790429e925ceab6f0 byte-exactly at content SHA 8284e1729409aa0a4f6a751a1a03d85fc51db1c7d53d473bd012455a3fc391b7. Five unavailable archival draft snapshots are explicitly marked unresolved and non-authoritative; they do not affect the current asset. The asset remains non-authorizing; Apply Entry remains the safe-stop boundary. |
-| Current relocation, Gate, and unique dispatch authority (W4) | **Current — internal + one bounded live proof** | Only `LiveController` mints authority; `ExistingWindowsBackendAdapter` is the sole authority-scope consumer; guarded raw sinks fail closed. The scoped live run passed current target-region freshness and dispatched once; this does not prove general reliability or public integration. |
-| Post-action semantic verification and verified receipt promotion (W5) | **Current — deterministic + one bounded live proof** | The active released asset reached one real `open_apply_flow` dispatch, fresh `Choose documents` resolution, verified effect/destination, and durable `SAFE_STOP/stop_boundary`; `attempt_count=1` and there was no form fill, upload, Continue/Next, submission, or redispatch. |
-| Portfolio v1 close-out (W6) | **Frozen — bounded Quick Apply-only release** | The tracked release workspace, 12-second privacy-checked GIF, public receipt/negative-control/cleanup package, exact active-revision reload, and bounded `open_apply_flow` proof are complete and independently reviewed. Current semantic `open_detail` live proof is deferred to post-v1 and is not a Portfolio v1 acceptance predicate. |
-| Desktop I/O Backend SPI | **Partial** | Internal SPI, deterministic fake backend, and guarded one-shot Windows backend exist. It is not a public HTTP route, agent/demo callsite, or production-readiness claim. |
-| Provider routing and remote providers | **Planned** | No automatic Provider fallback today. |
-| Live external Computer-Use Agent adapters | **Planned** | None live-integrated today. |
-| Production or unfamiliar-site reliability | **Not claimed** | No all-site or unattended claim. |
+| **Use the current Agent** | The connected main agent; no separate Runtime vision/Decision API. Uses the hosting agent's service quota. | [0.1.7 entry and supported click loop](docs/development/CURRENT_AGENT_MODE.md) |
+| **Use an external model API** | Runtime calls configured vision and Decision services. Provider usage charges apply. | [API profiles and credentials](docs/development/EXTERNAL_VISION_API.md) |
 
-### Bounded controlled-live receipt
+Advanced: [local VISTA-4B](FRIEND_SETUP.md) requires weights and local dependencies; [delegated vision](AGENT_GUIDE.md) uses a selected, reusable visual-agent session.
 
-One scoped run started from an already-open SEEK Job Detail and used the same reviewed asset, loopback Agent Runtime contract, server-owned confirmation, current re-grounding, Gate, Windows backend, post-action observation, and durable receipt path:
+Default visual input sequences require Decision in auto mode. Without Decision, basic actions and explicit legacy/native routes remain available with main-agent review; the runtime does not silently switch routes. All routes require the local Windows runtime. API usage is billed by the provider.
 
-![Controlled Portfolio v1 runtime replay](docs/media/portfolio-v1-controlled-live.gif)
+**Provider configuration in 0.1.6:** Decision and secondary review each support their own endpoint, model and key environment variable. Defaults remain OpenAI Decisions + ordinary Luna; replacements require Decisions/Responses-compatible services. These settings first shipped in the 2026-10-15 rebuilt 0.1.3 installer. [Configuration and compatibility →](docs/development/DECISION_PROVIDERS.md)
 
-*12-second privacy-checked editorial replay, not a continuous recording. The PRE capture is separately hashed but not receipt-bound; the POST capture is receipt-bound. See the [media manifest](docs/media/portfolio-v1-controlled-live.manifest.json) and [public evidence package](release/portfolio-v1/evidence/manifest.json).*
+**Amadeus/Pi:** Let Amadeus handle repetitive Windows desktop tasks through [Windows Desktop Automation 0.0.9](https://github.com/Desolate-Jix/agent-gui-runtime/releases/download/amadeus-extension-v0.0.9/amadeus_agent_gui_runtime-0.0.9-py3-none-any.whl). See [what it does and how to set it up](integrations/amadeus/agent-review-instant/README.md). Install and start Runtime separately; 0.1.11 is recommended. Version 0.0.8 is already in the official store; 0.0.9 requires its own catalog review and can be imported manually from the release. The [historical 0.0.2 stdio guide](integrations/amadeus/agent-review-instant/README.stdio-0.0.2.md) remains archived.
 
-- workflow: `portfolio_v1_seek_apply_entry`
-- active asset SHA: `8284e1729409aa0a4f6a751a1a03d85fc51db1c7d53d473bd012455a3fc391b7`
-- receipt: `receipt.38d529e464f94dbf858ec4d18de90c7c`
-- receipt object SHA: `8d5f94cebbbb7b6de6b2a144390fbbb37fa6c018f51e82789af0f797266c485e`
-- result: one `open_apply_flow` dispatch → fresh `Choose documents` state → `SAFE_STOP/stop_boundary`
-- negative controls: all six canonical failure classes are mapped through the Runtime boundary, with exact-current controls separated from behavior-equivalent synthetic fixtures; no form fill, typing, upload, Continue/Next, final submit, or redispatch occurred
+<a id="evaluation"></a>
+Old wheels and download URLs retain their original bytes. Extension 0.0.9 updates presentation and documentation; connection keys, permissions and the Runtime recommendation stay unchanged. It does not establish current-agent mode in Amadeus. See the [current release scope](docs/releases/EXECUTION_0111_20261028.md), [historical 0.0.5 qualification](docs/verification/AMADEUS_CONNECTOR_005_20261026.md) and [Runtime update instructions](docs/RUNTIME_UPDATES.md). Disabling or uninstalling the connector does not stop or uninstall the external Runtime.
 
-This proves one bounded runtime path only. It does **not** prove Provider accuracy, general SEEK navigation, unfamiliar-site reliability, unattended operation, application completion, or production readiness. PII-bearing application screenshots and raw fields are intentionally excluded from public evidence.
+## Engineering evidence
 
-## Historical prototype evidence
+**0.1.7 current-agent source acceptance:** 20 live 7-Zip steps on one connection and separate refusal controls passed; see the [original-image, receipt and cancellation record](docs/verification/CURRENT_AGENT_LIVE_20261024.md). The separate installed five-click Calculator workflow, cancellation controls and cleanup also passed; see the [release record](docs/releases/EXECUTION_017_20261024.md). This does not establish a performance gain, cost-saving percentage or general success rate.
 
-> **Historical showcase evidence.** The screenshots below were published by the earlier public showcase repository and are included to show design lineage. They are **not current Portfolio v1 live proof**, and the current interface may differ. SEEK and all employer names and marks belong to their respective owners; no affiliation or endorsement is implied.
+**0.1.5 refresh — build 20261017-01:** adaptive observation after Enter and next-step read-only grounding alongside current-result verification. The refreshed installer completed the following tasks on the same frozen payload:
 
-### SEEK reference states · Historical screenshots
+| Installed task | Round 1 | Round 2 | API requests, both rounds | Reported tokens, both rounds |
+| --- | ---: | ---: | ---: | ---: |
+| Notepad: edit → File → Save | **20.744 s** | **18.191 s** | 21 | 37,482 |
+| Edge: Bing → search → Wikipedia article | **27.043 s** | **27.430 s** | 27 | 42,111 |
+| 7-Zip: folder / prepared-ZIP navigation | **25.918 s** | **24.324 s** | 18 | 47,585 |
 
-<table>
-  <tr>
-    <td width="33%" align="center"><a href="docs/media/private-prototype-seek-results.png"><img src="docs/media/private-prototype-seek-results.png" alt="Historical private prototype showing SEEK results recognition" width="100%"></a></td>
-    <td width="33%" align="center"><a href="docs/media/private-prototype-seek-job-detail.png"><img src="docs/media/private-prototype-seek-job-detail.png" alt="Historical private prototype showing the SEEK job-detail state" width="100%"></a></td>
-    <td width="33%" align="center"><a href="docs/media/private-prototype-seek-application.png"><img src="docs/media/private-prototype-seek-application.png" alt="Historical private prototype showing redacted SEEK application entry" width="100%"></a></td>
-  </tr>
-  <tr>
-    <td align="center"><strong>Results</strong><br>Search controls, result regions, and job-card evidence.</td>
-    <td align="center"><strong>Job Detail</strong><br>Detail drawer, metadata, description, and separate Quick apply entry.</td>
-    <td align="center"><strong>Application Entry</strong><br>Personal content is redacted. This shows document-selection entry only—not form completion, Continue/Next, or submission.</td>
-  </tr>
-</table>
+**Six plans / 18 steps completed automatically on their first attempt.** Main checked Notepad and Edge; independent Sol checked 7-Zip. Original screenshots, exact Notepad disk contents and owned-window/host cleanup passed. Each run above is a complete three-step plan including visual verification; launch, between-round inspection and cleanup are excluded from its time. 7-Zip compression/extraction was not tested.
 
-### SEEK reference recording · Partial historical visual corroboration
+The installed runs used **66 API requests: 18 grounding + 46 Decision + 2 ordinary review; 127,178 reported tokens**, with no missing usage. Consumed prefetch copies are counted once; Main/worker subscription usage is excluded. These scoped passes do not establish a general success rate.
 
-![Historical SEEK three-state navigation recording](docs/media/seek-three-interface-real-agent-demo.gif)
+**Measured action intervals, source A → B:** **5.803→5.597 s (Notepad), 7.805→7.254 s (7-Zip), 10.786→9.280 s (Edge)**. These are medians from the first physical mouse-down of one logical step to the next, four matched intervals per application/arm. A already includes the earlier ordinary-click/SSL changes; B adds Enter observation and overlap. This is not a direct old-installer/new-installer comparison. One Edge B plan was slower than A; model/network/cache variation was uncontrolled. **The four-second interval objective is not yet reached.** Models, prompts and acceptance rules are unchanged.
 
-This 16-second historical recording covers SEEK home/list, job detail, and same-site Apply entry; application content is redacted, with no fill, typing, upload, Continue/Next, or submission. It is bounded visual corroboration—not Portfolio v1 Controlled Live Workflow Proof. Without a matching current runtime trace and receipt, it does **not** establish which component produced each click or prove restart/reload, relocation, Gate lineage, semantic verification, receipts, or autonomous replay.
+**Verification:** 395 affected checks passed; after race fixes, 82 overlapping checks passed (not added as unique tests). All **659 installed payload hashes** matched before/after acceptance. A new isolated Python 3.11 environment installed **45 locked API-route dependencies** and passed functional-entrypoint checks. [Full measurements, source-comparison usage and limits →](docs/verification/EXECUTION_015_REFRESH_20261017.md) · [Dated installer and checksums →](https://github.com/Desolate-Jix/agent-gui-runtime/releases/tag/instant-v0.1.5)
 
-SEEK is a **reference workflow**, not the product. The frozen v1 target is **Job Detail → `open_apply_flow` → Apply Entry → Safe Stop**. `open_detail` is a post-v1 engineering target, not a v1 acceptance predicate or a homepage-traversal claim.
+**Original 0.1.5 build, installed Amadeus/Pi route:** two normal synthetic Notepad tasks completed six steps, exact disk checks and cleanup; no Main semantic override was needed, and outer self-corrections remain recorded. Final source regression: **135 passed**. The final installer independently completed a three-step Notepad plan on its first attempt in **27.70 s / 10 API requests**, with exact disk output and cleanup. This is one scoped sample; total token usage is unknown. [Scope and limitations →](docs/verification/AMADEUS_PI_MAIN_REVIEW_20261015.md) · [Release and checksums →](https://github.com/Desolate-Jix/agent-gui-runtime/releases/tag/instant-v0.1.5)
 
-## Engineering highlights
+**Historical 0.1.4 installed tasks, beyond the browser:** fresh Notepad and 7-Zip tasks used the maintained visual execution route.
 
-- **Freshness and lineage:** candidates bind capture, viewport, source, geometry, and freshness.
-- **Revision-bound review:** evidence or semantic changes revoke stale approval.
-- **Non-authorizing assets:** revisions preserve knowledge without becoming permission.
-- **Semantic actions:** `open_detail` and `open_apply_flow` are distinct from field mutation, continuation, and terminal submission.
-- **Fail-closed ambiguity:** stale/wrong/unknown/ambiguous states are zero-click outcomes.
-- **Durable verification receipts:** the internal controller persists dispatch, verification checkpoint, C2 evidence, and the exactly paired terminal receipt; duplicate/restart lookup cannot blindly redispatch. Recovery may passively recapture C2 after a crash before terminal persistence, but it never redispatches the action. This is deterministic internal evidence, not live proof.
+| Task | Observed result | Plan time |
+| --- | --- | ---: |
+| Notepad, first round: edit → File → Save | All 3 steps completed automatically; saved UTF-8 alpha content matched exactly | 30.621 s |
+| Notepad, same-window second round | All 3 steps completed automatically; saved UTF-8 beta content matched exactly | 22.873 s |
+| 7-Zip: A → nested → Up → root → B → bundle.zip | All 6 steps completed automatically; the archive's package folder was visible | 69.515 s |
 
-## Run locally
+All 12 installed steps completed without Main review; one ordinary review resolved automatically. Owned-window closure and host cleanup passed. Independent Sol then completed fresh 3-step Notepad and 3-step 7-Zip tasks, with disk/image checks and cleanup. The 7-Zip scope is directory/prepared-ZIP navigation; compression and extraction were not tested.
 
-Requirements: Windows 10/11, Python `>=3.11,<3.12`, and `uv`.
+**Historical 0.1.4 recorded demos:** [Notepad, full window](https://github.com/Desolate-Jix/agent-gui-runtime/releases/download/instant-v0.1.4/AgentGUIRuntime-0.1.4-Notepad-FullWindow.mp4) · [Browser](https://github.com/Desolate-Jix/agent-gui-runtime/releases/download/instant-v0.1.4/AgentGUIRuntime-0.1.4-Browser.mp4) · [7-Zip](https://github.com/Desolate-Jix/agent-gui-runtime/releases/download/instant-v0.1.4/AgentGUIRuntime-0.1.4-7Zip.mp4). The new Notepad/Browser clips skip the initial wait, retaining about one second before first input; later actions and waits play at **1× speed**, with no narration. Clip lengths are **19.8 s / 27.2 s**; the original complete three-step plans took **28.0 s / 31.4 s**. [Recording scope and edits →](docs/verification/DEMO_RECORDING_20261015.md)
 
-```powershell
-git clone https://github.com/Desolate-Jix/agent-gui-runtime.git
-cd agent-gui-runtime
-uv sync
-.\start_test_panel.bat
-```
+Separate historical 0.1.4 source02 evidence covers a **12-step plan plus 4-step continuation**. Nonempty linear plans have no fixed step-count cap; budgets and evidence checks remain. Earlier source false rejection and public-client receipt-cap failures remain recorded as failures. [Current results, exact timings and failure history →](docs/verification/MULTI_APP_EXECUTION_20261015.md) · [Long-plan regression →](docs/verification/UNBOUNDED_TASK_PLANS_20261015.md)
 
-Or start the local API directly:
+**Historical 0.1.3 browser task:** the installed candidate completed Bing → Rust collections documentation twice in the same window/session, in **30.809 s / 27.354 s**, using **41,097 API tokens**, without Main intervention or ordinary Luna review. These are historical task-specific times, not a controlled speed comparison; token totals exclude Main/worker subscription usage. [Timing and recovery evidence →](docs/verification/EXECUTION_SPEED_20261015.md) · [Operation breakdown →](docs/verification/EXECUTION_OPERATION_TIMINGS_20261015.md)
 
-```powershell
-uv run uvicorn app.main:app --host 127.0.0.1 --port 8000
-```
+Historical 0.1.3 prompt evaluation used **39 real UI screenshots across 30 scenario families**. On the held-out set, three-way label agreement rose from **92.5% to 95.0%**, with **1.64% fewer Decision input tokens**. Pass/nonpass accuracy stayed at 95%; the two-stage result stayed at 149/160, including 7 false accepts and 1 false rejection with the adopted prompts. Labels were AI-reviewed: **these are not general GUI success rates**. [Method, split and failure cases →](docs/verification/DECISION_PROMPT_BENCHMARK_20261015.md)
 
-The bounded local Agent Runtime callsite is exposed at `POST /runtime/agent/session/start`, `POST /runtime/agent/intent/submit`, and `POST /runtime/agent/confirmation/decide`. It is loopback-only and assumes one uvicorn worker. The server—not the client—selects the sole active reviewed asset, current bound window, workflow hashes, semantic action binding, evidence, and production backend. In addition to deterministic route proof, the repository now records the single bounded real Windows/SEEK Safe Stop receipt above; it must not be generalized beyond that scope.
 
-Model weights and optional vision services are not distributed. Do not commit private evidence or credentials.
+<a id="architecture"></a>
+## How it works
 
-## Target state and roadmap
+**User task → Main-agent plan → Ground → Check → Act → Verify → Continue**
 
-Portfolio v1 is **frozen as a bounded Quick Apply-only release** with a tracked and independently reviewed evidence package for one scoped controlled-live receipt:
+In current-agent mode, the connected Agent reads the original screenshot, grounds the target and judges the after image. In the configured API route, the vision model supplies coordinates and OpenAI's Decisions API checks the target or result using Choice. A valid pass continues the plan; a nonpass gets one ordinary Luna review before returning to the original main agent if unresolved. Decision does not replace the planner.
 
-> **Reviewed release asset → exact reload → deterministic exact-asset proof → one controlled-live `open_apply_flow` → fresh Apply Entry `SAFE_STOP/stop_boundary` receipt → public evidence review passed.**
+The runtime binds evidence to the request, window and screenshot, and validates coordinates and freshness. Default execution uses the visual route; UIA remains available through explicit native routes. Keep one persistent session and one desktop input owner.
 
-Current semantic `open_detail` live proof is deferred to **post-v1** and is not a Portfolio v1 acceptance predicate. Historical `open_detail` artifacts remain unpromoted because their semantic verifier was marked not applicable. Frozen means the declared bounded scope is closed; it does **not** mean Stable, general reliability, Provider accuracy, general SEEK navigation, form fill, Continue/Next, upload, final submit, unattended operation, or production readiness.
+**In 0.1.3:** shared observations, preloaded plans and reused HTTP connections reduce repeated preparation. The installed two-round task avoided 10 redundant outer captures. Evidence-bound continuation lets the main agent review a completed step without repeating its action.
 
-Automatic provider selection, remote execution, raw-coordinate Agent authority, ATS traversal, form filling, upload, Continue/Next, and final submission are not Portfolio v1 capabilities.
+**Historical 0.1.5 — typed-input Main review:** after authenticated dual-model nonpass on settled typed input, inspect the bound image and explicitly continue the same command without retyping. Remaining submit actions retain their fresh-target and verification gates. Earlier live04 recovery used explicit TEST injection on an unreleased payload; it is not a natural-error or performance result. [Contract →](docs/development/MAIN_FIELD_REVIEW_RESUME.md) · [Acceptance and limits →](docs/verification/AMADEUS_PI_MAIN_REVIEW_20261015.md)
 
-## Safety and non-goals
+[Detailed execution flow →](docs/EXECUTION_GUIDE.md#how-decision-and-the-vision-model-work-together) · [Task-plan contract →](docs/development/TASK_PLAN.md) · [Choice contract →](docs/development/DECISION_CHOICE.md)
 
-- Learning drafts, provider evidence, workflow graphs, and published assets never authorize action.
-- `final_submit`, `send`, `confirm`, `payment`, and `delete` remain prohibited boundaries for this portfolio slice.
-- Form fields, upload, and Continue/Next produce a Safe Stop in the v1 reference workflow; no form mutation belongs to the proof.
-- A plausible model response is not permission. Unknown, stale, ambiguous, wrong-window, or unverified states stop rather than guess.
-- This is not an unattended job-application service and does not claim coverage of all Windows applications, websites, models, or providers.
+## Current limits
 
-## Repository map
+- **Current-agent adapter: basic clicks only.** Text input, keys, scrolling, task plans, automatic cross-window work, restart continuation and administrator/UAC are unsupported by this adapter. Existing API/legacy capabilities keep their own contracts.
 
-- `app/learn/` — evidence contracts, recognition, learning tasks, and review projections.
-- `app/agent/` — reviewed workflow assets, semantic Agent contracts, replay, and receipt logic.
-- `app/operation/` — window binding, observation, grounding, and operation boundaries.
-- `app/gate/` — candidate, window, dataflow, and dangerous-action checks.
-- `app/web_panel/` — local learning, review, and replay workspace.
-- `schemas/uei/v1/` — Universal Evidence Interface contracts.
-- `tests/` — contract, regression, and safety-boundary checks.
-- [`ARCHITECTURE.md`](ARCHITECTURE.md) — detailed boundaries and invariants.
-- [`CHANGELOG.md`](CHANGELOG.md) — release-scoped changes and limitations.
-- [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md) — optional component and license boundaries.
+- **Since 0.1.4, linear plans:** nonempty plans have no fixed step-count cap. Unique step IDs, per-step verification, context-size limits, evidence checks, cancellation and API/time budgets remain. Existing 0.1.3 installations retain their build-time contract until upgraded. [Source checks](docs/verification/UNBOUNDED_TASK_PLANS_20261015.md)
+
+- Models can reject correct evidence or accept incorrect evidence. A primary false pass skips secondary review; this remains a known limitation. Arbitrary unattended tasks are not guaranteed.
+- The installer is unsigned. API dependencies were checked in an isolated Python 3.12 environment; new-machine setup and normal OS registry/shortcut integration were not newly verified. Pi full receipts remain verbose; this release makes no token-saving claim. [Release scope and history](docs/EXECUTION_GUIDE.md#release-boundaries-and-history)
+
+## Download statistics
+
+<!-- DOWNLOAD-STATS:START -->
+![Cumulative downloads by release date](docs/assets/downloads/download-trend.en.svg)
+
+Each release's current downloads, accumulated by release date as of 2026-11-09; refreshed daily. Includes installers, updates, extensions and repeat downloads. [Per-release data](docs/data/downloads-by-release.json).
+<!-- DOWNLOAD-STATS:END -->
+
+## Documentation
+
+| Start using it | Understand and integrate |
+| --- | --- |
+| [Installation guide](FRIEND_SETUP.md) | [Execution guide and detailed flow](docs/EXECUTION_GUIDE.md) |
+| [Agent / MCP guide](AGENT_GUIDE.md) | [Decision API configuration](docs/development/DECISION_API.md) |
+| [External vision API](docs/development/EXTERNAL_VISION_API.md) | [Visual text input](docs/development/VISUAL_EXECUTION_INPUT.md) |
+| [0.1.11 release record and checksums](docs/releases/EXECUTION_0111_20261028.md) | [Historical 0.1.4 multi-application evidence](docs/verification/MULTI_APP_EXECUTION_20261015.md) |
+
+---
+
+[ISC License](LICENSE). Dependencies and model weights retain their own licenses. The banner illustrates the workflow; it is not a recorded run.
+
+## Optional benchmark data
+
+The [benchmark backup](https://github.com/Desolate-Jix/agent-gui-runtime-benchmarks) is available in a separate **public repository**. The frozen suite contains **39 original screenshots, 30 interface families and 254 labelled cases**. Dataset images, annotations and raw evaluation records are not bundled with the execution installer or downloaded during setup. Clone separately when needed.
 
 <details>
-<summary>Synthetic framework evidence</summary>
+<summary>Release history</summary>
 
-![Synthetic framework demo](docs/media/demo.gif)
+## Previous release: 0.1.10
 
-`demo.gif` proves only that the deterministic synthetic framework has click capability and can observe a synthetic result. It is **not** live GUI evidence and does not prove Agent behavior, model accuracy, human review, current relocation, or saved-workflow replay.
+- **Settle proven pre-dispatch refusals:** original durable processing evidence distinguishes a rejected control from unknown input; an error string or missing record alone never permits maintenance.
+- **Observe without replay:** bind read-only observation to its original capture and revised review packet, then settle the completed original task. Unknown, interrupted or altered evidence remains blocked.
+- **Connector 0.0.7:** recommends the tested Runtime combination with unchanged settings and permissions. Advanced `recover`/`resume_pre_dispatch` settlement remains unqualified. [Scope and validation](docs/releases/EXECUTION_0110_20261027.md).
+
+## Previous release: 0.1.9
+
+- **Settle the original plan:** maintenance validates the frozen plan, runner and input receipts for completed or proven-cancelled task plans. Active or unknown input and incomplete evidence still block installation.
+- **Upgrade affected 0.1.8 installations:** run the verified new release's maintenance script against the old installation, then use the normal confirmed update path. Do not delete task registrations. [Recovery procedure](docs/RUNTIME_018_SETTLEMENT_RECOVERY.md).
+- **Amadeus connector 0.0.6:** recommends Runtime 0.1.9 with unchanged connection settings, permissions and same-session Main review/continue behavior. [Release scope and validation](docs/releases/EXECUTION_019_20261027.md). No new speed, accuracy or token-saving claim.
+
+## Previous release: 0.1.8
+
+- **Check automatically, install after confirmation:** launchers check stable releases at most daily, in the background; checks can be disabled. Download/verify with `update_runtime.ps1 -Action stage`, then explicitly confirm the exact target with `-Action apply`.
+- **Keep tasks intact:** installation-wide locks and original-session cleanup evidence prevent maintenance while clients, hosts, model workers or unresolved input remain. The updater never closes a task to install.
+- **Restore a verified version:** retain backups and a persistent journal, run a no-input installation health check, and roll back on failure. Interrupted updates have an external recovery entry; unknown states retain backups and block further action. Compatible patches keep the Amadeus wheel unchanged. [Commands and limits](docs/RUNTIME_UPDATES.md) · [Release record](docs/releases/EXECUTION_018_20261024.md).
+
+## Previous release: 0.1.7
+
+- **Original-image, original-command loop:** prepare → inspect original image → resolve → continue → inspect after image → verify. Keep one connection and one input owner; pending reads keep the original IDs and never replay unknown input.
+- **Source acceptance:** 20 live 7-Zip steps passed on one connection. Wrong-hash review, uncertain judgment and input after completion were blocked. Cancellation while awaiting grounding reached real cancelled state with no input, and cleanup passed. No independent vision/Decision profile or provider key was used. [Live evidence](docs/verification/CURRENT_AGENT_LIVE_20261024.md). Installed 0.1.7 separately passed Calculator C → 1 → + → 2 → =, showing 3, with per-frame Agent review; post-action and awaiting-grounding cancellation controls and cleanup passed. [Installed evidence and release](docs/releases/EXECUTION_017_20261024.md).
+- **Update boundary:** a compatible HTTP contract does not require reinstalling an unchanged wheel for each Runtime patch. Runtime and the Amadeus extension have independent release lifecycles.
+
+## Previous release: 0.1.6
+
+- **Amadeus over HTTP MCP:** keep the existing stdio route or use the new authenticated, loopback-only service. The optional 0.0.4 extension connects Pi and supplies its execution Skill; install/start Runtime separately. [Install the extension](integrations/amadeus/agent-review-instant/README.md).
+- **Main can recover before a click:** Decision and ordinary Luna nonpasses return the original candidate and bound before image for explicit Main review and separate continuation. The same job continues; completed input is not replayed. Existing input, freshness and cancellation checks remain.
+- **Queue recovery:** temporary command-queue lock contention no longer becomes a permanent task-binding failure. Decision/Luna thresholds, prompts and provider defaults are unchanged.
+- **Scoped acceptance:** a five-step direct Runtime workflow and a four-step native Amadeus/Pi workflow completed after explicit TEST double refusal and actual Main image review. Python 3.11 and 3.12 each passed 188 affected regression checks. These are functional recovery results, not new speed, accuracy or token-saving claims. [Evidence and known limits](docs/verification/MAIN_PRE_ACTION_REVIEW_20261023.md).
 
 </details>
-
-## License
-
-[ISC](LICENSE)
-
-
-## Simple-native provider smoke (Phase A)
-
-### Replaceable semantic binder experiment — in progress
-
-`provider-native output → thin adapter → GoalBindingProvider` lets each model
-use its own supported response format while keeping one canonical binding
-contract. The comparison reuses one frozen Omni candidate snapshot and the
-unchanged VISTA refinement contract across the same five screens / 25 targets.
-The first complete real-inference incumbent baseline on these regression images
-scored **5 correct / 19 wrong / 1 abstained bindings** and failed the hard gate.
-Raw JSON was valid in 25/25 responses; one inactive-candidate selection was
-rejected. **The replacement-model A/B matrix remains incomplete; no winner is
-selected.** This is not live desktop proof. These tests grant no GUI execution authority and never use unique
-holdout. New test artifacts are bounded by a **30 GiB** external storage cap;
-existing incumbent assets remain read-only. See the
-[acquisition boundary](docs/GOAL_BINDING_MODEL_ACQUISITION.md) and
-[baseline results and limitations](docs/GOAL_BINDING_BASELINE_2026_09_04.md).
-
-`python scripts/run_simple_native_provider_smoke.py` defaults to offline `preflight`: it validates only `case-001` through `case-005`, never starts a model, and performs no action. `replay` uses injected native-shape fixtures and writes a regression-only, non-promotable 25-target diagnostic. It copies each public regression image byte-for-byte into the artifact directory, seals a capture bundle with explicitly empty/unavailable OCR and UIA observations, and derives every candidate bbox from Omni output.
-
-The three protocols remain independent: Omni emits only `{bbox,type,content,interactivity}`; Qwen keeps the complete runtime request locally while the model sees fixed goals and ordinal candidates `{candidate_index,bbox,active}`, then returns only a bare top-level JSON array of `{goal_index,candidate_index,status,confidence}` objects. `BOUND` must name one existing candidate index; `UNBOUND` must use `null`. The adapter deterministically restores role/label from the fixed goal and stable candidate IDs from the sealed Omni inventory; malformed, duplicate goal indices, reordered, out-of-range, or inactive bindings fail closed or abstain before VISTA; multiple fixed goals may bind the same existing candidate. VISTA receives a newly persisted candidate crop and returns only bare normalized `[x,y]`. Runtime IDs, capture lineage, crop hashes, coordinate transforms, metrics, and review-only fields are adapter-owned. Capture SHA and dimensions are revalidated around every provider call. VISTA is bounded by the 25 strictly parsed provider goals: each goal produces exactly one selected or abstained outcome, and only an active per-goal `BOUND` candidate may dispatch it. Provider phases are batched `Omni -> cleanup -> Qwen -> cleanup -> VISTA -> cleanup`; every begun phase releases exactly once in a `finally` path, including unexpected provider exceptions. Cleanup uses a closed observation with no remaining owned/provider/helper/descendant process, listener, or lease evidence, and a later phase cannot continue unless it is verified clean; simultaneous provider and cleanup failures remain explicitly chained. The scorer validates the five ordered cases and 25 outcomes before it alone opens Gold, while the regression report records the sealed provider-artifact SHA-256.
-
-
-> Historical Phase A implementation note (latest measurements above): `actual` is now technically wired, but remains unreachable unless both `--mode actual` and `--operator-approved-model-start` are supplied. Construction is lazy and starts nothing. Once explicitly invoked, the diagnostic holds at most one GPU provider: five managed Omni native workers share one phase scope, five compact Qwen per-goal binding calls share one exact scoped lease, and at most 25 bare-point VISTA calls share one exact lease. Each phase projects existing exact release/scope evidence into the closed cleanup observation and blocks the next provider on dispatch or cleanup uncertainty. That earlier implementation slice did not run `actual` or start a model; no fresh accuracy claim is made.

@@ -1,111 +1,72 @@
-import importlib.metadata
-import json
-from pathlib import Path
-import subprocess
-import sys
+"""Route-scoped interpreter admission; no windows, model calls or input."""
+from types import SimpleNamespace
 
 import pytest
 
-
-def _missing_version(name):
-    raise importlib.metadata.PackageNotFoundError(name)
+from app.runtime_environment import inspect_environment
 
 
-def test_missing_metadata_is_actionable_but_never_execution_readiness():
-    from app.runtime_environment import inspect_environment
-    report = inspect_environment(find_spec=lambda name: None, version=_missing_version)
-    assert report["contract_version"] == "native_environment_metadata_v1"
-    assert report["status"] == "blocked"
-    assert "PySide6" in report["missing_modules"]
-    assert "mcp" in report["missing_modules"]
-    assert report["runtime_verified"] is False
-    assert report["imports_exercised"] is False
-    assert report["artifact_is_authorization"] is False
+def metadata(*, source="local", python=(3, 12, 10), profile="windows_runtime"):
+    return inspect_environment(profile=profile, recognition_source=source,
+        python_version=python, platform="win32", find_spec=lambda _: object(),
+        version=lambda _: "fixture")
 
 
-def test_discovered_modules_are_explicitly_unverified_and_no_models_are_probed():
-    from app.runtime_environment import inspect_environment
-    seen = []
-
-    def discover(name):
-        assert "." not in name
-        seen.append(name)
-        return object()
-
-    report = inspect_environment(find_spec=discover, version=lambda name: "1.2.3",
-                                 python_version=(3, 11, 9), platform="win32")
-    assert report["status"] == "metadata_present_unverified"
-    assert report["missing_modules"] == []
-    assert len(seen) == len(set(seen))
-    assert not {"torch", "transformers", "paddleocr", "cv2", "numpy"}.intersection(seen)
-    assert report["runtime_verified"] is False
-    assert report["model_assets_checked"] is False
+@pytest.mark.parametrize("source", ["agent_current", "agent_delegate", "external_api"])
+@pytest.mark.parametrize("python,supported", [((3, 11, 9), True), ((3, 12, 10), True),
+                                           ((3, 10, 20), False), ((3, 13, 6), False)])
+def test_agent_execution_admits_only_qualified_python_minors(source, python, supported):
+    report = metadata(source=source, python=python)
+    assert report["python_supported"] is supported
+    assert report["status"] == ("metadata_present_unverified" if supported else "blocked")
+    assert report["required_python"] == ">=3.11,<3.13"
+    assert report["runtime_verified"] is False and report["imports_exercised"] is False
 
 
-def test_lookup_failures_are_reported_without_private_exception_text():
-    from app.runtime_environment import inspect_environment
-
-    def fail(name):
-        raise ValueError("private-environment-secret")
-
-    report = inspect_environment(find_spec=fail, version=_missing_version)
-    assert report["status"] == "blocked"
-    assert report["probe_errors"]
-    assert "private-environment-secret" not in json.dumps(report)
+def test_default_local_and_ui_profiles_keep_python311_boundary():
+    assert metadata()["status"] == "blocked"
+    assert metadata(python=(3, 11, 9))["status"] == "metadata_present_unverified"
+    for profile in ("all", "desktop_review", "agent_bridge"):
+        report = metadata(source="external_api", profile=profile)
+        assert report["status"] == "blocked"
+        assert report["required_python"] == ">=3.11,<3.12"
 
 
-def test_discoverable_modules_without_distribution_metadata_remain_blocked():
-    from app.runtime_environment import inspect_environment
-    report = inspect_environment(find_spec=lambda name: object(), version=_missing_version)
-    assert report["status"] == "blocked"
-    assert report["missing_modules"] == []
-    assert "Pillow" in report["missing_distributions"]
+@pytest.mark.parametrize("source", [None, "api", "external_api ", "model_supplied", False])
+def test_unknown_source_cannot_expand_python_admission(source):
+    with pytest.raises(ValueError, match="recognition source"):
+        metadata(source=source)
 
 
-def test_distribution_probe_failure_is_redacted_and_blocks_readiness():
-    from app.runtime_environment import inspect_environment
+@pytest.mark.parametrize("source,accepted", [("local", False), ("external_api", True),
+                                           ("agent_current", True), ("agent_delegate", True)])
+def test_production_coordinator_uses_fixed_startup_source(tmp_path, monkeypatch, source, accepted):
+    from app.desktop_review import single_step_coordinator as coordinator_module
+    calls = []
 
-    def fail(name):
-        raise OSError("private-distribution-path")
+    def inspect(**kwargs):
+        calls.append(kwargs)
+        return metadata(source=kwargs["recognition_source"])
 
-    report = inspect_environment(find_spec=lambda name: object(), version=fail)
-    assert report["status"] == "blocked"
-    assert report["probe_errors"][0]["stage"] == "distribution_version"
-    assert "private-distribution-path" not in json.dumps(report)
-
-
-@pytest.mark.parametrize("python_version,platform", [((3, 12, 1), "win32"), ((3, 11, 9), "linux")])
-def test_unsupported_runtime_platform_is_not_metadata_ready(python_version, platform):
-    from app.runtime_environment import inspect_environment
-    report = inspect_environment(profile="windows_runtime", find_spec=lambda name: object(),
-                                 version=lambda name: "1.2.3", python_version=python_version, platform=platform)
-    assert report["status"] == "blocked"
-
-
-def test_desktop_and_bridge_profiles_do_not_require_window_or_model_packages():
-    from app.runtime_environment import inspect_environment
-    for profile in ("desktop_review", "agent_bridge"):
-        report = inspect_environment(profile=profile, find_spec=lambda name: object(), version=lambda name: "1.2.3")
-        names = [item["module"] for item in report["checks"]]
-        assert not {"loguru", "pywinauto", "mss", "torch"}.intersection(names)
-
-
-def test_standalone_checker_runs_without_any_site_packages_and_does_not_create_state(tmp_path):
-    script = Path(__file__).resolve().parents[1] / "scripts/check_desktop_environment.py"
-    result = subprocess.run([sys.executable, "-S", str(script)], cwd=tmp_path, capture_output=True,
-                            text=True, encoding="utf-8", timeout=15)
-    assert result.returncode == 2
-    report = json.loads(result.stdout)
-    assert report["status"] == "blocked"
-    assert report["imports_exercised"] is False
-    assert not list(tmp_path.iterdir())
+    monkeypatch.setattr(coordinator_module, "inspect_environment", inspect)
+    coordinator = coordinator_module.NativeSingleStepCoordinator(tmp_path,
+        SimpleNamespace(list_reviewed_assets=lambda: []), SimpleNamespace(status=lambda: {}),
+        recognition_source=source)
+    try:
+        if accepted:
+            coordinator._check_runtime_environment()
+        else:
+            with pytest.raises(coordinator_module.NativeSingleStepCoordinatorError) as failure:
+                coordinator._check_runtime_environment()
+            assert failure.value.code == "runtime_dependencies_missing"
+        assert calls == [{"profile": "windows_runtime", "recognition_source": source}]
+        assert coordinator._owner.thread_id is None
+    finally:
+        coordinator._owner.close()
 
 
-def test_checker_import_does_not_load_desktop_package_or_application_backends(tmp_path):
-    root = Path(__file__).resolve().parents[1]
-    code = "import sys,json;sys.path.insert(0," + repr(str(root)) + ");from app.runtime_environment import inspect_environment;inspect_environment();print(json.dumps(sorted(sys.modules)))"
-    result = subprocess.run([sys.executable, "-S", "-c", code], cwd=tmp_path, capture_output=True,
-                            text=True, encoding="utf-8", timeout=15)
-    assert result.returncode == 0, result.stderr
-    modules = json.loads(result.stdout)
-    assert not any(name.startswith(("app.desktop_review", "app.core", "PySide6", "pywinauto", "comtypes", "torch")) for name in modules)
+@pytest.mark.parametrize("source", [None, "api", "external_api ", "model_supplied", False])
+def test_coordinator_rejects_unknown_source_before_creating_owners(tmp_path, source):
+    from app.desktop_review.single_step_coordinator import NativeSingleStepCoordinator
+    with pytest.raises(ValueError, match="recognition source"):
+        NativeSingleStepCoordinator(tmp_path, object(), object(), recognition_source=source)

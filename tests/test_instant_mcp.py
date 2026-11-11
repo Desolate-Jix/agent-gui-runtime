@@ -149,6 +149,25 @@ print(json.dumps({"count": len(results), "windows_modules": sorted(
     assert value["windows_modules"] == []
 
 
+
+
+@pytest.mark.parametrize("command_request", [
+    {"action": "synthesis_prepare", "learning_session_id": "learning-" + "a" * 32, "extra": True},
+    {"action": "synthesis_status", "synthesis_id": "synthesis-" + "b" * 32, "learning_session_id": "learning-" + "a" * 32},
+    {"action": "synthesis_complete", "synthesis_id": "synthesis-" + "b" * 32,
+     "source_sha256": "c" * 64, "parameter_bindings": {}, "annotations": {}, "extra": True},
+])
+def test_learning_synthesis_commands_reject_fields_outside_frozen_contract(command_request):
+    with pytest.raises(ValueError):
+        InstantCommand.model_validate({"kind": "learning_workflow", "request": command_request}).command()
+
+
+
+
+
+
+
+
 def test_invalid_step_is_readable_logged_and_host_reusable(session):
     import asyncio
     server = build_server(session)
@@ -251,7 +270,7 @@ def test_queue_write_error_is_not_misreported_as_safe_rejection(session, monkeyp
     import asyncio
     def failed_write(path, value):
         raise OSError("uncertain write outcome")
-    monkeypatch.setattr("app.instant_mcp.write_json", failed_write)
+    monkeypatch.setattr("app.core.instant_command_queue.write_json_snapshot", failed_write)
     with pytest.raises(Exception, match="instant_submit|uncertain write"):
         asyncio.run(build_server(session).call_tool("instant_submit", {
             "request_id": "new", "command": {"kind": "discover"}}))

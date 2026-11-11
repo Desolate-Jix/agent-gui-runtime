@@ -1,105 +1,153 @@
-"""交付包必须保留当前输入路由的真实依赖，而不是只通过 MCP 发现。"""
+"""交付白名单与清单边界，不启动输入宿主。"""
+import hashlib
 import json
 from pathlib import Path
+import re
 import zipfile
-import subprocess
-import sys
-import shutil
+
 import pytest
 
-from scripts.build_instant_bundle import build, archive, retained_app_source
+from scripts import build_instant_bundle as bundle
 
 
-def test_isolated_bundle_retains_input_profiles_and_excludes_retired_code(tmp_path):
-    root = Path(__file__).resolve().parents[1]
-    output = tmp_path / "preview.2"
-    build(root, output)
-    assert (output / "FIXES.md").read_bytes() == (root / "docs/INSTANT_RELEASE_NOTES.md").read_bytes()
-    for name in ("conftest.py", "test_local_editing_keys.py", "test_instant_mcp.py",
-                 "test_input_controller.py", "test_text_input_guard.py",
-                 "test_clipboard_transaction.py", "test_clipboard_bitmap_recovery.py",
-                 "test_instant_read_text.py", "test_instant_read_text_entrypoint.py",
-                 "test_recognition_click_kind.py", "test_mouse_click_sequence.py",
-                 "test_launched_window_close.py", "test_ocr_word_boxes.py", "test_local_recognition_policy.py",
-                 "test_execution_menu_scope.py", "test_uia_provider_pinned_snapshot.py", "test_fresh_action_risk.py"):
-        assert (output / "tests" / name).is_file(), name
-    for name in ("test_window_close_observation.py", "test_post_action_window_transition.py",
-                 "test_keyboard_focus_diagnostics.py", "test_post_action_recovery.py",
-                 "test_local_step_observation.py", "test_local_step_timings.py",
-                 "test_native_menu_ownership.py", "test_capture_window_ownership.py",
-                 "test_explicit_word_ocr_evidence.py", "test_execution_refine_context.py",
-                 "test_execution_selected_identity.py", "test_execution_browser_chrome_scope.py",
-                 "test_execution_control_text_anchor.py", "test_current_control_ocr_binding.py",
-                 "test_execution_browser_document_observation.py"):
-        assert (output / "tests" / name).is_file(), name
-    for name in ("scroll_containers.py", "execute_observation.py", "form_inventory.py"):
-        path = output / "app/application_profiles/seek" / name
-        assert path.is_file(), f"missing maintained dependency: {path}"
-    assert not (output / "app/seek").exists()
-    assert not (output / "app/web_panel").exists()
-    assert not (output / "app/api/panel.py").exists()
-    # 运行产生的文件不能在归档时混入源码包。
-    (output / "runtime_state").mkdir(exist_ok=True)
-    (output / "runtime_state/private.txt").write_text("private", encoding="utf-8")
-    from tests.test_native_model_setup import _weights
-    model = _weights(tmp_path / "weights")
-    (model / "model.safetensors.index.json").unlink()
-    (model / "model-00001-of-00001.safetensors").rename(model / "model.safetensors")
-    configured = subprocess.run([sys.executable, "-I", str(output / "scripts/configure_instant_mcp.py"),
-        "--model-directory", str(model), "--data-dir", str(tmp_path / "data")],
-        cwd=tmp_path, capture_output=True, text=True, encoding="utf-8")
-    assert configured.returncode == 0, configured.stderr
-    config = json.loads((output / "mcp-config.local.json").read_text(encoding="utf-8"))
-    assert "--allow-local-input" not in config["mcpServers"]["agent-review-instant"]["args"]
-    ps = shutil.which("pwsh") or shutil.which("powershell")
-    assert ps, "Windows PowerShell is required for this delivery"
-    configured = subprocess.run([ps, "-NoProfile", "-File", str(output / "scripts/configure_instant.ps1"),
-        "-Python", sys.executable, "-ModelDirectory", str(model), "-DataDirectory", str(tmp_path / "data")],
-        cwd=tmp_path, capture_output=True, text=True, encoding="utf-8")
-    assert configured.returncode == 0, configured.stderr
-    new_config = json.loads((output / "mcp-config.local.json").read_text(encoding="utf-8"))
-    args = new_config["mcpServers"]["agent-review-instant"]["args"]
-    assert args[0].endswith("start_instant_mcp_admin.py") and "--allow-local-input" in args
-    assert Path(args[0]).is_file()
-    (output / "verification.json").write_text('{"private": true}', encoding="utf-8")
-    result = archive(output)
-    assert Path(result["zip"]).name == "preview.2.zip"
-    with zipfile.ZipFile(result["zip"]) as z:
-        assert not any("runtime_state/private.txt" in name for name in z.namelist())
-        assert not any("mcp-config.local" in name or name.endswith("/verification.json") for name in z.namelist())
-        assert "preview.2/FRIEND_SETUP.md" in z.namelist()
-        assert "preview.2/EXECUTION_READ_TEXT.md" in z.namelist()
-        assert "preview.2/app/application_profiles/seek/scroll_containers.py" in z.namelist()
-    manifest = json.loads((output / "MANIFEST.json").read_text(encoding="utf-8"))
-    assert any(x["path"] == "app/application_profiles/seek/scroll_containers.py" for x in manifest["files"])
-    check = json.loads((output / "entrypoint-verification.json").read_text(encoding="utf-8"))
-    assert check["passed"] and check["input_executed"] is False
-    assert {x["operation"] for x in check["operations"]} == {"execute_recognition_plan", "type_text", "press_key", "scroll"}
-    assert {x["operation"] for x in check["observation_operations"]} == {"read_text"}
-    assert set(check["editing_keys_validated"]) >= {"Shift+Left", "Shift+Right", "Shift+Up", "Shift+Down",
-                                                 "Shift+Home", "Shift+End", "Ctrl+Home", "Ctrl+End"}
-    # 新读取入口缺失也必须阻止交付，不允许从工作树借用模块。
-    reader = output / "app/operation/screen_reading/captured_text.py"
-    reader_bytes = reader.read_bytes()
-    reader.unlink()
-    with pytest.raises(RuntimeError, match="entrypoint validation failed"):
-        archive(output)
-    failure = json.loads((output / "entrypoint-verification.json").read_text(encoding="utf-8"))
-    assert "captured_text" in failure["error"]
-    reader.write_bytes(reader_bytes)
-    # 只破坏当前测试创建的单文件，确保归档拒绝缺依赖，不能靠原工作树兜底。
-    (output / "app/application_profiles/seek/scroll_containers.py").unlink()
-    with pytest.raises(RuntimeError, match="entrypoint validation failed"):
-        archive(output)
+def seed(root):
+    for name in bundle.ROOT_FILES + bundle.SCRIPTS:
+        path = root / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("fixture", encoding="utf-8")
+    for name in ("app/application_profiles/seek/scroll_containers.py", "app/seek/old.py",
+                 "app/web_panel/old.py", "app/main.py", "app/api/panel.py",
+                 "app/desktop_review/input_sequence.py", "app/__pycache__/x.pyc",
+                 "tests/test_current.py", "docs/verification/current.md",
+                 "models/weights.bin", "logs/private.json", "mcp-config.local.json",
+                 "scripts/model_servers/runtime.py"):
+        path = root / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("fixture", encoding="utf-8")
 
 
-@pytest.mark.parametrize("relative,expected", [
-    ("app/application_profiles/seek/scroll_containers.py", True),
-    ("app/application_profiles/seek/form_inventory.py", True),
-    ("app/seek/old.py", False),
-    ("app/web_panel/old.py", False),
-    ("app/api/panel.py", False),
-    ("app/agent/seek_support.py", True),
-])
-def test_retired_paths_are_exact_not_name_filters(relative, expected):
-    assert retained_app_source(Path(relative)) is expected
+def test_source_selection_retains_dependencies_not_old_ui_or_private_data(tmp_path):
+    root = tmp_path / "seek" / "source"
+    seed(root)
+    found = {p.relative_to(root).as_posix() for p in bundle.collect_sources(root)}
+    assert "app/application_profiles/seek/scroll_containers.py" in found
+    assert "app/desktop_review/input_sequence.py" in found
+    assert "docs/verification/current.md" in found
+    assert "tests/test_current.py" in found
+    assert not any(x in found for x in ("app/seek/old.py", "app/web_panel/old.py",
+        "app/main.py", "app/api/panel.py", "logs/private.json", "models/weights.bin", "mcp-config.local.json"))
+
+
+def test_missing_required_source_fails_before_output(tmp_path):
+    with pytest.raises(FileNotFoundError):
+        bundle.build(tmp_path / "missing", tmp_path / "output")
+    assert not (tmp_path / "output").exists()
+
+
+def test_source_selection_preserves_current_readme_guide_links(tmp_path):
+    seed(tmp_path)
+    references = ["docs/EXECUTION_MODULE_BOUNDARIES.md",
+                  "docs/WORKFLOW_DEFINITION_AND_RUN_EVIDENCE.md"]
+    (tmp_path / "README.md").write_text("\n".join(f"[guide]({name})" for name in references),
+                                      encoding="utf-8")
+    for name in references:
+        path = tmp_path / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("guide", encoding="utf-8")
+    found = {p.relative_to(tmp_path).as_posix() for p in bundle.collect_sources(tmp_path)}
+    linked = re.findall(r"\]\((docs/[^)]+)\)", (tmp_path / "README.md").read_text(encoding="utf-8"))
+    assert set(linked) <= found
+
+
+def test_fresh_source_current_trial_links_do_not_require_local_status(tmp_path):
+    source = Path(__file__).resolve().parents[1]
+    guides = ("README.md", "docs/WORKFLOW_EDITOR.md", "AGENT_GUIDE.md")
+    current_targets = {"docs/verification/LEARNING_TRIAL_READINESS.md",
+        "docs/superpowers/plans/2026-10-03-learning-trial-closeout.md",
+        "docs/superpowers/plans/2026-10-01-learning-mainline-refocus.md",
+        "docs/WORKFLOW_INTERRUPTION_CONTRACT.md", "CURRENT_STATE.md", "NEXT_STEPS.md"}
+    seed(tmp_path)
+    for name in ("CURRENT_STATE.md", "NEXT_STEPS.md"):
+        path = tmp_path / name
+        if path.exists():
+            path.unlink()
+    linked = set()
+    for name in guides:
+        text = (source / name).read_text(encoding="utf-8")
+        (tmp_path / name).write_text(text, encoding="utf-8")
+        for target in re.findall(r"\]\(([^)]+)\)", text):
+            if re.match(r"^[A-Za-z]+:|^#", target):
+                continue
+            path = (tmp_path / name).parent / target.split("#", 1)[0]
+            if path.resolve().is_relative_to(tmp_path.resolve()):
+                relative = path.resolve().relative_to(tmp_path.resolve()).as_posix()
+                if relative in current_targets:
+                    linked.add(relative)
+                    if relative not in {"CURRENT_STATE.md", "NEXT_STEPS.md"}:
+                        path.parent.mkdir(parents=True, exist_ok=True)
+                        path.write_text((source / relative).read_text(encoding="utf-8"), encoding="utf-8")
+    found = {path.relative_to(tmp_path).as_posix() for path in bundle.collect_sources(tmp_path)}
+    assert linked == current_targets - {"CURRENT_STATE.md", "NEXT_STEPS.md"}
+    assert linked <= found
+    assert not {"CURRENT_STATE.md", "NEXT_STEPS.md"} & found
+
+
+def test_delivery_includes_referenced_development_docs_not_private_evidence(tmp_path):
+    seed(tmp_path)
+    for name in ('docs/development/EXTERNAL_VISION_API.md', 'docs/development/AGENT_VISION_IMPLEMENTATION.md',
+                 'docs/development/private-capture.png', 'docs/development/private-config.json'):
+        path = tmp_path / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(b'fixture')
+    found = {p.relative_to(tmp_path).as_posix() for p in bundle.collect_sources(tmp_path)}
+    assert 'docs/development/EXTERNAL_VISION_API.md' in found
+    assert 'docs/development/AGENT_VISION_IMPLEMENTATION.md' in found
+    assert 'docs/development/private-capture.png' not in found
+    assert 'docs/development/private-config.json' not in found
+
+
+@pytest.mark.parametrize("entrypoint", (
+    "app/desktop_review/entrypoint.py", "app/desktop_review/application.py",
+    "app/agent_link/mcp_bridge.py",
+))
+def test_execution_bundle_excludes_learning_entrypoints_not_shared_runtime(tmp_path, entrypoint):
+    seed(tmp_path)
+    shared = ("app/desktop_review/host.py", "app/desktop_review/workspace.py",
+              "app/agent_link/host.py", "app/agent_link/http_app.py", "app/agent_link/service.py",
+              "app/learn/hybrid/windows_process_scope.py")
+    for name in (entrypoint, *shared):
+        path = tmp_path / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("fixture", encoding="utf-8")
+    found = {p.relative_to(tmp_path).as_posix() for p in bundle.collect_sources(tmp_path)}
+    assert entrypoint not in found
+    assert set(shared) <= found
+
+
+def test_build_and_archive_only_ship_manifest_not_generated_junk(tmp_path, monkeypatch):
+    source, out = tmp_path / "source", tmp_path / "delivery"
+    seed(source)
+    monkeypatch.setattr(bundle, "verify_entrypoints", lambda root: (root / "entrypoint-verification.json").write_text('{"passed":true}', encoding="utf-8"))
+    bundle.build(source, out)
+    (out / "private-session.json").write_text("secret", encoding="utf-8")
+    result = bundle.archive(out)
+    with zipfile.ZipFile(result["zip"]) as archive:
+        assert archive.testzip() is None
+        assert not any("private-session" in name for name in archive.namelist())
+        assert "delivery/docs/verification/current.md" in archive.namelist()
+    assert result["sha256"] == hashlib.sha256(Path(result["zip"]).read_bytes()).hexdigest()
+
+
+def test_archive_rejects_mutated_payload(tmp_path, monkeypatch):
+    source, out = tmp_path / "source", tmp_path / "delivery"
+    seed(source)
+    monkeypatch.setattr(bundle, "verify_entrypoints", lambda root: (root / "entrypoint-verification.json").write_text('{"passed":true}', encoding="utf-8"))
+    bundle.build(source, out)
+    (out / "README.md").write_text("changed", encoding="utf-8")
+    with pytest.raises(ValueError, match="manifest"):
+        bundle.archive(out)
+
+
+def test_build_never_overwrites_existing_delivery(tmp_path):
+    with pytest.raises(FileExistsError):
+        bundle.build(tmp_path, tmp_path)

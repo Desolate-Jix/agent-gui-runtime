@@ -1,300 +1,238 @@
-# agent-gui-runtime
+执行版 **0.1.11** 修复从未尝试启动 Runtime 的 HTTP 所有者无法释放的问题，已启动或状态不明会话继续遵守清理门禁。[发布范围与验证](docs/releases/EXECUTION_0111_20261028.md)。Amadeus **扩展 0.0.9** 更新面向用户的名称与介绍；见[扩展更新说明](docs/releases/AMADEUS_CONNECTOR_009_20261106.md)。商店批准与发行下载分别处理。[受影响安装的恢复步骤](docs/RUNTIME_018_SETTLEMENT_RECOVERY.md)。学习开发保持暂停，见[封存说明](docs/LEARNING_PAUSED.md)。
 
-**版本 0.3.0 · Windows GUI Agent Runtime · Portfolio v1 已冻结 · 受限 Quick Apply-only release**
+<div align="center">
 
-[English](README.md)
+[English](README.md) · **简体中文**
 
-### 实验选择接入（2026-09-06）
+<h1>
+  <picture>
+    <source media="(max-width: 600px)" srcset="docs/assets/readme-hero.zh-CN.mobile.svg">
+    <img src="docs/assets/readme-hero.zh-CN.svg" width="1120" alt="Agent Review Instant — 计划、定位、核验、执行、确认">
+  </picture>
+</h1>
 
-接入代码现已通过本地快进合并到主目录 `D:/agent-gui-runtime`。保留的工作树用于保存历史证据和仍被引用的输入，不作为平行开发入口。参见[工作树取舍、验证、限制与开发流程](docs/WORKTREE_INTEGRATION.md)。这不代表生产默认切换或 GUI 动作授权。
+**执行版 0.1.11 — 执行有核验，更新由你确认。**
 
-`hybrid_v1_2` 已有显式的**无动作实验路径**：真实 Omni → GUIActor → 按需 VISTA → WorkflowService → 既有审核 API → 模拟修订 → 学习区域消费者 → 保存与新进程重载。已完成的 actual `integration-20260906-r2` 覆盖全部 35 个已批准既有目标的 `never` / `conditional` / `always` 三臂（105 条记录）：每臂 27 correct、0 wrong、8 abstained；所有请求的 VISTA 精修均已验证，普通 provider 清理回执通过校验；但 Omni 完整进程域清理尚未证明，详见合并限制。原有 26 个 correct 均保留，fixed25 `case-001-target-05` 是唯一记录的 abstained→correct 增益。缺语义仍拒绝编译。生产 stage start 仍阻断；真实 Windows 验收未运行。默认模型和动作权限未改变。参见[真实产物、命令与限制](docs/LEARNING_PIPELINE_STATUS.md)。
+支持图像的 Agent 读取目标与结果。<br>
+Runtime 保留原始证据、输入门禁和动作回执。
 
-可见面板已保存并重载明确标记的模拟修订；selection 使用统一追加记录，框图和诊断摘要从复验后的投影派生。面板分别显示候选框、具备语义的学习区域、精确识别目标、原始 GUIActor 点和已验证 VISTA 点。这不是用户最终确认，也不是完整状态/动作理解。
+**[下载执行版 0.1.11](https://github.com/Desolate-Jix/agent-gui-runtime/releases/download/instant-v0.1.11/AgentGUIRuntimeExecution-Setup.exe)** · [实录演示](#demos) · [快速开始](#quick-start) · [运行架构](#architecture) · [实测表现](#evaluation)
 
-## 位于 Computer-Use Agent 与 Windows GUI 动作之间的可靠性 Runtime 目标
+**保留的 API 路线恢复：** 点击前两层模型均未接受目标时，Main 可查看绑定截图、明确审核，再单独继续同一任务；已结算文字输入的审核续行也继续保留，不重复输入。[验收与限制 →](docs/verification/MAIN_PRE_ACTION_REVIEW_20261023.md)
 
-这是一个仍在完善中的 Windows GUI Runtime，目标是把不确定的界面探索转化为经人工审核的操作知识，再针对当前界面重新定位、Gate、执行并验证语义动作。
+</div>
 
-**感知可以替换。经审核的知识可以持久复用。**
+Agent Review Instant 是面向 MCP Agent 的 Windows 桌面执行运行时。Agent 给出一份明确的线性计划，它就可以在应用中导航、点击目标、替换文字、按键和滚动。受支持的步骤在同一会话中执行并核验结果，减少每次成功操作后都返回主 Agent 的等待。
 
-**目标不变量：** Runtime Authority 必须不可绕过。**当前 release asset 已同时具备确定性 callsite proof 和一次受限 controlled-live proof：全新的 Job Detail observation 经过 Runtime 授权，只执行一次 Windows `open_apply_flow`，随后重新观察到 `Choose documents` stop boundary，并持久化 `SAFE_STOP/stop_boundary` receipt。**
+选择 **使用当前 Agent**，由已连接且支持图像的主 Agent 定位、核验；或选择 **使用外部模型 API**，由 Runtime 调用服务完成视觉核验。两者均不需要本地模型权重或 GPU。本地模型与委派识图保留为高级选项。
 
-> **目标 Authority 模型：** Provider 只提出 evidence。Agent 只提出 semantic intent。只有 Runtime 能授予受限的执行权限。
+<a id="demos"></a>
 
-[![经过脱敏的 reviewed workflow 总览](docs/media/private-prototype-workflow.png)](docs/media/private-prototype-workflow.png)
+## 看 Runtime 操作 Excel
 
-*来自[早期公开展示仓库](https://github.com/Desolate-Jix/windows-gui-agent-runtime)的脱敏 workflow 总览：经审核的界面知识用于约束 intent，而 Runtime 必须针对当前 observation 重新定位并独立 Gate 每次动作。这是产品故事示意，不是当前 Portfolio v1 live proof。*
+用 3,000 条合成订单演示数据清洗、毛利计算，以及按月、门店和品类汇总。这个中文视频展示真实桌面操作与已完成的阶段成果，包含主 Agent 的规划、核验和纠错。
 
-### 来自早期公开展示仓库的产品界面
+<p align="center">
+  <a href="https://github.com/Desolate-Jix/agent-gui-runtime/releases/download/instant-v0.1.11/AgentReviewInstant-Excel-zh-CN-20261108-1080p.mp4">
+    <img src="docs/assets/demos/excel-zh-CN-20261108.gif" width="960" alt="中文 Excel 演示：数据清洗、毛利计算和销售汇总。点击观看完整中文视频。">
+  </a>
+</p>
 
-> **历史展示 UI。** 这些面板让 Learn → Human Review → Runtime 的交接过程更直观。它们展示的是产品与设计沿革，不是当前 Portfolio v1 live proof；当前界面可能已经不同。
+**[观看中文版 · 2:59](https://github.com/Desolate-Jix/agent-gui-runtime/releases/download/instant-v0.1.11/AgentReviewInstant-Excel-zh-CN-20261108-1080p.mp4)** · [4K 视频](https://github.com/Desolate-Jix/agent-gui-runtime/releases/download/instant-v0.1.11/AgentReviewInstant-Excel-zh-CN-20261108-4k.mp4) · [English walkthrough](README.md#demos)
 
-<table>
-  <tr>
-    <td width="50%" align="center"><a href="docs/media/private-prototype-learn-mode.png"><img src="docs/media/private-prototype-learn-mode.png" alt="带 workflow graph 和框选界面 evidence 的历史 Learn Mode 面板" width="100%"></a></td>
-    <td width="50%" align="center"><a href="docs/media/private-prototype-execute-mode.png"><img src="docs/media/private-prototype-execute-mode.png" alt="带 runtime state、available actions、Gate 和 Trace 的历史 Execute Mode 面板" width="100%"></a></td>
-  </tr>
-  <tr>
-    <td valign="top"><strong>Learn / Review</strong><br>审核者查看带框的界面 evidence、修正 semantic state，并连接可复用的 workflow graph。该面板不授予执行权限。</td>
-    <td valign="top"><strong>Execute / Runtime</strong><br>展示目标中的 current-state、available-action、Locate、Gate 与 Trace 界面。该图不证明当前 dispatch、observed semantic effect 或 live replay。</td>
-  </tr>
-</table>
+动图选取原速片段，完整视频经过剪辑，片长不代表端到端执行耗时。中文片主要展示数据处理与汇总；英文片另含完成的透视表和图表演示。
 
-![脱敏的历史 workflow sequence](docs/media/private-prototype-seek.gif)
+**当前 Agent 模式（0.1.7 引入）：** `--current-agent` 提供持久的基础点击闭环，无需另配 Runtime 视觉或 Decision API，仍依赖承载 Agent 的服务并消耗其额度。文字输入、按键、滚动、任务计划和管理员模式不在该适配层支持范围。[配置与能力矩阵](docs/development/CURRENT_AGENT_MODE.zh-CN.md)。
 
-*脱敏历史示意：results → detail → application-entry blocker / Safe Stop。它不是 Agent 实际运行录屏，也不证明 click、表单修改或提交。*
+## 0.1.11 新增内容
 
-- **Today：** 离线合同基础；带两个 reviewed region、可在 tracked workspace 中重新编译并由新进程精确 reload 的 Job Detail workflow；精确的 deterministic release-callsite proof；以及一次经过独立审查、server-owned confirmation、全新 Apply Entry 验证和 durable `SAFE_STOP/stop_boundary` 的受限 Windows live proof。
-- **内部已实现：** reviewed asset → passive bound-window capture → observed UIA origin → pinned recognition → strict Observation/Intent → current re-ground → Gate → reviewed-target-region pre-dispatch freshness → one-shot Windows backend → fresh C2 observation → semantic target-state verification → durable terminal receipt。
-- **Not yet：** 通用 SEEK 导航、表单填写、文件上传、Continue/Next、提交、无人值守可靠性、production readiness、公开外部 Agent 集成、外部/远程 Provider 集成或 live 外部 Agent adapter。
+- **释放有证明的未启动 HTTP 所有者：** 仅当生命周期证据证明从未尝试 start、未附着资源、没有待处理工作时，已初始化的所有者才可在 `cleanup_verified=false` 时删除；仅有看似初始的状态不足以放行。
+- **保留原清理门禁：** `cleanup_verified=true` 的释放路线继续保留；任何启动尝试、活动或未知工作、附着资源及未核验清理仍须走原清理路线。
+- **连接器 0.0.8：** 推荐 Runtime 0.1.11，连接设置、权限、模型策略和仅限操作员恢复的边界不变。具体回归、包体及安装态结果见[发行验证记录](docs/releases/EXECUTION_0111_20261028.md)，不新增速度或准确率成绩。
 
-## 为什么需要这个 Runtime
+## 更多桌面演示（0.1.4）
 
-常见的 Computer-Use 主线很短：
+以下为 **0.1.4** 已发布视频的压缩预览，降低尺寸与帧率，**不加速播放**。浏览器与记事本片剪去了开头等待，GIF 长度不代表性能。[完整视频与真实计划耗时 →](#evaluation)
 
-```text
-screenshot → model → coordinate → click
-```
+<p align="center">
+  <a href="https://github.com/Desolate-Jix/agent-gui-runtime/releases/download/instant-v0.1.4/AgentGUIRuntime-0.1.4-Browser.mp4">
+    <img src="docs/assets/demos/browser-0.1.4.gif" alt="浏览器：Google URL、搜索 java、首个普通结果">
+  </a>
+</p>
 
-它也很脆弱：模型结果可能已经过期，窗口可能发生切换，同一个标签可能出现多次，而成功 dispatch 也不代表预期效果已经发生。重复调用更强的模型不会自动产生可持久化的知识，也不会建立执行授权边界。
+Google URL → 搜索 java → 打开首个普通结果。[完整 MP4](https://github.com/Desolate-Jix/agent-gui-runtime/releases/download/instant-v0.1.4/AgentGUIRuntime-0.1.4-Browser.mp4)
 
-本项目补上中间的可靠性层：
+<p align="center">
+  <a href="https://github.com/Desolate-Jix/agent-gui-runtime/releases/download/instant-v0.1.4/AgentGUIRuntime-0.1.4-Notepad-FullWindow.mp4">
+    <img src="docs/assets/demos/notepad-0.1.4.gif" alt="记事本：编辑便笺、打开 File、Save">
+  </a>
+</p>
 
-```text
-不确定探索 → evidence → 人工审核 → 可持久化的语义工作流
-→ 当前界面重新定位 → Gate → 受限执行 → Verify / Safe Stop
-```
+编辑便笺 → File → Save。[完整 MP4](https://github.com/Desolate-Jix/agent-gui-runtime/releases/download/instant-v0.1.4/AgentGUIRuntime-0.1.4-Notepad-FullWindow.mp4)
 
-本项目**不与** Qwen、OpenAI、Anthropic、OmniParser 或其他 foundation-model/parser 团队竞争感知更新速度。更强的新感知能力可以接入 evidence boundary。仓库内置的 screenshot、UIA、OCR 和 recognition 是可用的 baseline/fallback，不是项目的 moat，也不代表已经具备通用视觉理解能力。
+<p align="center">
+  <a href="https://github.com/Desolate-Jix/agent-gui-runtime/releases/download/instant-v0.1.4/AgentGUIRuntime-0.1.4-7Zip.mp4">
+    <img src="docs/assets/demos/7zip-0.1.4.gif" alt="7-Zip：导航目录及预制 ZIP">
+  </a>
+</p>
 
-## 与常见方案的区别
+导航 A → nested → Up → root → B → bundle.zip。[完整 MP4](https://github.com/Desolate-Jix/agent-gui-runtime/releases/download/instant-v0.1.4/AgentGUIRuntime-0.1.4-7Zip.mp4)
 
-| Screenshot-to-click 系统 | agent-gui-runtime |
+## 能做什么
+
+| 能力 | 实际作用 |
 | --- | --- |
-| 一次临时模型输出可以直接变成坐标。 | Provider 输出在通过受信边界和审核前始终只是 evidence。 |
-| 可能直接重放历史几何信息。 | 复用的是已审核语义；几何必须在当前 capture 上重新定位。 |
-| 模型或 Agent 拥有动作决定权。 | Agent 提出 semantic intent；Runtime Authority 决定是否允许一次受限尝试。 |
-| 发出 click 可能就被报告为成功。 | 必须验证 observed effect，否则结果为未验证或 Safe Stop。 |
-| 更换模型可能改变整套自动化。 | 四个公开合同分别约束 Provider evidence、reviewed asset、Agent intent 和 runtime receipt。 |
+| **连续完成一个任务** | 在同一会话中连续执行多步任务，例如打开搜索引擎、输入关键词、进入搜索结果。 |
+| **只核验当前步骤** | 从截图定位目标，用裁剪和标注后的证据，让 Decision 检查目标位置或本步是否达到要求。 |
+| **交回原 Agent 处理异常** | Decision 未通过时，普通 Luna 对同一证据复核一次。仍未解决则携带证据交回原主 Agent；审核后可明确续行，避免重复已完成动作。 |
 
-## Target lifecycle
+<a id="quick-start"></a>
+## 快速开始
 
-以下是必须达到的目标状态；当前已有一个狭窄的 controlled-live slice 证明这条链，但更广泛使用和 production use 仍未完成：
+需要 **Windows x64、[uv](https://docs.astral.sh/uv/getting-started/installation/)** 和支持 MCP 的 Agent。**API／Agent 路线推荐 Python 3.12**，可继续使用已有的 3.11 环境；**本地模型路线仍使用 Python 3.11**。安装器提供源码及配置脚本，首次配置时安装依赖，不附带密钥或模型权重。
 
-1. **Explore** 不确定的 Windows 或浏览器路径。
-2. **Capture evidence**，记录 capture identity、coordinate space、provider provenance 和 freshness。
-3. **Review** 语义、候选动作、转移、预期效果与风险边界。
-   - Panel 的“修正与确认”会直接打开一个大图工作台。用户点击任意识别框即可查看对应语义，必要时修改 geometry、说明和当前 outgoing operation；workflow-bound 界面最后只需一次“确认并入库”。系统会先验证全部 outgoing operation，再记录 target control/region、exact action candidate、transition edge 与 source node 四类独立 revision receipt。standalone source 只能“仅保存草稿”，不能批准 workflow。
-4. **Compile** 不可变 reviewed workflow asset。它描述要找什么、如何验证，但不授权动作。
-5. **Observe again**：Agent 请求语义动作时重新观察。
-6. **Relocate**：针对当前界面重新定位已审核目标；历史坐标只能作为 hint。
-7. **Gate**：结合当前窗口、候选、lineage、歧义和危险检查，最多开放一次受限尝试。
-8. **Execute**：通过位于 Runtime Authority 下方的内部 Desktop I/O backend seam 执行动作。W3b 已组合 reviewed asset、passive bound-window capture、真实 UIA origin、pinned recognition、strict intent、current re-ground、Gate、reviewed-target-region pre-dispatch freshness、one-shot Windows backend 和 durable receipt。
-9. **Verify**：确定性 proof 会加载精确 release asset、获取全新 C2，并验证 duplicate 不会重新 dispatch；一次受限 controlled-live run 还真实 dispatch 了一次 Windows `open_apply_flow`，解析出全新 `Choose documents` evidence，并持久化 `SAFE_STOP/stop_boundary`。
+1. **[下载并安装执行版 0.1.11](https://github.com/Desolate-Jix/agent-gui-runtime/releases/tag/instant-v0.1.11)。** 下载、摘要及验证见[发布记录](docs/releases/EXECUTION_0111_20261028.md)。0.1.7 及更早版本需手动安装；受影响的 0.1.8／0.1.9 会话需先按[结算流程](docs/RUNTIME_018_SETTLEMENT_RECOVERY.md)处理。旧证据可能仍不充分，不保证所有会话均可恢复。
+2. **选择下方运行方式。** 使用外部 Luna + Decision 时，复制[视觉配置](configs/vision-api-openai-luna.example.json)和 [Decision 配置](configs/decision-profile.visual-execution.example.json)，让 MCP 进程能够读取 `OPENAI_API_KEY`。当前 Agent 点击流程使用 0.1.7 入口，并声明客户端真实图像／视觉能力。
+3. **运行配置脚本，接入 Agent。** 按[安装命令](docs/EXECUTION_GUIDE.zh-CN.md#安装与配置)操作，将生成的 `agent-review-instant` MCP 条目合并到客户端后重新连接，保留其他服务器条目。
 
-## Target authority architecture
-
-公开架构冻结四个合同：
-
-1. **Perception Provider Contract** — provider-native output 经 trusted adaptation 进入 canonical UEI evidence。
-2. **Reviewed Workflow Asset Contract** — reviewed evidence 形成可持久化的语义状态、转移、verification policy、provenance 和 revision/hash。
-3. **Agent Runtime Contract** — Runtime 暴露 Observation 和可用语义动作；Agent 返回与 Observation 绑定的 semantic intent。
-4. **Runtime Result & Verification Receipt Contract** — outcome 明确区分 Gate、dispatch、observed effect、next state 和 Safe Stop。
-
-固定后的 `WorkflowRef` 会把原始人工审核流程的 `workflow_id` 与编译产物 `asset_id` 明确分开。Compiler 会把经过 registry/path/SHA 校验的源流程身份写入不可变 lineage；Runtime、adapter 与 controller 边界会拒绝身份替换，而不会从 asset 名称猜测 ID。缺少该 lineage 字段的旧 v2 对象会 fail closed，必须重新编译；历史 geometry 仍不会获得 authority。
-
-内部 W3b/W4/W5 controller slices 与 exact release-callsite composition 已通过确定性测试和严格审计验证，覆盖 current re-grounding、唯一 authority、受保护的 dispatch、全新 post-action observation、semantic destination verification，以及 checkpoint 与 terminal receipt 的精确配对。确定性 proof 仍使用 window/screenshot/UIA/recognition doubles 和 `DeterministicFakeBackend`；下面单独列出的受限 controlled-live receipt 是另一层证据，不能被推广成通用可靠性：
-
-```text
-内置 fallback 或受信 perception provider
-                    │
-        trusted adapter → Canonical UEI Evidence
-                    │              （不授权动作）
-                    ▼
-             Learning + 人工审核
-                    │
-                    ▼
-       Reviewed Workflow Asset + lineage
-                    │              （不授权动作）
-                    ▼
-Computer-Use Agent ◄── Observation / Receipt
-        │
-        └── 仅 semantic intent ───► Runtime Authority
-                                      │
-                            当前 capture + relocation
-                                      │
-                              Gate + 受限尝试
-                                      │
-                       [internal Desktop I/O backend seam]
-                                      │
-                            Verify / Safe Stop / Receipt
-```
-
-任何 perception provider 都可以通过实现 **trusted adapter**，把 provider-native output 投影到 Universal Evidence Interface v1（UEI），从而面向这一架构接入。这是一个合同边界，并不是已经开放的插件市场：当前公开证据覆盖本地、静态和 Shadow 路径，不覆盖任意远程 Provider。
-
-当前 OmniParser 路径只是 **review-only provider/shadow** prototype；它不能授权点击。
-
-在未来设计中，外部 Agent 接收 Observation 和可用语义动作，再返回与该 Observation 绑定的 semantic intent。它无权提交历史坐标、绕过 Gate 或把效果标记为已验证。今天没有任何外部/远程 Provider 或外部 Agent adapter 完成 live integration。
-
-Desktop I/O Backend SPI 是位于 Runtime Authority 下方的内部实现边界，不是第五个公开 Contract。W3b 只有在 passive bound-window capture、observed UIA origin、pinned recognition、current re-ground、Gate 和 reviewed-target-region pre-dispatch freshness 之后才绑定 backend；Windows backend 只能 one-shot dispatch，durable duplicate receipt 防止重复发送。deterministic fake backend 继续用于测试。未来更换 backend 时不得扩大 Authority。
-
-## 诚实状态矩阵
-
-| 能力 | 状态 | 这一状态实际表示什么 |
+| 主要方式 | 谁负责定位与核验？ | 配置入口 |
 | --- | --- | --- |
-| UEI schemas、immutable refs、trusted registration 和静态 projection | **Current — Contract Proof** | 已有 canonical、保留 provenance、不可授权动作的 evidence boundary。 |
-| Reviewed Workflow v2 compiler 和内容寻址持久化 | **Current — Contract Proof** | 可离线编译、保存、检查并重新加载已审核语义资产；发布资产不等于执行许可。 |
-| Agent Observation / Intent / Receipt schemas 与内部 controller composition | **Current — deterministic + one bounded live proof** | loopback-only `/runtime/agent` callsite 会把服务器持有的 active asset/window state 投影为 Observation，只接收不含 geometry 的 intent ID，并返回 durable Receipt。受限 live proof 使用了同一 callsite 和生产 Windows backend。 |
-| Server-owned one-shot confirmation 与安全恢复 | **Current — deterministic + one bounded live proof** | Immutable request/decision/resume/closed marker 会绑定 exact claim、workflow revision/hashes、transition/action、capture/state evidence、HWND/PID 与固定过期时间。本地 approval route 只接收服务器 confirmation ID 与 decision；受限 live proof 通过同一路径后才发生一次 dispatch。 |
-| 受限 SEEK 浏览器导航录屏 | **Partial** | 有界的历史 live GUI 录屏；不是 Portfolio v1 Controlled Live Workflow Proof，也不证明 saved-workflow replay 或 semantic verification。 |
-| 内置 Windows perception baseline/fallback | **Partial** | 已有 screenshot、UIA、OCR 和本地 recognition 路径；未证明陌生界面可靠性。 |
-| Built-in 与 OmniParser 进入同一 provider-neutral Review model | **Current — Contract Proof** | 固定 Built-in capture 与 recorded OmniParser-shaped success/failure 会进入同一个不授权动作的 UEI Review projection；这不是 live OmniParser inference 或 accuracy proof。 |
-| 人工审核和应用范围 workflow 创建 | **Current — Portfolio v1 release asset** | Job Detail 已在单一大图工作台中修正 Quick Apply，并加入第二个不可执行的 Save evidence box。tracked release workspace 可按 content SHA `8284e1729409aa0a4f6a751a1a03d85fc51db1c7d53d473bd012455a3fc391b7` 逐字节重新编译并由新进程 reload active asset。5 个无法恢复的历史 draft snapshot 已明确标为 unresolved、non-authoritative，不影响当前资产。Apply Entry 仍是 `needs_learning/stop_boundary`。 |
-| Current relocation、Gate 与唯一 dispatch authority（W4） | **Current — internal + one bounded live proof** | 只有 `LiveController` 能签发 authority；生产 Windows backend 是唯一 authority-scope consumer。受限 live run 通过当前 target-region freshness 后只 dispatch 一次；这不证明通用可靠性或公开 integration。 |
-| 动作后 semantic verification 与 verified receipt promotion（W5） | **Current — deterministic + one bounded live proof** | 当前 release asset 真实执行一次 `open_apply_flow`，全新解析 `Choose documents`，验证 effect/destination 并持久化 `SAFE_STOP/stop_boundary`；`attempt_count=1`，没有 form fill、upload、Continue/Next、submit 或 redispatch。 |
-| Portfolio v1 收口（W6） | **已冻结 — 受限 Quick Apply-only release** | tracked release workspace、12 秒隐私检查 GIF、公开 receipt/negative-control/cleanup package、active revision 精确 reload 和受限 `open_apply_flow` proof 已完成并通过独立审查。current semantic `open_detail` live proof 已移入 post-v1，不是 Portfolio v1 验收条件。 |
-| Desktop I/O Backend SPI | **Partial** | 已有内部 SPI、deterministic fake backend 和受保护的 one-shot Windows backend；它不是公开 HTTP route、agent/demo callsite 或 production-readiness 主张。 |
-| Primary / Assist / Automatic provider routing 和远程 Provider | **Planned** | 仅为 Target State；尚未实现自动 Provider fallback。 |
-| Live external Computer-Use Agent adapters | **Planned** | 今天没有任何 live-integrated 实现。 |
-| 生产可靠性或陌生站点泛化 | **Not claimed** | 不提供全站点覆盖或无人值守可靠性承诺。 |
+| **使用当前 Agent** | 已连接的主 Agent；不另配 Runtime 视觉／Decision API，消耗承载 Agent 的服务额度。 | [0.1.7 入口与支持的点击闭环](docs/development/CURRENT_AGENT_MODE.zh-CN.md) |
+| **使用外部模型 API** | Runtime 调用已配置的视觉与 Decision 服务，按服务商实际用量收费。 | [API 配置与凭证](docs/development/EXTERNAL_VISION_API.md) |
 
-### 受限 controlled-live receipt
+高级选项：[本地 VISTA-4B](FRIEND_SETUP.md) 需要权重和本地依赖；[委派识图](AGENT_GUIDE.md) 使用选定且持续复用的视觉 Agent 会话。
 
-一次 scoped run 从已经打开的 SEEK Job Detail 开始，使用同一个 reviewed asset、loopback Agent Runtime contract、server-owned confirmation、current re-grounding、Gate、Windows backend、post-action observation 和 durable receipt path：
+默认视觉组合输入需要 Decision 的 auto 模式可用。不配置 Decision 时，仍可使用基础动作和显式 legacy／原生路线，由主 Agent 核验；运行时不会静默切换路线。所有路线都需要本机 Windows 运行时，API 服务商按实际用量收费。
 
-![Portfolio v1 受控 Runtime 回放](docs/media/portfolio-v1-controlled-live.gif)
+**0.1.6 的服务配置：** Decision 与普通模型复核均可独立配置接口、模型和密钥环境变量，默认仍为 OpenAI Decisions + 普通 Luna；替换服务须兼容 Decisions／Responses 协议。这些设置首次包含于 2026-10-15 重打包的 0.1.3 安装器。[配置方法与兼容范围 →](docs/development/DECISION_PROVIDERS.zh-CN.md)
 
-*12 秒隐私检查后的编辑式回放，不是连续录屏。PRE capture 只有独立哈希、未与 receipt 绑定；POST capture 与 receipt 绑定。详见 [媒体 manifest](docs/media/portfolio-v1-controlled-live.manifest.json) 与 [公开证据 package](release/portfolio-v1/evidence/manifest.json)。*
+**Amadeus／Pi：** 使用 [Windows 桌面操作扩展 0.0.9](https://github.com/Desolate-Jix/agent-gui-runtime/releases/download/amadeus-extension-v0.0.9/amadeus_agent_gui_runtime-0.0.9-py3-none-any.whl)，让 Amadeus 帮你处理重复的 Windows 桌面任务。先看[功能介绍与安装指南](integrations/amadeus/agent-review-instant/README.zh-CN.md)。Runtime 需另外安装、启动，推荐使用 0.1.11。0.0.8 已进入官方商店；0.0.9 需独立目录审核，期间可从发布页下载并手动导入。[旧 0.0.2 stdio 指南](integrations/amadeus/agent-review-instant/README.stdio-0.0.2.zh-CN.md)继续封存。
 
-- workflow：`portfolio_v1_seek_apply_entry`
-- active asset SHA：`8284e1729409aa0a4f6a751a1a03d85fc51db1c7d53d473bd012455a3fc391b7`
-- receipt：`receipt.38d529e464f94dbf858ec4d18de90c7c`
-- receipt object SHA：`8d5f94cebbbb7b6de6b2a144390fbbb37fa6c018f51e82789af0f797266c485e`
-- result：一次 `open_apply_flow` dispatch → 全新 `Choose documents` state → `SAFE_STOP/stop_boundary`
-- negative controls：六类 canonical failure 已全部映射到 Runtime 边界，exact-current controls 与 behavior-equivalent synthetic fixtures 明确分级；全程零 form fill、typing、upload、Continue/Next、final submit 或 redispatch
+<a id="evaluation"></a>
+旧 wheel 与下载地址保持原字节。0.0.9 扩展更新展示文案和说明，连接键、权限及推荐 Runtime 不变，不代表已验证 Amadeus 当前 Agent 模式。见[当前发布范围](docs/releases/EXECUTION_0111_20261028.md)、[0.0.5 历史验证](docs/verification/AMADEUS_CONNECTOR_005_20261026.md)及 [Runtime 更新说明](docs/RUNTIME_UPDATES.zh-CN.md)。停用或卸载连接器不会停止或卸载外部 Runtime。
 
-这只证明一个受限 Runtime 路径；不证明 Provider accuracy、通用 SEEK 导航、陌生站点可靠性、无人值守、完成求职申请或 production readiness。含个人信息的 application screenshot 和 raw field 不进入公开证据。
+## 工程验证与实测
 
-## 历史原型证据
+**0.1.7 当前 Agent 源码实测：** 同连接 7-Zip 20 步及独立负控通过，详见[原图、回执与取消记录](docs/verification/CURRENT_AGENT_LIVE_20261024.md)。独立安装态计算器五次点击、取消负控与清理也已通过，见[发布记录](docs/releases/EXECUTION_017_20261024.md)；本轮不形成性能、成本节省比例或通用成功率结论。
 
-> **历史展示证据。** 以下截图来自早期公开展示仓库，仅用于展示设计沿革。它们**不是当前 Portfolio v1 live proof**，当前界面可能不同。SEEK 以及所有雇主名称和标识均归其各自权利人所有；这里不暗示任何关联或背书。
+**0.1.5 同版本更新 — 构建 20261017-01：** Enter 后自适应观察，当前结果复核与下一步只读定位并行。新安装包使用同一冻结载荷完成以下任务：
 
-### SEEK reference states · 历史截图
+| 安装态任务 | 第一轮 | 第二轮 | 两轮 API 请求合计 | 两轮已报告 token 合计 |
+| --- | ---: | ---: | ---: | ---: |
+| 记事本：编辑 → File → Save | **20.744 秒** | **18.191 秒** | 21 | 37,482 |
+| Edge：Bing → 搜索 → 维基百科文章 | **27.043 秒** | **27.430 秒** | 27 | 42,111 |
+| 7-Zip：目录／预制 ZIP 浏览 | **25.918 秒** | **24.324 秒** | 18 | 47,585 |
 
-<table>
-  <tr>
-    <td width="33%" align="center"><a href="docs/media/private-prototype-seek-results.png"><img src="docs/media/private-prototype-seek-results.png" alt="历史私有原型中的 SEEK results 识别" width="100%"></a></td>
-    <td width="33%" align="center"><a href="docs/media/private-prototype-seek-job-detail.png"><img src="docs/media/private-prototype-seek-job-detail.png" alt="历史私有原型中的 SEEK job-detail 状态" width="100%"></a></td>
-    <td width="33%" align="center"><a href="docs/media/private-prototype-seek-application.png"><img src="docs/media/private-prototype-seek-application.png" alt="历史私有原型中经过脱敏的 SEEK application entry" width="100%"></a></td>
-  </tr>
-  <tr>
-    <td align="center"><strong>Results</strong><br>搜索控件、结果区域和 job-card evidence。</td>
-    <td align="center"><strong>Job Detail</strong><br>详情抽屉、metadata、description 和独立的 Quick apply 入口。</td>
-    <td align="center"><strong>Application Entry</strong><br>个人内容已脱敏。这里只展示 document-selection entry，不证明表单完成、Continue/Next 或 submission。</td>
-  </tr>
-</table>
+**六个计划／18 步均首次自动完成。** Main 验收记事本和 Edge，独立 Sol 验收 7-Zip；原始截图、记事本磁盘内容精确核对及本轮窗口／宿主收尾均通过。表中每轮是包含视觉核验的完整三步计划，耗时不含启动、轮间人工查看和收尾。7-Zip 未测试压缩或解压。
 
-### SEEK reference recording · Partial historical visual corroboration
+安装态共 **66 次 API：定位 18＋Decision 46＋普通复核 2；127,178 个已报告 token**，无缺失用量。预取消费副本只计一次，不含 Main／工作 Agent 套餐用量；限定场景通过不等于通用成功率。
 
-![受控 SEEK 浏览器录屏](docs/media/seek-three-interface-real-agent-demo.gif)
+**真实动作间隔，源码 A → B：** **记事本 5.803→5.597 秒、7-Zip 7.805→7.254 秒、Edge 10.786→9.280 秒**。按相邻逻辑步骤的首次真实鼠标按下统计中位数，每应用／组四个匹配区间。A 已含此前普通点击／SSL 优化，B 再加入 Enter 观察和并行，并非旧安装器与新安装器的直接对照。Edge 的一轮 B 比 A 慢，模型、网络和缓存波动未受控。**尚未达到四秒操作间隔目标。** 模型、提示词及通过规则不变。
 
-这段经过脱敏的 16 秒历史录屏覆盖 SEEK 首页/列表上下文、岗位详情和同站点 Apply entry。它没有填写表单、输入文字、上传文件、点击 Continue/Next，也没有 final submission。它只是有界 GUI 转移的视觉佐证，不是 Portfolio v1 Controlled Live Workflow Proof。它本身**不能**证明 restart/reload、current relocation、Gate lineage、semantic verification、receipt 或已保存 workflow graph 的自主遍历。
+**验证：** 395 项相关检查通过；竞态修复后 82 项重叠检查通过，不相加为独立测试数。实测前后 **659 个安装载荷文件哈希**一致；新建隔离 Python 3.11 环境，安装 **45 个锁定 API 路线依赖**，真实功能入口验证通过。[完整测量、源码对照用量与限制 →](docs/verification/EXECUTION_015_REFRESH_20261017.md) · [日期安装包与校验文件 →](https://github.com/Desolate-Jix/agent-gui-runtime/releases/tag/instant-v0.1.5)
 
-SEEK 只是 **reference workflow**，不是产品定位。冻结的 Portfolio v1 目标刻意更窄：**Job Detail → `open_apply_flow` → Apply Entry → Safe Stop**。`open_detail` 是 post-v1 工程目标，不是 v1 验收条件或 Homepage traversal 主张。
+**0.1.5 原构建的已安装 Amadeus／Pi 路线：** 两项正常合成记事本任务完成六步、磁盘精确核对与收尾；无 Main 语义接管，外层自纠错仍保留。最终源码回归 **135 项通过**。最终安装包另经独立验收，三步记事本计划首次通过，**27.70 秒／10 次 API 请求**，文件内容与收尾通过。这是单个限定样本，总 token 数未知。[范围与限制 →](docs/verification/AMADEUS_PI_MAIN_REVIEW_20261015.md) · [发布说明与校验文件 →](https://github.com/Desolate-Jix/agent-gui-runtime/releases/tag/instant-v0.1.5)
 
-## 工程亮点
+**0.1.4 历史安装态任务，浏览器之外：** 通过维护的视觉执行路线，在记事本和 7-Zip 中使用全新内容。
 
-- **Capture freshness 和 lineage：** 候选绑定 capture identity、viewport、source、bbox、click point 和 freshness，避免静默混用新旧坐标。
-- **Revision-bound review：** evidence 或语义变化会撤销过期的人审事实，不会乐观继承旧批准。
-- **可持久化但不授权的资产：** workflow revision 和 hash 保存经审核知识，但 storage 不能变成权限。
-- **Semantic action taxonomy：** `open_detail`、`open_apply_flow` 与字段修改、继续流程和终端提交严格区分。
-- **Fail-closed ambiguity：** stale observation、错误窗口、identity 不匹配、unknown intent 和 ambiguous candidate 都是 zero-click outcome。
-- **Durable verification receipts：** 内部 controller 会持久化 dispatch、verification checkpoint、C2 evidence 和精确配对的 terminal receipt；duplicate/restart lookup 不会盲目重新 dispatch。如果在 terminal persistence 前崩溃，恢复时可能被动地重新 capture C2，但绝不会重新 dispatch 动作。这是确定性的内部证据，不是 live proof。
+| 任务 | 实际结果 | 计划耗时 |
+| --- | --- | ---: |
+| 记事本第一轮：编辑 → File → Save | 3 步全部自动完成，保存的 UTF-8 alpha 内容完全匹配 | 30.621 秒 |
+| 记事本同窗口第二轮 | 3 步全部自动完成，保存的 UTF-8 beta 内容完全匹配 | 22.873 秒 |
+| 7-Zip：A → nested → Up → root → B → bundle.zip | 6 步全部自动完成，压缩包内 package 目录可见 | 69.515 秒 |
 
-## 本地运行
+安装版 12 步全部无 Main 审核完成，一次普通复核自动解决。本轮窗口关闭及宿主收尾通过。独立 Sol 随后完成全新记事本 3 步和 7-Zip 3 步任务，磁盘／原图核对及收尾通过。7-Zip 范围为目录及预制 ZIP 导航，没有测试压缩或解压。
 
-要求：Windows 10/11、Python `>=3.11,<3.12`、`uv`。
+**0.1.4 历史实录演示：** [记事本，完整窗口](https://github.com/Desolate-Jix/agent-gui-runtime/releases/download/instant-v0.1.4/AgentGUIRuntime-0.1.4-Notepad-FullWindow.mp4) · [浏览器](https://github.com/Desolate-Jix/agent-gui-runtime/releases/download/instant-v0.1.4/AgentGUIRuntime-0.1.4-Browser.mp4) · [7-Zip](https://github.com/Desolate-Jix/agent-gui-runtime/releases/download/instant-v0.1.4/AgentGUIRuntime-0.1.4-7Zip.mp4)。新记事本／浏览器片剪掉首次等待，保留首次输入前约 1 秒；后续动作和等待均为 **1× 原速**，无旁白。成片为 **19.8 秒／27.2 秒**，原始完整三步计划耗时为 **28.0 秒／31.4 秒**。[录制范围与剪辑说明 →](docs/verification/DEMO_RECORDING_20261015.md)
 
-```powershell
-git clone https://github.com/Desolate-Jix/agent-gui-runtime.git
-cd agent-gui-runtime
-uv sync
-.\start_test_panel.bat
-```
+另有历史 0.1.4 source02 的 **12 步计划及后续 4 步**证据。非空线性计划不设固定步数上限，预算及证据检查继续有效。此前源码误拒及公共客户端回执上限导致的失败，继续记为失败。[本轮结果、精确计时及失败历史 →](docs/verification/MULTI_APP_EXECUTION_20261015.md) · [长计划回归 →](docs/verification/UNBOUNDED_TASK_PLANS_20261015.md)
 
-也可以直接启动本地 API：
+**0.1.3 历史浏览器任务：** 安装候选在同一窗口／会话中两轮完成 Bing → Rust collections 文档，耗时 **30.809 秒／27.354 秒**，使用 **41,097 个 API token**，无 Main 接管或普通 Luna 复核。这些是历史指定任务耗时，不构成受控提速比较；token 不含 Main／worker 套餐用量。[计时与恢复证据 →](docs/verification/EXECUTION_SPEED_20261015.md) · [逐操作拆分 →](docs/verification/EXECUTION_OPERATION_TIMINGS_20261015.md)
 
-```powershell
-uv run uvicorn app.main:app --host 127.0.0.1 --port 8000
-```
+0.1.3 历史提示词评测包含 **39 张真实界面截图、30 个场景族**。保留集三分类标签一致率由 **92.5% 提升至 95.0%**，Decision 输入 token 减少 **1.64%**。通过／不通过准确率仍为 95%；两级最终结果仍为 149/160，当前提示词下包含 7 次误放和 1 次误拒。标签由 AI 复核，**这些数据不等于通用 GUI 任务成功率**。[查看方法、数据划分与失败案例 →](docs/verification/DECISION_PROMPT_BENCHMARK_20261015.md)
 
-受限本地 Agent Runtime callsite 提供 `POST /runtime/agent/session/start`、`POST /runtime/agent/intent/submit` 与 `POST /runtime/agent/confirmation/decide`。它仅允许 loopback，并假设单个 uvicorn worker。唯一 active reviewed asset、当前 bound window、workflow hashes、semantic action binding、evidence 与生产 backend 均由服务器选择，客户端不能提供。除了确定性 route proof，当前只有上文记录的一次受限真实 Windows/SEEK safe-stop receipt；不要把它推广成通用可用性。
 
-仓库不分发模型权重和可选本地视觉服务。请勿提交个人截图、浏览器会话、凭据、模型权重或私有 trace。
+<a id="architecture"></a>
+## 如何运行
 
-## Target State 与 Roadmap
+**用户下达任务 → 主 Agent 给出计划 → 定位 → 核验 → 执行 → 确认结果 → 继续**
 
-Portfolio v1 已作为**受限 Quick Apply-only release 冻结**，并拥有经过独立审查的 tracked public evidence package：
+当前 Agent 模式由已连接的 Agent 读原图、定位并判断后图。已配置的 API 路线由视觉模型提供坐标，OpenAI Decisions API 通过 Choice 核验目标或本步结果。有效通过则继续；未通过时由普通 Luna 复核一次，仍未解决再交回原主 Agent。Decision 不替代主 Agent 规划任务。
 
-> **W2 人工审核的 Job Detail → release asset 精确 reload → deterministic exact-asset proof → 一次 controlled-live `open_apply_flow` → 全新 Apply Entry `SAFE_STOP/stop_boundary` receipt → public evidence review 已通过。**
+运行时将证据绑定到请求、窗口和截图，校验坐标与截图新鲜度。默认执行走视觉路线，UIA 保留为显式原生路线。持续复用同一会话，同一时间仅保留一个桌面输入执行者。
 
-current semantic `open_detail` live proof 已移入 **post-v1**，不再是 Portfolio v1 验收条件。历史 `open_detail` artifact 的 semantic verifier 不适用，因此仍不会被提升为 live proof。“已冻结”只表示声明的受限范围已闭合，不表示 Stable、通用可靠性、Provider accuracy、通用 SEEK 导航、表单填写、Continue/Next、上传、final submit、无人值守或 production readiness。
+**0.1.3 的改进：** 复用观察结果、预装计划、保留 HTTP 连接，减少重复准备；安装版两轮任务减少了 10 次外层重复截图。主 Agent 可基于绑定证据审核已完成步骤并续行，无需重复该动作。
 
-Automatic provider selection、remote execution、raw-coordinate Agent authority、ATS traversal、表单填写、上传、Continue/Next 和 final submission 都不是 Portfolio v1 能力。
+**历史 0.1.5 — 文字输入 Main 审核：** 已结算文字输入后的双模型非通过判断通过认证后，读取绑定原图，明确继续同一命令，不重复输入。余下提交动作仍保留 fresh-target 与结果核验门禁。旧 live04 在未发布载荷上使用显式 TEST 注入，不是自然误拒或性能结果。[合同 →](docs/development/MAIN_FIELD_REVIEW_RESUME.md) · [验收与限制 →](docs/verification/AMADEUS_PI_MAIN_REVIEW_20261015.md)
 
-## Safety 与 Non-goals
+[详细执行流程 →](docs/EXECUTION_GUIDE.zh-CN.md#decision-和视觉模型如何配合) · [任务计划协议 →](docs/development/TASK_PLAN.md) · [Choice 协议 →](docs/development/DECISION_CHOICE.md)
 
-- Learning draft、provider evidence、workflow graph 和已发布资产永远不授权动作。
-- `final_submit`、`send`、`confirm`、`payment` 和 `delete` 在本 Portfolio slice 中保持禁止。
-- v1 reference workflow 遇到表单字段、上传和 Continue/Next 时必须 Safe Stop；proof 中不包含任何 form mutation。
-- 看似合理的模型输出不是执行许可。Unknown、stale、ambiguous、wrong-window 或 unverified 状态应停止，而不是猜测。
-- 本项目不是无人值守的求职申请服务，也不声称覆盖所有 Windows 应用、网站、模型或 Provider。
+## 当前限制
 
-## 仓库地图
+- **当前 Agent 适配层仅支持基础点击。** 不支持文字输入、按键、滚动、任务计划、自动跨窗、重启续跑或管理员／UAC；既有 API／legacy 功能保留各自合同。
 
-- `app/learn/` — evidence contracts、recognition、learning tasks 和 review projections。
-- `app/agent/` — reviewed workflow assets、semantic Agent contracts、replay 和 receipt logic。
-- `app/operation/` — window binding、observation、grounding 和 operation boundaries。
-- `app/gate/` — candidate、window、dataflow 和 dangerous-action checks。
-- `app/web_panel/` — 本地 learning、review 和 replay workspace。
-- `schemas/uei/v1/` — Universal Evidence Interface contracts。
-- `tests/` — contract、regression 和 safety-boundary checks。
-- [`ARCHITECTURE.md`](ARCHITECTURE.md) — 详细架构边界和不变量。
-- [`CHANGELOG.md`](CHANGELOG.md) — release 范围变更和限制。
-- [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md) — 可选组件和许可证边界。
+- **自 0.1.4 起的线性计划：** 非空计划不设固定步数上限；唯一步骤 ID、逐步核验、内容大小限制、证据检查、取消和 API／时间预算继续有效。已有 0.1.3 安装在升级前保留构建时协议。[源码验证](docs/verification/UNBOUNDED_TASK_PLANS_20261015.md)
+
+- 模型可能误拒，也可能误放。第一层误放会跳过二次复核，这是已知限制；不承诺任意任务都能无人干预完成。
+- 安装器未签名。API 依赖已在隔离 Python 3.12 环境检查；未新增全新机器配置及正常注册表／快捷方式集成验收。Pi 完整回执仍较冗长，本版不宣称节省 token。[发布范围与历史记录](docs/EXECUTION_GUIDE.zh-CN.md#发布边界与历史记录)
+
+## 下载统计
+
+<!-- DOWNLOAD-STATS:START -->
+![按版本发布日期累计下载量](docs/assets/downloads/download-trend.zh-CN.svg)
+
+截至 2026-11-09，将各版本当前下载量按版本发布日期累加，每日更新。包含安装包、更新包、扩展及重复下载。[各版本数据](docs/data/downloads-by-release.json)。
+<!-- DOWNLOAD-STATS:END -->
+
+## 文档导航
+
+| 开始使用 | 理解架构与接入 |
+| --- | --- |
+| [安装指南](FRIEND_SETUP.md) | [执行详细指南与完整流程图](docs/EXECUTION_GUIDE.zh-CN.md) |
+| [Agent / MCP 指南](AGENT_GUIDE.md) | [Decision API 配置](docs/development/DECISION_API.md) |
+| [外部视觉 API](docs/development/EXTERNAL_VISION_API.md) | [视觉文字输入](docs/development/VISUAL_EXECUTION_INPUT.md) |
+| [0.1.11 发布记录与校验文件](docs/releases/EXECUTION_0111_20261028.md) | [0.1.4 历史多应用证据](docs/verification/MULTI_APP_EXECUTION_20261015.md) |
+
+---
+
+[ISC 许可证](LICENSE)。依赖和模型权重遵循各自许可证。横幅为工作流程示意，不是实机录屏。
+
+## 可选 benchmark 数据
+
+[Benchmark 备份](https://github.com/Desolate-Jix/agent-gui-runtime-benchmarks) 保存在独立的**公开仓库**，可按需下载。冻结套件包含 **39 张原图、30 个界面族、254 个标注案例**。数据集图片、标注和原始评测记录不随执行安装器分发，安装时也不会自动下载；需要时单独克隆。
 
 <details>
-<summary>Synthetic framework evidence</summary>
+<summary>历史版本更新</summary>
 
-![Synthetic framework demo](docs/media/demo.gif)
+## 上一版：0.1.10
 
-`demo.gif` 只证明 deterministic synthetic framework 具备 click capability，并能观察 synthetic result。它**不是** live GUI evidence，也不证明 Agent 行为、模型准确率、人工审核、current relocation 或 saved-workflow replay。
+- **结算有证明的派发前拒绝：** 用原始持久处理记录区分被拒控制和未知输入，不凭错误文字或记录缺失放行维护。
+- **观察不重放：** 只读观察绑定原截图和更新后的审核 packet，再结算完成的原任务；未知、中断或篡改证据仍拒绝。
+- **连接器 0.0.7：** 更新推荐已测 Runtime 组合，设置和权限不变；高级 `recover`／`resume_pre_dispatch` 结算仍未认证。见[范围与验证](docs/releases/EXECUTION_0110_20261027.md)。
+
+## 上一版：0.1.9
+
+- **按原计划证据结算：** 对已完成、已证明取消的任务计划，维护入口核对冻结计划、runner 和输入回执；活动／未知输入及证据不完整仍阻止安装。
+- **处理受影响的 0.1.8 安装：** 从独立核验的新发行目录运行维护脚本检查旧安装，再正常确认升级，不删除任务登记。见[恢复流程](docs/RUNTIME_018_SETTLEMENT_RECOVERY.md)。
+- **Amadeus 连接器 0.0.6：** 推荐 Runtime 0.1.9，连接设置、权限和同会话 Main 审核续行不变。见[发布范围与验证](docs/releases/EXECUTION_019_20261027.md)。不新增速度、准确率或 token 节省结论。
+
+## 上一版：0.1.8
+
+- **自动检查，确认后安装：** 启动时在后台检查稳定版，每天最多一次，可关闭。通过 `update_runtime.ps1 -Action stage` 下载核验，再用 `-Action apply` 明确确认确切目标后安装。
+- **保留运行中的任务：** 安装级锁和原会话清理证据阻止客户端、宿主、模型 worker 或未结算输入尚存时进行维护，更新器不会为了安装而关闭任务。
+- **恢复已验证版本：** 保留备份与持久事务日志，进行无输入安装健康检查，失败时回滚；中断更新提供外部恢复入口，未知状态保留备份并阻止继续。兼容补丁不要求更换 Amadeus wheel。[命令与边界](docs/RUNTIME_UPDATES.zh-CN.md) · [发布记录](docs/releases/EXECUTION_018_20261024.md)。
+
+## 上一版本：0.1.7
+
+- **原图与原任务闭环：** prepare → 读取原图 → resolve → continue → 读取后图 → verify；同一连接、单输入所有者，pending 只读原 ID，不重放未知输入。
+- **源码实测：** 7-Zip 同连接 20 步通过；错 hash、不确定判断、完成后输入均被阻止，定位等待中的取消到达真实 cancelled、未输入且清理通过。未使用独立视觉／Decision 配置或服务密钥。[实机证据](docs/verification/CURRENT_AGENT_LIVE_20261024.md)。安装版 0.1.7 另测计算器 C → 1 → + → 2 → = 显示 3，逐帧由 Agent 读取核验；动作后取消、定位等待取消及清理均通过。[安装证据与发布记录](docs/releases/EXECUTION_017_20261024.md)。
+- **更新边界：** 兼容的 HTTP 合同不要求每个 Runtime 补丁重装未变化的 wheel。Runtime 与 Amadeus 扩展分别发布和管理版本。
+
+## 上一版本：0.1.6
+
+- **通过 HTTP MCP 接入 Amadeus：** 保留 stdio，新增仅绑定本机、带鉴权的服务入口。可选的 0.0.4 扩展为 Pi 提供连接声明和执行 Skill；Runtime 仍需单独安装、启动。[扩展安装说明](integrations/amadeus/agent-review-instant/README.zh-CN.md)。
+- **点击前也可由 Main 兜底：** Decision 与普通 Luna 均未通过时，返回原候选和绑定的操作前截图，供 Main 明确审核、单独继续同一任务。已完成输入不会重放，输入授权、截图新鲜度和取消检查继续保留。
+- **修复队列续行：** 临时命令队列锁竞争不再被误记为永久任务绑定失效。Decision／Luna 的阈值、提示词和默认服务均未改动。
+- **限定范围验收：** 本体五步、原生 Amadeus／Pi 四步流程均在显式 TEST 双拒、实际 Main 看图审核后完成。Python 3.11 和 3.12 各通过 188 项相关回归。这些是功能恢复结果，不是新的速度、准确率或 token 节省结论。[证据与已知限制](docs/verification/MAIN_PRE_ACTION_REVIEW_20261023.md)。
 
 </details>
-
-## License
-
-[ISC](LICENSE)
-
-
-## Simple-native provider smoke（Phase A）
-
-### 可替换语义绑定模型实验——进行中
-
-`provider-native output → thin adapter → GoalBindingProvider` 允许不同模型
-使用各自支持的原生输出格式，再通过薄适配器进入统一绑定协议。比较固定使用
-同一份 Omni 候选快照、不变的 VISTA 精定位协议，以及相同的五屏 / 25 个目标。
-首轮完整真实推理基线在这些 regression 截图上得到 **5 正确 / 19 错绑 / 1 弃权**，
-未通过 hard gate。25/25 原始响应为有效 JSON，其中一次选择 inactive candidate 被拒绝。
-**替代模型 A/B 矩阵尚未完成，没有选出胜者**；这不是 live desktop 操作证明。实验不授予 GUI 执行权限，
-不使用 unique holdout。新增模型测试工件受外部存储 **30 GiB** 上限约束，
-原有 incumbent 资产保持只读。参见[模型获取边界](docs/GOAL_BINDING_MODEL_ACQUISITION.md)及
-[基线结果与限制](docs/GOAL_BINDING_BASELINE_2026_09_04.md)。
-
-`python scripts/run_simple_native_provider_smoke.py` 默认进入离线 `preflight`：只校验 `case-001` 至 `case-005`，绝不启动模型，也不执行任何动作。`replay` 使用可注入的原生形状 fixture，写入仅回归诊断、不可 promotion 的 25-target 报告。它把每张公开 regression 图片逐字节复制到 artifact 目录，封存带有明确 empty/unavailable OCR 与 UIA 观测的 capture bundle；所有 candidate bbox 只来自 Omni 输出。
-
-三个协议保持独立：Omni 只输出 `{bbox,type,content,interactivity}`；Qwen 在本地保留完整 runtime request，模型只看固定 goal 与 ordinal candidates `{candidate_index,bbox,active}`，且只返回由 `{goal_index,candidate_index,status,confidence}` 对象组成的 bare top-level JSON array。`BOUND` 必须指定现有 candidate index；`UNBOUND` 必须使用 `null`。adapter 从固定 goal 确定性恢复 role/label，并从封存的 Omni inventory 恢复 stable candidate ID；畸形、重复 goal index、重排、越界或 inactive binding 均 fail closed，或在 VISTA 前 abstain；多个固定 goal 可以绑定同一现有 candidate。VISTA 接收新持久化的 candidate crop，且只返回 bare normalized `[x,y]`。runtime ID、capture lineage、crop hash、坐标变换、metrics 和 review-only 字段均由 adapter 持有。每次 provider 调用前后都重新验证 capture SHA 与尺寸。VISTA 受 25 个严格解析的 provider goal 限定：每个 goal 恰好产生一个 selected 或 abstained outcome，且只有 active 的 per-goal `BOUND` candidate 可以 dispatch。provider 阶段固定批处理为 `Omni -> cleanup -> Qwen -> cleanup -> VISTA -> cleanup`；每个已开始阶段都在 `finally` 路径中恰好 release 一次，包括 provider 抛出意外异常时。cleanup 使用封闭 observation，owned/provider/helper/descendant process、listener 与 lease 均须为空，未验证 clean 时不得进入下一阶段；provider 与 cleanup 同时失败时保留显式 exception chain。scorer 先验证五个有序 case 和 25 个 outcome，然后才打开 Gold；regression report 同时记录封存 provider artifact 的 SHA-256。
-
-
-> Phase A 历史实现说明（最新实测见上方）：`actual` 已在技术上接通，但只有同时提供 `--mode actual` 和 `--operator-approved-model-start` 才能进入。构造过程为惰性且不启动模型。明确调用后，诊断路径最多只让一个 GPU provider 存活：5 个 managed Omni native worker 共用一个阶段 scope，5 个 compact Qwen per-goal binding 请求共用一个 exact scoped lease，VISTA 最多 25 个 bare-point 请求共用一个 exact lease。每个阶段从现有 exact release/scope 证据投影出 closed cleanup observation；dispatch 或 cleanup 不确定时会阻止下一 provider。当时的实现 slice 没有运行 `actual` 或启动模型，也不产生新的准确率结论。

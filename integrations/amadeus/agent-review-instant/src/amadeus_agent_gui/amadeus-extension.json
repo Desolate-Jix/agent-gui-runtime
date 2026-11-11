@@ -1,0 +1,72 @@
+{
+  "schema": "amadeus.extension/v0",
+  "id": "io.github.desolate-jix.gui-runtime",
+  "version": "0.0.9",
+  "display_name": {
+    "en": "Windows Desktop Automation (GUI Runtime)",
+    "zh-CN": "Windows 桌面操作（GUI Runtime）"
+  },
+  "description": {
+    "en": "Let Amadeus handle repetitive tasks in Windows apps: web searches, text editing and saving, and folder navigation. GUI Runtime clicks and types using screenshots, checks results, and can return uncertain steps to Amadeus for review. This extension connects Amadeus to Runtime; install and start Runtime separately and configure model APIs. No local GPU needed. Screenshots and task information go to your chosen model services; API fees may apply.",
+    "zh-CN": "让 Amadeus 帮你完成 Windows 软件中的重复操作：网页搜索、文本编辑与保存、文件夹导航。GUI Runtime 根据截图点击和输入、检查结果；遇到无法确认的步骤，可交回 Amadeus 审核。本扩展负责连接 Amadeus 与 Runtime；使用前需单独安装并启动 Runtime、配置模型 API。无需本地 GPU；截图和任务信息会发送给你选择的模型服务，API 可能收费。"
+  },
+  "homepage": "https://github.com/Desolate-Jix/agent-gui-runtime/blob/amadeus-extension-v0.0.9/integrations/amadeus/agent-review-instant/README.md",
+  "repository": "https://github.com/Desolate-Jix/agent-gui-runtime",
+  "author": {
+    "name": "Desolate-Jix"
+  },
+  "license": "ISC",
+  "engines": {
+    "amadeus_host_api": ">=0.1,<0.2",
+    "platforms": [
+      "win32"
+    ]
+  },
+  "runtime": {
+    "kind": "none"
+  },
+  "config": {
+    "runtime_url": {
+      "type": "string",
+      "title": "Trusted loopback MCP URL / 可信本机 MCP 地址",
+      "required": true,
+      "default": "http://127.0.0.1:17665/mcp"
+    },
+    "connection_token": {
+      "type": "string",
+      "title": "Local MCP connection token (not a model API key) / 本机连接密钥（不是模型 API key）",
+      "required": true,
+      "secret": true
+    }
+  },
+  "contributes": {
+    "mcp_server": [
+      {
+        "id": "execution",
+        "contract": "amadeus.mcp-server/v0",
+        "transport": "http",
+        "url": "${config.runtime_url}",
+        "bearer_token": "${config.connection_token}"
+      }
+    ],
+    "skill": [
+      {
+        "id": "gui-execution",
+        "contract": "amadeus.skill/v0",
+        "path": "skills/gui-execution",
+        "title": {
+          "en": "GUI execution",
+          "zh-CN": "GUI 执行"
+        }
+      }
+    ]
+  },
+  "permissions": {
+    "host": [],
+    "os": {
+      "network": [
+        "*"
+      ]
+    }
+  }
+}

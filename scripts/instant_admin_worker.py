@@ -123,7 +123,9 @@ def load_ticket(path):
     if win32security.ConvertSidToStringSid(descriptor.GetSecurityDescriptorOwner()) != sid:
         raise RuntimeError("ticket_owner_mismatch")
     ticket = json.loads(path.read_text(encoding="utf-8"))
-    if set(ticket) != {"pipe", "auth", "sid", "session", "expires", "data", "model", "allow_input"}:
+    required = {"pipe", "auth", "sid", "session", "expires", "data", "model", "source",
+                "delegate_profile", "allow_input"}
+    if not required.issubset(ticket) or set(ticket) - required - {"api_profile", "decision_profile"}:
         raise ValueError("invalid_ticket_fields")
     if ticket["sid"] != sid or ticket["session"] != session_id:
         raise RuntimeError("same_user_and_session_required")
@@ -134,16 +136,55 @@ def load_ticket(path):
     auth = bytes.fromhex(ticket["auth"])
     if len(auth) != 32 or type(ticket["allow_input"]) is not bool:
         raise ValueError("invalid_ticket")
-    for key in ("data", "model"):
-        if not isinstance(ticket[key], str) or not Path(ticket[key]).is_absolute():
-            raise ValueError("absolute_directories_required")
+    if not isinstance(ticket["data"], str) or not Path(ticket["data"]).is_absolute():
+        raise ValueError("absolute_directories_required")
+    from pydantic import ValidationError
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+    from app.vision.recognition_source import RecognitionSourceConfig
+    try:
+        config = RecognitionSourceConfig.model_validate({"source": ticket["source"],
+            "delegate_profile": ticket["delegate_profile"],
+            "api_profile": ticket.get("api_profile")})
+    except ValidationError:
+        raise ValueError("invalid_recognition_configuration") from None
+    if config.source == "external_api":
+        if not isinstance(ticket.get("api_profile"), str) or not Path(ticket["api_profile"]).is_absolute():
+            raise ValueError("absolute_api_profile_required")
+        from app.vision.external_grounding_api import ApiGroundingError, load_api_grounding_profile
+        try:
+            load_api_grounding_profile(ticket["api_profile"])
+        except ApiGroundingError:
+            raise ValueError("invalid_api_profile") from None
+    elif ticket.get("api_profile") is not None:
+        raise ValueError("api_profile_only_for_external_api")
+    if ticket.get("decision_profile") is not None:
+        if not isinstance(ticket["decision_profile"], str) or not Path(ticket["decision_profile"]).is_absolute():
+            raise ValueError("absolute_decision_profile_required")
+        from app.judgment.profile import load_decision_profile
+        try:
+            load_decision_profile(ticket["decision_profile"])
+        except (OSError, ValueError):
+            raise ValueError("invalid_decision_profile") from None
+    if config.source == "local" and (not isinstance(ticket["model"], str)
+                                     or not Path(ticket["model"]).is_absolute()):
+        raise ValueError("absolute_model_directory_required")
+    if config.source != "local" and ticket["model"] is not None:
+        raise ValueError("agent_source_must_not_use_model_directory")
     return ticket, auth
 
 
 def server_command(ticket):
     script = Path(__file__).resolve().with_name("start_instant_mcp.py")
     command = [sys.executable, "-I", str(script), "--data-dir", ticket["data"],
-               "--model-directory", ticket["model"]]
+               "--recognition-source", ticket["source"]]
+    if ticket["model"] is not None:
+        command.extend(["--model-directory", ticket["model"]])
+    if ticket["delegate_profile"] is not None:
+        command.extend(["--delegate-profile", ticket["delegate_profile"]])
+    if ticket.get("api_profile") is not None:
+        command.extend(["--api-profile", ticket["api_profile"]])
+    if ticket.get("decision_profile") is not None:
+        command.extend(["--decision-profile", ticket["decision_profile"]])
     if ticket["allow_input"]:
         command.append("--allow-local-input")
     return command
@@ -280,4 +321,7 @@ def main():
 
 
 if __name__ == "__main__":
-    raise SystemExit(main())
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+    from app.runtime_lifecycle import InstallationLease
+    with InstallationLease(Path(__file__).resolve().parents[1]):
+        raise SystemExit(main())

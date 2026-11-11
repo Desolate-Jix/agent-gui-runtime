@@ -16,16 +16,16 @@ import time
 from typing import Any, Callable
 from uuid import uuid4
 
-from app.runtime_environment import inspect_environment
+from app.runtime_environment import RECOGNITION_SOURCES, inspect_environment
 from app.vision.configuration import (
     VisionConfigurationError, load_formal_vision_configuration, resolve_vision_config_path,
 )
 from app.vision.model_service import FormalModelService, ModelServiceError, freeze_model_service
 
-from .single_step_runtime_owner import RuntimeOwnerProxy, SerialRuntimeOwner
+from app.execution.single_step_runtime_owner import RuntimeOwnerProxy, SerialRuntimeOwner
 from .grounded_history import GroundedHistoryMixin
 from .window_preparation import WindowPreparationMixin
-from .local_direct_step import LocalDirectStepMixin
+from app.execution.local_direct_step import LocalDirectStepMixin
 from .model_setup import initialize_vista_configuration
 
 
@@ -61,13 +61,25 @@ class NativeSingleStepCoordinator(LocalDirectStepMixin, WindowPreparationMixin, 
         vision_config_path: str | Path | None = None,
         runtime_output_root: str | Path | None = None,
         enable_agent_learning: bool | None = None,
+        resource_journal=None,
+        recognition_source: str = "local",
     ) -> None:
         timeout = _positive_timeout(foreground_timeout)
+        if recognition_source not in RECOGNITION_SOURCES:
+            raise ValueError("unknown recognition source")
+        if enable_agent_learning is not None and type(enable_agent_learning) is not bool:
+            raise TypeError("enable_agent_learning must be bool or None")
+        if enable_agent_learning is True:
+            raise NativeSingleStepCoordinatorError(
+                "learning_mode_retired", "learning mode is archived and unavailable in the execution coordinator")
         if not callable(getattr(facade, "list_reviewed_assets", None)):
             raise TypeError("facade must expose list_reviewed_assets")
         if not callable(getattr(host, "status", None)):
             raise TypeError("host must expose status")
         self._project_root = Path(project_root).resolve()
+        # 仅受控启动配置决定兼容范围；每步请求和模型结果不能切换来源。
+        self._recognition_source = recognition_source
+        self._resource_journal = resource_journal
         self._runtime_output_root = (self._project_root / "runtime-output" if runtime_output_root is None
                                      else Path(runtime_output_root).expanduser().resolve())
         self._vision_config_path = resolve_vision_config_path(vision_config_path, project_root=self._project_root)
@@ -117,14 +129,13 @@ class NativeSingleStepCoordinator(LocalDirectStepMixin, WindowPreparationMixin, 
         self._window_preparations: dict[str, dict[str, Any]] = {}
         self._prepared_window_identities: dict[tuple[Any, ...], dict[str, Any]] = {}
         self._unverified_window_launch: dict[str, Any] | None = None
-        if enable_agent_learning is not None and type(enable_agent_learning) is not bool:
-            raise TypeError("enable_agent_learning must be bool or None")
-        enable_learning = self._uses_production_factory if enable_agent_learning is None else enable_agent_learning
-        installer = getattr(host, "enable_learning_runtime", None)
-        if enable_learning and callable(installer):
-            installer(self)
-        elif enable_agent_learning is True:
-            raise TypeError("host must expose the requested learning runtime capability")
+        installer = getattr(host, "enable_application_startup", None)
+        if callable(installer):
+            try:
+                installer(self)
+            except BaseException:
+                self._owner.close()
+                raise
 
     def safety_settings(self) -> dict[str, Any]:
         """仅展示本地会话选项，不为 Agent 签发批准。"""
@@ -149,7 +160,10 @@ class NativeSingleStepCoordinator(LocalDirectStepMixin, WindowPreparationMixin, 
     def environment(self) -> dict[str, Any]:
         self._begin("idle")
         try:
-            report = inspect_environment()
+            report = inspect_environment(
+                profile="all" if self._recognition_source == "local" else "windows_runtime",
+                recognition_source=self._recognition_source,
+            )
             config_report = {"config_path": str(self._vision_config_path), "runtime_verified": False,
                 "model_assets_checked": False, "service_contacted": False}
             try:
@@ -194,7 +208,7 @@ class NativeSingleStepCoordinator(LocalDirectStepMixin, WindowPreparationMixin, 
                 "assets": _assets(assets),
                 "windows": _windows(windows),
             }
-            self._unverified_window_launch = None
+            inventory["launch_recovery"] = self._acknowledge_launch_inventory(windows)
             return inventory
         except NativeSingleStepCoordinatorError:
             raise
@@ -1057,7 +1071,7 @@ class NativeSingleStepCoordinator(LocalDirectStepMixin, WindowPreparationMixin, 
     def _check_runtime_environment(self) -> None:
         if not self._uses_production_factory:
             return
-        report = inspect_environment(profile="windows_runtime")
+        report = inspect_environment(profile="windows_runtime", recognition_source=self._recognition_source)
         if report["status"] != "metadata_present_unverified":
             raise self._error(
                 "runtime_dependencies_missing",
@@ -1124,7 +1138,9 @@ class NativeSingleStepCoordinator(LocalDirectStepMixin, WindowPreparationMixin, 
             self._model_reuse_failed = False
             self._model_service = resident or FormalModelService(
                 configuration, output_root=self._runtime_output_root,
-                **({"allow_resource_coexistence": True} if self._keep_models_loaded else {}))
+                **({"allow_resource_coexistence": True} if self._keep_models_loaded else {}),
+                **({"resource_journal": self._resource_journal}
+                   if getattr(self, "_resource_journal", None) is not None else {}))
         if resident is None:
             self._model_service.prepare(self._cancel_wait)
         else:
@@ -1422,7 +1438,7 @@ class NativeSingleStepCoordinator(LocalDirectStepMixin, WindowPreparationMixin, 
         if underlying == "model_request_cancelled":
             message = ("识别请求已取消；已确认本次请求不再活动。" if computation_stopped
                        else "识别请求已取消；服务端计算尚未确认停止。")
-        return NativeSingleStepCoordinatorError(
+        mapped = NativeSingleStepCoordinatorError(
             underlying if isinstance(underlying, str) and underlying else code,
             message,
             result_unknown=(
@@ -1431,6 +1447,11 @@ class NativeSingleStepCoordinator(LocalDirectStepMixin, WindowPreparationMixin, 
             retry_preparation=retry_preparation,
             computation_stopped=computation_stopped,
         )
+        diagnostics = getattr(error, 'diagnostics', None)
+        if isinstance(diagnostics, dict) and diagnostics.get('contract_version') in {
+                'model_service_cleanup_diagnostics_v1', 'model_service_startup_diagnostics_v1'}:
+            mapped.diagnostics = deepcopy(diagnostics)
+        return mapped
 
     def _begin_any(self, phases: set[str], *, preserve_window_preparation: bool = False) -> None:
         with self._guard:

@@ -5,6 +5,9 @@ import hashlib
 import re
 import shutil
 import uuid
+from time import perf_counter_ns
+from contextlib import nullcontext
+from copy import deepcopy
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Optional
@@ -26,6 +29,10 @@ from app.gate.window import validate_bound_window_for_app
 from app.core.transition_memory import transition_memory
 from app.core.verifier import verifier
 from app.core.window_manager import window_manager
+from app.operation.screen_reading.browser_content_readiness import (
+    BrowserContentReadinessError, prepare_browser_content,
+)
+from app.operation.screen_reading.uia_provider import pinned_uia_snapshot
 from app.core.browser_navigation_guard import probe_after_settle, probe_bound_browser, verify_navigation_policy
 from app.gate.scroll import build_scroll_effect_validation, build_scroll_precondition_decision, build_scroll_safe_point
 from app.operation.mousetester import should_verify_mouse_tester_semantics, target_bbox_from_recommended, verify_mouse_tester_post_click_semantics
@@ -44,6 +51,9 @@ from app.api.models.request import (
 )
 from app.api.models.response import APIResponse, ActionResultData, ErrorModel
 from app.trace.transition import TransitionRecord
+from app.learning_memory.learning_observation_capture import learning_capture_active, observe_learning_target
+from app.execution.decision_check import (DecisionCheckRejected, current_execution_decision,
+    evaluate_before_action, service_enabled, before_action_unavailable, validate_decision_check)
 from app.application_profiles.seek.scroll_containers import (
     discover_seek_scroll_containers,
     get_scroll_container,
@@ -107,9 +117,44 @@ def _record_operational_memory_feedback(
 
 
 def _run_recognition_plan_for_execution(request: VisionRecognitionPlanRequestModel) -> APIResponse:
+    from app.core.agent_grounding_target import current_agent_grounding
+    from app.core.memory_grounding_target import current_memory_grounding
+    from app.core.local_input_policy import current_local_operator_identity
+
+    memory = current_memory_grounding()
+    if memory is not None:
+        if current_agent_grounding() is not None:
+            raise ValueError("conflicting internal grounding scopes")
+        try:
+            plan = memory.plan(image_path=request.image_path, goal=request.goal,
+                               identity=current_local_operator_identity(window_manager))
+        except (ValueError, PermissionError) as error:
+            return APIResponse(success=False, message="Current memory grounding is unavailable",
+                error=ErrorModel(code="memory_grounding_invalid", details=str(error)))
+        return APIResponse(success=True, message="Current memory candidate adapted", data={"result": plan})
+    target = current_agent_grounding()
+    if target is not None:
+        try:
+            plan = target.plan(image_path=request.image_path, goal=request.goal,
+                identity=current_local_operator_identity(window_manager))
+        except (ValueError, PermissionError) as error:
+            return APIResponse(success=False, message="Agent grounding is unavailable",
+                error=ErrorModel(code="agent_grounding_invalid", details=str(error)))
+        return APIResponse(success=True, message="Agent candidate adapted", data={"result": plan})
     from app.api.vision import recognition_plan
 
     return recognition_plan(request)
+
+
+def _browser_content_readiness_failure(request, error, timer):
+    data = {"failure_reason": error.reason_code, "action_executed": False,
+        "automatic_retry_allowed": False, "browser_content_readiness": error.report,
+        "timings": timer.to_dict()}
+    data["trace_path"] = _write_execute_trace_if_enabled(request, category="actions",
+        operation="execute_recognition_plan", payload={"success": False, "result": data.copy()},
+        name_hint=request.app_name or "recognition_plan")
+    return APIResponse(success=False, message="Browser content observation is unavailable",
+        data=data, error=ErrorModel(code=error.reason_code, details=error.reason_code))
 
 
 def _run_observe_screen_for_execution(request: VisionObserveScreenRequestModel) -> APIResponse:
@@ -140,6 +185,34 @@ def _extract_action_point(plan: dict[str, Any]) -> Optional[dict[str, int]]:
     if not point:
         return None
     return {"x": int(point["x"]), "y": int(point["y"])}
+
+
+def _selected_learning_candidate(plan: dict[str, Any], pre_click: dict[str, Any]) -> dict[str, Any] | None:
+    selected_id = pre_click.get("selected_candidate_id")
+    candidates = (plan.get("candidate_result") or {}).get("candidates")
+    if not isinstance(selected_id, str) or not isinstance(candidates, list):
+        return None
+    matches = [candidate for candidate in candidates
+        if isinstance(candidate, dict) and candidate.get("candidate_id") == selected_id]
+    if len(matches) != 1:
+        return None
+    candidate = dict(matches[0])
+    if not isinstance(candidate.get("source"), str) or not candidate["source"]:
+        narrow = plan.get("narrow_search_result") or {}
+        rows = narrow.get("results") if isinstance(narrow, dict) else None
+        rows = rows if isinstance(rows, list) else []
+        source_rows = [row for row in rows if isinstance(row, dict)
+            and row.get("candidate_id") == selected_id
+            and isinstance(row.get("coordinate_source"), str) and row["coordinate_source"]]
+        decisions = pre_click.get("candidate_decisions") if isinstance(pre_click, dict) else None
+        decisions = decisions if isinstance(decisions, list) else []
+        decision_sources = [row for row in decisions if isinstance(row, dict)
+            and row.get("candidate_id") == selected_id
+            and isinstance(row.get("coordinate_source"), str) and row["coordinate_source"]]
+        provenance = source_rows if len(source_rows) == 1 else decision_sources
+        if len(provenance) == 1:
+            candidate["source"] = provenance[0]["coordinate_source"]
+    return candidate
 
 
 def _low_risk_visual_fast_lane_profile(
@@ -795,18 +868,38 @@ def _write_execute_trace_if_enabled(request: ExecuteRecognitionPlanRequest, **kw
 
 
 def _execute_plan_request_defaults(request: ExecuteRecognitionPlanRequest) -> tuple[Optional[str], dict[str, Any]]:
-    """Return execution-mode defaults without mutating the API request."""
+    """普通执行按截图定位；只有明确学习或复用请求保留原路径。"""
     metadata = dict(request.metadata or {})
+    metadata.pop("execution_grounding", None)
     provider_mode = request.provider_mode
     if request.agent_mode != "execute":
         return provider_mode, metadata
 
+    direct_visual = not any((request.target_memory, request.interface_memory_id,
+        request.interface_memory_action_id, request.learned_instruction_id,
+        request.approved_plan_id, request.learning_mode))
+    if direct_visual:
+        metadata["execution_grounding"] = "direct_visual"
+        target = metadata.pop("task_plan_target", None)
+        if target is not None:
+            from app.core.control_target_contract import validate_task_plan_control_target
+            metadata["visual_target"] = validate_task_plan_control_target(target)
+        for key in ("task_plan_capture", "text_focus_route", "operational_memory_fast_grounding"):
+            metadata.pop(key, None)
+
     provider_mode = provider_mode or "local_grounding"
+    from app.core.local_text_focus import has_local_text_focus
+    from app.api.vision import _field_focus_uses_full_context
+    control_target = metadata.get("control_target")
+    # 仅本次已确认的普通字段聚焦保留整图细节，显式尺度仍由下方合并覆盖。
+    field_focus = (has_local_text_focus() and metadata.get("semantic_action") != "fill_field"
+        and (control_target is None or isinstance(control_target, dict))
+        and _field_focus_uses_full_context(request.goal, control_target))
     vista_direct_defaults = {
         "enabled": True,
         "timeout_seconds": 45.0,
-        "max_edge": 640,
-        "refine": True,
+        "max_edge": 1024 if field_focus else 640,
+        "refine": not direct_visual,
         "refine_roi_size": 512,
         "refine_max_edge": 640,
     }
@@ -817,6 +910,12 @@ def _execute_plan_request_defaults(request: ExecuteRecognitionPlanRequest) -> tu
         merged = dict(vista_direct_defaults)
         merged.update(vista_direct)
         metadata["vista_direct_grounding"] = merged
+    if direct_visual:
+        metadata["execute_mode_policy"] = {
+            "state_match": "not_used", "recall": "not_used", "grounding": "direct_visual",
+            "requires_pre_click_gate": True,
+            "requires_post_click_verification": bool(request.enable_post_click_verification),
+        }
     metadata.setdefault(
         "execute_mode_policy",
         {
@@ -911,16 +1010,24 @@ def _latest_attempt(result: dict[str, Any]) -> dict[str, Any]:
 
 
 def _click_sequence_execution_state(sequence: dict[str, Any]) -> bool | None:
-    if sequence.get("completed_clicks", 0) > 0:
+    requested, completed, attempted = (sequence.get(key) for key in
+        ("requested_click_count", "completed_clicks", "input_attempted"))
+    if (type(requested) is not int or requested not in (1, 2) or type(completed) is not int
+            or not 0 <= completed <= requested or type(attempted) is not bool
+            or completed and attempted is not True):
+        return None
+    if completed > 0:
         return True
-    return None if sequence.get("input_attempted") else False
+    return None if attempted else False
 
 
 def _record_click_sequence_failure(result: dict[str, Any], error: Exception) -> None:
     sequence = getattr(error, "click_sequence", None)
     if isinstance(sequence, dict):
         result["click_sequence"] = dict(sequence)
-        result["execution_path"]["action_executed"] = _click_sequence_execution_state(sequence)
+        # 后续失败不能抹掉此前确已完成的点击。
+        if result["execution_path"].get("action_executed") is not True:
+            result["execution_path"]["action_executed"] = _click_sequence_execution_state(sequence)
 
 
 def _agent_step_result(
@@ -955,9 +1062,10 @@ def _agent_step_result(
         "goal": request.goal,
         "status": status,
         "dry_run": bool(request.dry_run),
-        "action_executed": (_click_sequence_execution_state(result["click_sequence"])
+        "action_executed": (True if execution_path.get("action_executed") is True else
+                            _click_sequence_execution_state(result["click_sequence"])
                             if isinstance(result.get("click_sequence"), dict)
-                            else bool(execution_path.get("action_executed") or attempt.get("click_result"))),
+                            else execution_path.get("action_executed")),
         "failure_reason": failure_reason,
         "approved_plan_id": result.get("approved_plan_id") or request.approved_plan_id,
         "selected_click_point": selected_point,
@@ -1626,15 +1734,53 @@ def _capture_pre_action_state_with_foreground_retry(
 @router.post("/execute_recognition_plan", response_model=APIResponse)
 def execute_recognition_plan(request: ExecuteRecognitionPlanRequest) -> APIResponse:
     timer = RuntimeTimer()
+    try:
+        declared_decision = validate_decision_check((request.metadata or {}).get("decision_check"))
+    except ValueError:
+        return APIResponse(success=False, message="Execution decision declaration is invalid",
+            data={"action_executed": False, "dispatch_status": "not_dispatched"},
+            error=ErrorModel(code="decision_check_invalid", details="Explicit condition and phase required"))
+    if (declared_decision is not None and declared_decision["phase"] == "before_action"
+            and current_execution_decision() is None):
+        return APIResponse(success=False, message="Execution decision check requires the maintained host",
+            data={"execution_path": {"action_executed": False}, "dispatch_status": "not_dispatched",
+                "decision_judgment": {"status": "not_applied", "reason": "execution_host_scope_required",
+                    "adopted": False, "authorizes_action": False, "automatic_retry_allowed": False}},
+            error=ErrorModel(code="decision_check_host_scope_required", details="Use the maintained step host"))
+    if request.selection_intent is not None:
+        from app.core.memory_grounding_target import current_memory_grounding
+        selection_target = current_memory_grounding()
+        from app.learning_memory.selection_satisfaction import request_digest
+        if (selection_target is None or not getattr(selection_target, 'selection_enabled', False)
+                or request_digest(request.model_dump()) != request_digest(selection_target.selection_request)):
+            return APIResponse(success=False, message='selection_context_required',
+                data={'action_executed': False},
+                error=ErrorModel(code='selection_context_required', details='Current bound row selection context required'))
     from app.core.local_input_policy import require_local_operator_input
     local_policy_off = require_local_operator_input(window_manager)
+    if request.target_memory is not None and not local_policy_off:
+        return APIResponse(
+            success=False,
+            message="Target memory requires the configured local runtime host",
+            data={"action_executed": False, "timings": timer.to_dict()},
+            error=ErrorModel(code="target_memory_host_required",
+                details="Resolve target_memory through the Instant host and its configured memory library"),
+        )
     bound = window_manager.get_bound_window()
     live_capture: Optional[dict[str, Any]] = None
     auto_observe_trace: dict[str, Any] | None = None
     surface_ocr: Any = None
     local_target_validation: dict[str, Any] | None = None
+    browser_content_snapshot: dict[str, Any] | None = None
     effective_provider_mode, effective_metadata = _execute_plan_request_defaults(request)
-    effective_observe_trace_path = request.observe_trace_path
+    # 内部绑定永远来自本次门控采集；调用方提供的旧框、来源和哈希在这里丢弃。
+    effective_metadata.pop("task_plan_capture", None)
+    effective_metadata.pop("direct_visual_capture", None)
+    task_plan_bound_before = (_bound_window_snapshot(bound)
+        if (effective_metadata.get("task_plan_target") is not None
+            or effective_metadata.get("execution_grounding") == "direct_visual") and bound is not None else None)
+    effective_observe_trace_path = (None if effective_metadata.get("execution_grounding") == "direct_visual"
+                                    else request.observe_trace_path)
     resolved_memory_action_id = request.interface_memory_action_id
     memory_action_resolution: dict[str, Any] | None = None
     memory_seed: dict[str, Any] | None = None
@@ -1863,12 +2009,26 @@ def execute_recognition_plan(request: ExecuteRecognitionPlanRequest) -> APIRespo
                     error=ErrorModel(code="bound_window_mismatch", details=bound_validation),
                 )
             try:
+                content_preparation = None
+                if (local_policy_off and request.agent_mode == "execute"
+                        and effective_metadata.get("execution_grounding") != "direct_visual"):
+                    with timer.step("browser_content_preparation"):
+                        content_preparation = prepare_browser_content(window_manager, request.goal)
                 with timer.step("capture_live_window"):
                     live_capture = screenshot_service.capture_window(
                         save_image=True,
                         purpose="recognition_plan_execution",
                         name_hint=request.app_name or "recognition_plan",
                     )
+                from app.core.settled_observation_scope import publish_before_capture
+                publish_before_capture(manager=window_manager, request=request.model_dump(),
+                    caller=execute_recognition_plan, verifier=verifier, capture=live_capture)
+                if content_preparation is not None:
+                    with timer.step("browser_content_capture_binding"):
+                        browser_content_snapshot = content_preparation.capture_snapshot(live_capture)
+                        live_capture["browser_content_readiness"] = content_preparation.report
+            except BrowserContentReadinessError as exc:
+                return _browser_content_readiness_failure(request, exc, timer)
             except Exception as exc:
                 timings = timer.to_dict()
                 trace_path = _write_execute_trace_if_enabled(
@@ -1920,7 +2080,8 @@ def execute_recognition_plan(request: ExecuteRecognitionPlanRequest) -> APIRespo
                 error=ErrorModel(code="missing_image_source", details="Provide image_path or set capture_live=true"),
             )
 
-        if _auto_observe_learning_artifacts_enabled(request) and not effective_observe_trace_path:
+        if (effective_metadata.get("execution_grounding") != "direct_visual"
+                and _auto_observe_learning_artifacts_enabled(request) and not effective_observe_trace_path):
             observe_request = VisionObserveScreenRequestModel(
                 app_name=request.app_name,
                 state_hint=request.state_hint,
@@ -2202,6 +2363,32 @@ def execute_recognition_plan(request: ExecuteRecognitionPlanRequest) -> APIRespo
                 "gate_required": True,
                 "expected_effect": memory_expected_effect,
             }
+        if effective_metadata.get("execution_grounding") == "direct_visual":
+            from app.execution.task_plan_target import bind_current_execution_capture
+            current_bound = window_manager.get_bound_window()
+            try:
+                effective_metadata["direct_visual_capture"] = bind_current_execution_capture(
+                    live_capture=live_capture, before=task_plan_bound_before,
+                    current=_bound_window_snapshot(current_bound) if current_bound is not None else None)
+            except ValueError as error:
+                return APIResponse(success=False, message="Visual execution requires a fresh bound-window capture",
+                    data={"action_executed": False, "dispatch_status": "not_dispatched", "timings": timer.to_dict()},
+                    error=ErrorModel(code="direct_visual_capture_invalid", details=str(error)))
+        if effective_metadata.get("task_plan_target") is not None:
+            from app.execution.task_plan_target import bind_task_plan_capture
+            from app.agent.native_identity import WindowsNativeIdentityReader
+            from app.core.local_input_policy import current_local_operator_identity
+            try:
+                current_bound = window_manager.get_bound_window()
+                effective_metadata = bind_task_plan_capture(effective_metadata, live_capture=live_capture,
+                    before=task_plan_bound_before,
+                    current=_bound_window_snapshot(current_bound) if current_bound is not None else None,
+                    identity=(current_local_operator_identity(window_manager) if local_policy_off
+                        else WindowsNativeIdentityReader(window_manager=window_manager).read_identity(current_bound.handle)))
+            except (ValueError, PermissionError) as error:
+                return APIResponse(success=False, message="Structured target requires a fresh bound-window capture",
+                    data={"action_executed": False, "dispatch_status": "not_dispatched", "timings": timer.to_dict()},
+                    error=ErrorModel(code="task_plan_target_capture_invalid", details=str(error)))
         plan_request = VisionRecognitionPlanRequestModel(
             image_path=image_path,
             task=request.task,
@@ -2217,7 +2404,10 @@ def execute_recognition_plan(request: ExecuteRecognitionPlanRequest) -> APIRespo
             observe_trace_path=effective_observe_trace_path,
         )
         with timer.step("recognition_plan"):
-            plan_response = _run_recognition_plan_for_execution(plan_request)
+            # 只固定新截图之后的树；准备阶段的空树/过渡树不进入候选或模型。
+            with (pinned_uia_snapshot(browser_content_snapshot)
+                    if browser_content_snapshot is not None else nullcontext()):
+                plan_response = _run_recognition_plan_for_execution(plan_request)
         if not plan_response.success or not plan_response.data:
             timings = timer.to_dict()
             fallback_plan = _execute_fallback_plan(
@@ -2234,6 +2424,11 @@ def execute_recognition_plan(request: ExecuteRecognitionPlanRequest) -> APIRespo
                 "live_capture": live_capture,
                 "recognition_plan_response": plan_response.model_dump(),
                 "fallback_plan": fallback_plan,
+                # 识别尚未产生可执行计划，此分支没有进入任何点击派发。
+                "dispatch_status": "not_dispatched",
+                "dispatch_stage": "recognition_plan",
+                "input_started": False,
+                "execution_path": {"action_executed": False},
             }
             failed_result["agent_execution_guidance"] = _agent_execution_guidance(
                 request=request,
@@ -2280,6 +2475,10 @@ def execute_recognition_plan(request: ExecuteRecognitionPlanRequest) -> APIRespo
                 message="Recognition plan failed",
                 data={
                     "trace_path": trace_path,
+                    "dispatch_status": failed_result["dispatch_status"],
+                    "dispatch_stage": failed_result["dispatch_stage"],
+                    "input_started": failed_result["input_started"],
+                    "execution_path": failed_result["execution_path"],
                     "recognition_plan_response": plan_response.model_dump(),
                     "fallback_plan": fallback_plan,
                     "agent_execution_guidance": failed_result["agent_execution_guidance"],
@@ -2396,6 +2595,14 @@ def execute_recognition_plan(request: ExecuteRecognitionPlanRequest) -> APIRespo
             "low_risk_visual_fast_lane": low_risk_visual_fast_lane,
             "recognition_plan_overlay_rendered": bool(overlay),
         }
+
+    if plan.get("grounding_evidence"):
+        verified_field = plan["grounding_evidence"].get("evidence_source") == "verified_visual_field"
+        execution_path.update(page_structure_used=False, candidate_rank_used=False,
+            narrow_search_used=False, external_grounding_used=not verified_field, local_model_used=False,
+            verified_field_grounding_used=verified_field,
+            coordinate_source=plan["grounding_evidence"].get("evidence_source", "agent_visual"),
+            selection_source="verified_visual_field.v1" if verified_field else "grounding.v1")
 
     if "low_risk_visual_fast_lane" not in locals():
         low_risk_visual_fast_lane = _low_risk_visual_fast_lane_profile(
@@ -2615,6 +2822,9 @@ def execute_recognition_plan(request: ExecuteRecognitionPlanRequest) -> APIRespo
 
     attempts: list[dict[str, Any]] = []
     final_attempt: dict[str, Any] | None = None
+    click_dispatch_started = False
+    confirmed_click = False
+    pre_click_input_rejection = None
     try:
         for attempt_index in range(1, int(request.max_execution_attempts) + 1):
             with timer.step("execution_attempt", attempt=attempt_index):
@@ -2654,6 +2864,297 @@ def execute_recognition_plan(request: ExecuteRecognitionPlanRequest) -> APIRespo
                                 if type(popup_handle) is int and popup_handle > 0:
                                     visibility_options["expected_owned_popup_handle"] = popup_handle
                                 break
+                    from app.core.local_control_target import LocalControlTargetError, check_local_control_target
+                    try:
+                        control_check = check_local_control_target(selected_point)
+                        if (control_check is not None and control_check.get("status") == "matched"
+                                and control_check.get("option_runtime_id") and control_check.get("expanded") is True):
+                            popup_handle = control_check.get("expected_owned_popup_handle")
+                            if type(popup_handle) is int and popup_handle > 0:
+                                # 仅透传输入前已复核且识别前固定的选项 popup；不能从遮挡命中临时授予。
+                                if visibility_options.get("expected_owned_popup_handle") not in (None, popup_handle):
+                                    raise LocalControlTargetError("local_control_target_popup_scope_conflict")
+                                visibility_options["expected_owned_popup_handle"] = popup_handle
+                    except LocalControlTargetError as error:
+                        base_result["control_target_check"] = {"status": "rejected",
+                            "error_code": error.reason_code, "action_executed": False,
+                            **({"failure_evidence": error.failure_evidence} if error.failure_evidence is not None else {})}
+                        if not click_dispatch_started:
+                            pre_click_input_rejection = {
+                                "contract_version": "recognition_pre_click_rejection.v1",
+                                "validator": "control_target", "reason_code": error.reason_code,
+                                "click_dispatch_started": False}
+                        raise
+                    if control_check is not None:
+                        base_result["control_target_check"] = control_check
+                    from app.core.local_text_focus import check_local_text_focus
+                    from app.agent.windows_text_field_reader import TextFieldReadError
+                    try:
+                        focus_check = check_local_text_focus(selected_point, window_manager)
+                    except TextFieldReadError as error:
+                        if not click_dispatch_started:
+                            pre_click_input_rejection = {
+                                "contract_version": "recognition_pre_click_rejection.v1",
+                                "validator": "text_focus", "reason_code": error.reason_code,
+                                "click_dispatch_started": False}
+                        raise
+                    if focus_check is not None:
+                        base_result["local_text_focus_check"] = focus_check
+                    from app.core.memory_grounding_target import current_memory_grounding
+                    from app.core.agent_grounding_target import current_agent_grounding
+                    from app.core.local_input_policy import current_local_operator_identity
+                    learning_image_path = image_path
+                    learning_plan = plan
+                    learning_pre_click = pre_click
+                    decision_capture = None
+                    memory_target = current_memory_grounding()
+                    if memory_target is not None:
+                        with timer.step("memory_grounding_dispatch_scene_check"):
+                            memory_capture = screenshot_service.capture_window(
+                                focus_window=False, purpose="memory-grounding-dispatch-check")
+                            memory_plan = memory_target.plan(image_path=memory_capture["image_path"],
+                                goal=request.goal, identity=current_local_operator_identity(window_manager))
+                            base_result["memory_grounding_dispatch_scene"] = memory_plan["memory_evidence"]
+                            learning_image_path = memory_capture["image_path"]
+                            learning_plan = memory_plan
+                            learning_pre_click = memory_plan["pre_click_decision"]
+                            decision_capture = memory_capture
+                    grounding_target = current_agent_grounding()
+                    if grounding_target is not None:
+                        # 在真正派发前再复核区域，不能沿用计划阶段的旧画面。
+                        with timer.step("agent_grounding_dispatch_scene_check"):
+                            dispatch_capture = screenshot_service.capture_window(
+                                focus_window=False, purpose="agent-grounding-dispatch-check")
+                            main_capture_completed_ns = perf_counter_ns()
+                            dispatch_plan = grounding_target.plan(
+                                image_path=dispatch_capture["image_path"], goal=request.goal,
+                                identity=current_local_operator_identity(window_manager),
+                                **({'main_capture_completed_ns': main_capture_completed_ns}
+                                    if getattr(grounding_target, '_main_pre_action', None) is not None else {}))
+                            learning_image_path = dispatch_capture["image_path"]
+                            learning_plan = dispatch_plan
+                            learning_pre_click = dispatch_plan["pre_click_decision"]
+                            decision_capture = dispatch_capture
+                            base_result["agent_grounding_dispatch_scene"] = {
+                                "image_path": dispatch_capture["image_path"],
+                                "validation_scope": "target_region_consistency_not_atomic_hit_proof",
+                                "region_changed_fraction": dispatch_plan["grounding_evidence"]["region_changed_fraction"]}
+                    source_capture = decision_capture if decision_capture is not None else live_capture
+                    if isinstance(source_capture, dict) and source_capture.get("capture_visibility") is not None:
+                        from app.core.recognition_dispatch import capture_visibility_point_check
+                        source_point_check = capture_visibility_point_check(source_capture,
+                            image_path=learning_image_path, point=selected_point,
+                            bound_handle=bound.handle,
+                            bound_rect=[bound.rect.left, bound.rect.top, bound.rect.right, bound.rect.bottom])
+                        if source_point_check is not None:
+                            base_result["capture_visibility_check"] = source_point_check
+                            pre_click_input_rejection = {
+                                "contract_version": "recognition_pre_click_rejection.v1",
+                                "validator": "capture_visibility",
+                                "reason_code": source_point_check["error_code"],
+                                "click_dispatch_started": False}
+                            raise ValueError(source_point_check["error_code"])
+                    from app.execution.action_review import current_action_review, CANDIDATE_CONDITION
+                    from app.execution.action_review_dispatch import review_original_action
+                    unified = None
+                    if current_action_review() is not None:
+                        if not local_policy_off:
+                            raise DecisionCheckRejected("action_review_host_scope_required", {"adopted": False})
+                        final_guard = base_result["final_submit_guard"]
+                        if (final_guard.get("allowed") is False
+                                and (final_guard.get("action_taxonomy") in {"final_submit", "send", "confirm", "payment"}
+                                    or (final_guard.get("scoped_decision") or {}).get("blocked") is True)):
+                            raise DecisionCheckRejected("action_review_unsafe_target", {
+                                "adopted": False, "reason": "existing_final_submit_guard_rejected"})
+                        if decision_capture is None and effective_metadata.get("execution_grounding") == "direct_visual":
+                            from app.execution.task_plan_target import validate_task_plan_dispatch_capture
+                            current_bound = window_manager.get_bound_window()
+                            source_capture = effective_metadata["direct_visual_capture"]
+                            validate_task_plan_dispatch_capture(source_capture, image_path=image_path,
+                                current=_bound_window_snapshot(current_bound) if current_bound is not None else None)
+                            # 定位与审核共用原帧；不把旧坐标贴到新图，也不以整页动画重复否决。
+                            decision_capture = {**deepcopy(live_capture),
+                                "capture_id": source_capture["capture_id"], "sha256": source_capture["sha256"]}
+                        if decision_capture is None:
+                            decision_capture = screenshot_service.capture_window(
+                                focus_window=False, purpose="action-review-candidate")
+                            # 显式兼容路线仍要求其原有的截图绑定。
+                            if hashlib.sha256(Path(learning_image_path).read_bytes()).hexdigest() != hashlib.sha256(
+                                    Path(decision_capture["image_path"]).read_bytes()).hexdigest():
+                                raise DecisionCheckRejected("action_review_candidate_changed", {"adopted": False})
+                        def validate_unified_binding():
+                            check_local_control_target(selected_point)
+                            from app.core.local_text_focus import revalidate_local_text_focus
+                            revalidate_local_text_focus(selected_point, window_manager)
+                            return current_local_operator_identity(window_manager), _selected_learning_candidate(
+                                learning_plan, learning_pre_click)
+                        unified = review_original_action(capture=decision_capture,
+                            identity=current_local_operator_identity(window_manager),
+                            candidate=_selected_learning_candidate(learning_plan, learning_pre_click),
+                            point=selected_point, goal=request.goal, click_kind=request.click_kind,
+                            manager=window_manager, validate_binding=validate_unified_binding)
+                        base_result["action_assessment"] = unified["assessment"]
+                        base_result["click_visibility_scope"] = deepcopy(unified["click_visibility"])
+                        reviewed_box = unified["click_visibility"]["target_bbox"]
+                        visibility_options["target_bbox"] = tuple(reviewed_box[key] for key in ("x", "y", "width", "height"))
+                        visibility_options["pre_input_validator"] = unified["validate"]
+                    decision_scope = current_execution_decision()
+                    same_review = (unified is not None and decision_scope is not None
+                        and decision_scope["check"] == {"condition": CANDIDATE_CONDITION, "phase": "before_action"})
+                    if same_review:
+                        decision_scope["result"] = deepcopy(unified["assessment"]["judgment"])
+                    if decision_scope is not None and decision_scope["check"]["phase"] == "before_action" and not same_review:
+                        if service_enabled(decision_scope["service"]):
+                            if not local_policy_off:
+                                raise DecisionCheckRejected("decision_check_host_scope_required", {
+                                    "status": "not_applied", "reason": "local_operator_scope_required",
+                                    "adopted": False, "authorizes_action": False, "automatic_retry_allowed": False})
+                            final_guard = base_result["final_submit_guard"]
+                            if (final_guard.get("allowed") is False
+                                    and (final_guard.get("action_taxonomy") in {"final_submit", "send", "confirm", "payment"}
+                                        or (final_guard.get("scoped_decision") or {}).get("blocked") is True)):
+                                # 只沿用既有动作分类和作用域，不把搜索提交扩大为最终提交。
+                                raise DecisionCheckRejected("decision_check_unsafe_target", {
+                                    "status": "not_applied", "reason": "existing_final_submit_guard_rejected",
+                                    "adopted": False, "authorizes_action": False, "automatic_retry_allowed": False})
+                        unavailable = before_action_unavailable(decision_scope)
+                        if unavailable is not None:
+                            base_result["decision_judgment"] = unavailable
+                        else:
+                            if decision_capture is None:
+                                source_sha256 = hashlib.sha256(Path(learning_image_path).read_bytes()).hexdigest()
+                                decision_capture = screenshot_service.capture_window(
+                                    focus_window=False, purpose="decision-before-candidate-boundary")
+                                if source_sha256 != hashlib.sha256(Path(decision_capture["image_path"]).read_bytes()).hexdigest():
+                                    raise DecisionCheckRejected("decision_check_stale_candidate", {
+                                        "status": "invalidated", "reason": "candidate_capture_changed",
+                                        "adopted": False, "authorizes_action": False, "automatic_retry_allowed": False})
+
+                            def revalidate_decision_candidate():
+                                current_identity = current_local_operator_identity(window_manager)
+                                fresh = screenshot_service.capture_window(
+                                    focus_window=False, purpose="decision-after-wait-revalidation")
+                                current_plan, current_pre_click = learning_plan, learning_pre_click
+                                target = memory_target if memory_target is not None else grounding_target
+                                if target is not None:
+                                    current_plan = target.plan(image_path=fresh["image_path"], goal=request.goal,
+                                        identity=current_identity)
+                                    current_pre_click = current_plan["pre_click_decision"]
+                                check_local_control_target(selected_point)
+                                check_local_text_focus(selected_point, window_manager)
+                                # 再次读取身份涵盖截图及控件验证期间的窗口变化。
+                                current_identity = current_local_operator_identity(window_manager)
+                                return fresh, current_identity, _selected_learning_candidate(current_plan, current_pre_click)
+
+                            def validate_decision_binding():
+                                check_local_control_target(selected_point)
+                                check_local_text_focus(selected_point, window_manager)
+                                return current_local_operator_identity(window_manager), _selected_learning_candidate(
+                                    learning_plan, learning_pre_click)
+
+                            base_result["decision_judgment"] = evaluate_before_action(decision_scope,
+                                capture=decision_capture, identity=current_local_operator_identity(window_manager),
+                                candidate=_selected_learning_candidate(learning_plan, learning_pre_click),
+                                point=selected_point, goal=request.goal, click_kind=request.click_kind,
+                                revalidate=revalidate_decision_candidate, validate_binding=validate_decision_binding)
+                    from app.execution.popup_decision import prepare_popup_continuation
+                    from app.core.local_text_focus import revalidate_local_text_focus
+                    popup_guard, popup_judgment = prepare_popup_continuation(
+                        manager=window_manager,
+                        capture=lambda: screenshot_service.capture_window(
+                            focus_window=False, purpose="popup-decision-current"),
+                        identity=lambda: current_local_operator_identity(window_manager),
+                        candidate=_selected_learning_candidate(learning_plan, learning_pre_click),
+                        point=selected_point, bbox=visibility_options.get("target_bbox"),
+                        goal=request.goal, click_kind=request.click_kind,
+                        click_count=(request.click_options or {}).get("click_count", 1),
+                        image_path=learning_image_path,
+                        expected_owned_popup_handle=visibility_options.get("expected_owned_popup_handle"),
+                        revalidate_target=lambda: revalidate_local_text_focus(selected_point, window_manager),
+                        combined_review=unified)
+                    if popup_guard is not None:
+                        visibility_options["popup_continuation_guard"] = popup_guard
+                    if popup_judgment is not None:
+                        base_result["popup_decision_judgment"] = popup_judgment
+                    if memory_target is not None:
+                        memory_target.before_dispatch(selected_point,
+                            identity=current_local_operator_identity(window_manager))
+                    if grounding_target is not None:
+                        grounding_target.before_dispatch(selected_point,
+                            current_local_operator_identity(window_manager))
+                    if learning_capture_active() and "learning_observation" not in base_result:
+                        with timer.step("learning_target_observation"):
+                            learning_observation = observe_learning_target(image_path=learning_image_path,
+                                candidate=_selected_learning_candidate(learning_plan, learning_pre_click),
+                                click_point=selected_point)
+                        if learning_observation is not None:
+                            base_result["learning_observation"] = learning_observation
+                    if effective_metadata.get("execution_grounding") == "direct_visual":
+                        from app.execution.task_plan_target import validate_task_plan_dispatch_capture
+                        def validate_direct_capture():
+                            current_bound = window_manager.get_bound_window()
+                            checked = validate_task_plan_dispatch_capture(
+                                effective_metadata.get("direct_visual_capture"), image_path=image_path,
+                                current=_bound_window_snapshot(current_bound) if current_bound is not None else None)
+                            # 文件读取也消耗期限，最后再核对审核绑定与取消状态。
+                            if unified is not None:
+                                unified["validate"]()
+                            base_result["direct_visual_capture_check"] = {**checked, "source": "direct_visual"}
+                        validate_direct_capture()
+                        visibility_options["pre_input_validator"] = validate_direct_capture
+                    if effective_metadata.get("task_plan_target") is not None:
+                        from app.execution.task_plan_target import (
+                            validate_task_plan_dispatch_capture, validate_task_plan_dispatch_target)
+                        from app.agent.native_identity import WindowsNativeIdentityReader
+                        current_bound = window_manager.get_bound_window()
+                        base_result["task_plan_capture_check"] = validate_task_plan_dispatch_capture(
+                            effective_metadata.get("task_plan_capture"), image_path=image_path,
+                            current=_bound_window_snapshot(current_bound) if current_bound is not None else None)
+                        candidate = _selected_learning_candidate(plan, pre_click)
+                        resolution = (((candidate or {}).get("element") or {}).get("evidence") or {}).get(
+                            "task_plan_current_uia_target")
+                        from app.agent.windows_control_hit_reader import NativeControlHitError
+                        dispatch_identity = (current_local_operator_identity(window_manager) if local_policy_off
+                            else WindowsNativeIdentityReader(window_manager=window_manager).read_identity(current_bound.handle))
+                        try:
+                            base_result["task_plan_dispatch_target_check"] = validate_task_plan_dispatch_target(
+                                effective_metadata["task_plan_target"], resolution=resolution,
+                                capture=effective_metadata.get("task_plan_capture"), point=selected_point,
+                                window_manager=window_manager, identity=dispatch_identity)
+                        except NativeControlHitError as error:
+                            base_result["task_plan_dispatch_target_check"] = {"status": "rejected",
+                                "error_code": error.reason_code, "action_executed": False}
+                            if not click_dispatch_started:
+                                pre_click_input_rejection = {
+                                    "contract_version": "recognition_pre_click_rejection.v1",
+                                    "validator": "structured_target", "reason_code": error.reason_code,
+                                    "click_dispatch_started": False}
+                            raise
+                        dispatch_check = base_result["task_plan_dispatch_target_check"]
+                        if "expected_owned_popup_handle" in dispatch_check:
+                            popup_handle = dispatch_check["expected_owned_popup_handle"]
+                            if (dispatch_check.get("status") != "matched"
+                                    or effective_metadata["task_plan_target"]["control_type"] != "MenuItem"
+                                    or type(popup_handle) is not int or popup_handle <= 0):
+                                raise ValueError("task_plan_target_popup_scope_invalid")
+                            # 只透传最终原生命中已绑定的菜单 popup，不覆盖既有范围。
+                            if visibility_options.get("expected_owned_popup_handle") not in (None, popup_handle):
+                                raise ValueError("task_plan_target_popup_scope_conflict")
+                            visibility_options["expected_owned_popup_handle"] = popup_handle
+                    # 从真实输入入口开始即保留未知，只有原入口明确回传才确认点击。
+                    from app.core.visual_compound_input import (prepare_visual_compound_input,
+                        perform_visual_compound_input)
+                    from app.core.visual_submit_target import prepare_visual_submit, perform_visual_submit
+                    prepare_visual_compound_input(window_manager, selected_point, unified)
+                    prepare_visual_submit(window_manager, selected_point, unified)
+                    base_result["input_dispatch_request"] = {
+                        "window_point": dict(selected_point),
+                        "bound_window": {"handle": bound.handle, "process_id": bound.process_id,
+                            "rect": [bound.rect.left, bound.rect.top, bound.rect.right, bound.rect.bottom]},
+                        "button": request.click_options.get("button", "left"),
+                        "requested_click_count": request.click_options.get("click_count", 1)}
+                    click_dispatch_started = True
+                    base_result["execution_path"]["action_executed"] = True if confirmed_click else None
                     click_result = input_controller.click_point(
                         selected_point["x"],
                         selected_point["y"],
@@ -2663,13 +3164,35 @@ def execute_recognition_plan(request: ExecuteRecognitionPlanRequest) -> APIRespo
                         **request.click_options,
                         **visibility_options,
                     )
+                    if not isinstance(click_result, dict) or click_result.get("clicked") is not True:
+                        raise RuntimeError("recognition_click_dispatch_result_unverified")
+                    confirmed_click = True
+                    base_result["execution_path"]["action_executed"] = True
+                    base_result["click_result"] = click_result
+                    perform_visual_compound_input(input_controller, window_manager, selected_point,
+                        click_result, output=base_result)
+                    perform_visual_submit(input_controller, window_manager, selected_point,
+                        click_result, output=base_result)
                 with timer.step("post_click_verification", attempt=attempt_index, enabled=request.enable_post_click_verification):
+                    diagnostic_options = {"judged_by_agent": True} if local_policy_off else {}
+                    if (local_policy_off and request.enable_post_click_verification
+                            and request.agent_mode == 'execute' and request.learning_mode is None
+                            and request.write_policy.path_graph is False and request.write_policy.element_memory is False
+                            and not (effective_metadata or {}).get('verification_policy')
+                            and not should_verify_mouse_tester_semantics(request=request, plan=plan)
+                            and (plan.get('grounding_evidence') or {}).get('evidence_source')
+                                in {'api_visual', 'agent_current', 'verified_visual_field'}):
+                        from app.core.settled_observation_scope import claim_settled_observation
+                        permit = claim_settled_observation(manager=window_manager, request=request.model_dump(),
+                            caller=execute_recognition_plan, verifier=verifier)
+                        if permit is not None:
+                            diagnostic_options['_settled_observation_permit'] = permit
                     post_click_verification = (
                         verifier.verify_action(
                             "execute_recognition_plan",
                             before_state=before_state,
                             click_result=click_result,
-                            **({"judged_by_agent": True} if local_policy_off else {}),
+                            **diagnostic_options,
                         )
                         if request.enable_post_click_verification
                         else {"verified": None, "verification_skipped": True}
@@ -2742,16 +3265,63 @@ def execute_recognition_plan(request: ExecuteRecognitionPlanRequest) -> APIRespo
             final_attempt = attempt
             if attempt_verified or not retry_allowed:
                 break
+    except DecisionCheckRejected as exc:
+        base_result["decision_judgment"] = exc.result
+        decision_scope = current_execution_decision()
+        if decision_scope is not None:
+            decision_scope["result"] = deepcopy(exc.result)
+        base_result["execution_path"]["action_executed"] = (True if confirmed_click else
+            None if click_dispatch_started else False)
+        base_result.update(automatic_retry_allowed=False, attempts=attempts)
+        if not click_dispatch_started and not confirmed_click and attempts == [] and "click_sequence" not in base_result:
+            # 证明来自本地派发边界；模型的拒绝结果本身不能证明没有输入。
+            base_result.update(dispatch_status="not_dispatched", dispatch_stage="decision_check", input_started=False,
+                decision_check_no_dispatch={"contract_version": "decision_check_no_dispatch.v1",
+                    "stage": "before_click_point", "click_dispatch_started": False, "reason_code": exc.reason_code})
+            base_result["fallback_plan"] = _execute_fallback_plan(request=request,
+                failure_reason=exc.reason_code, plan=plan, pre_click=pre_click, attempts=attempts, error=exc.result)
+        base_result["agent_execution_guidance"] = _agent_execution_guidance(request=request,
+            status="blocked", result=base_result, failure_reason=exc.reason_code)
+        base_result["agent_step_result"] = _agent_step_result(request=request,
+            status="blocked", result=base_result, failure_reason=exc.reason_code)
+        base_result["operation_trace_link"] = operation_trace_link(operation_context, result_status="blocked")
+        attach_timings(base_result)
+        return APIResponse(success=False, message="Execution decision check rejected before input",
+            data=base_result, error=ErrorModel(code=exc.reason_code, details={
+                "verdict": exc.result.get("verdict"), "status": exc.result.get("status"), "reason": exc.result.get("reason"),
+                "automatic_retry_allowed": False}))
     except TargetPointOccludedError as exc:
         failure_reason = str(exc.evidence.get("reason") or "target_point_occluded")
-        base_result["execution_path"]["action_executed"] = False
+        base_result["execution_path"]["action_executed"] = (True if confirmed_click else
+            None if click_dispatch_started else False)
         _record_click_sequence_failure(base_result, exc)
+        # 零序列不足以替代绑定证明；进入输入函数后须由下方完整校验确认未派发。
+        if click_dispatch_started and base_result["execution_path"]["action_executed"] is False:
+            base_result["execution_path"]["action_executed"] = None
         base_result["operation_trace_link"] = operation_trace_link(operation_context, result_status="blocked")
         base_result["attempts"] = attempts
         # 点归属与区域遮挡分别留证，不能把区域拒绝伪装成点被遮住。
         base_result["point_visibility"] = exc.evidence.get("point_visibility", exc.evidence)
         if "region_visibility" in exc.evidence:
             base_result["region_visibility"] = exc.evidence["region_visibility"]
+        from app.core.recognition_dispatch import (
+            point_visibility_rejection_matches, point_visibility_sequence_has_no_input,
+        )
+        # 入口已进入 click_point 不等于已按下；只采用输入层明确的首次按下前证明。
+        if (getattr(exc, "button_down_attempted", None) is False and not confirmed_click and attempts == []
+                and point_visibility_sequence_has_no_input(base_result.get("click_sequence"))
+                and point_visibility_rejection_matches(exc.evidence,
+                    point=base_result.get("selected_click_point"), reason=failure_reason,
+                    input_request=base_result.get("input_dispatch_request"), sequence=base_result.get("click_sequence"))):
+            base_result.update(dispatch_status="not_dispatched", dispatch_stage="point_visibility",
+                input_started=False, point_visibility_no_dispatch={
+                    "contract_version": "point_visibility_no_dispatch.v1",
+                    "stage": "before_first_mouse_down", "button_down_attempted": False,
+                    "reason_code": failure_reason})
+            base_result["execution_path"]["action_executed"] = False
+            base_result["fallback_plan"] = _execute_fallback_plan(request=request,
+                failure_reason=failure_reason, plan=plan, pre_click=pre_click, attempts=attempts,
+                error=exc.evidence)
         base_result["agent_execution_guidance"] = _agent_execution_guidance(
             request=request,
             status="blocked",
@@ -2790,7 +3360,15 @@ def execute_recognition_plan(request: ExecuteRecognitionPlanRequest) -> APIRespo
             error=ErrorModel(code=failure_reason, details=exc.evidence),
         )
     except Exception as exc:
-        base_result["execution_path"]["action_executed"] = bool(attempts)
+        base_result["execution_path"]["action_executed"] = True if confirmed_click else None
+        if pre_click_input_rejection is not None and not click_dispatch_started:
+            base_result.update(dispatch_status="not_dispatched", dispatch_stage="pre_click_validation",
+                input_started=False, pre_click_input_rejection=pre_click_input_rejection)
+            base_result["execution_path"]["action_executed"] = False
+        from app.agent.windows_text_field_reader import TextFieldReadError
+        if isinstance(exc, TextFieldReadError):
+            # 仅回传读取器的脱敏枚举，不丢失点击前字段校验的真实失败原因。
+            base_result['text_field_diagnostic'] = exc.to_reference()
         _record_click_sequence_failure(base_result, exc)
         base_result["operation_trace_link"] = operation_trace_link(operation_context, result_status="execution_failed")
         base_result["attempts"] = attempts
@@ -2861,7 +3439,7 @@ def execute_recognition_plan(request: ExecuteRecognitionPlanRequest) -> APIRespo
             "attempts": attempts,
         }
     )
-    base_result["execution_path"]["action_executed"] = bool(attempts)
+    base_result["execution_path"]["action_executed"] = True if confirmed_click else None
     base_result["execution_path"]["execution_attempt_count"] = len(attempts)
     base_result["execution_path"]["retry_count"] = max(0, len(attempts) - 1)
     base_result["execution_path"]["semantic_post_click_verification_used"] = bool(semantic_post_click_verification.get("applicable"))
@@ -3367,6 +3945,12 @@ def type_text(request: TypeTextRequest) -> APIResponse:
         data = ActionResultData(action="type_text", result=result)
         return APIResponse(success=True, message="Text input dispatched", data=data.model_dump(), error=None)
     except Exception as exc:
+        from app.core.typing_dispatch import typing_dispatch_from_error
+        dispatch = typing_dispatch_from_error(exc)
+        result["execution_path"]["action_executed"] = dispatch["action_executed"] if dispatch is not None else None
+        result["input_started"] = dispatch["input_started"] if dispatch is not None else None
+        if dispatch is not None:
+            result["typing_dispatch"] = dispatch
         result["operation_trace_link"] = operation_trace_link(operation_context, result_status="execution_failed")
         result["trace_path"] = write_trace(
             category="actions",
@@ -3444,6 +4028,10 @@ def scroll(request: ScrollRequest) -> APIResponse:
                     "scroll_containers": scroll_containers,
                     "target_container": target_container,
                     "precondition_decision": precondition,
+                    "dispatch_status": "not_dispatched",
+                    "scrolled": False,
+                    "input_started": False,
+                    "automatic_retry_allowed": False,
                     "operation_context": operation_context,
                     "operation_trace_link": operation_trace_link(operation_context, result_status="blocked"),
                     "timings": timings,
