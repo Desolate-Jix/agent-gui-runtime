@@ -225,6 +225,26 @@ def verify_task_plan_step(backend, *, session_dir, run_id, request_id, execution
                 driven = _finish(ledger, "task_plan_video_cancelled")
                 references[:] = driven["refs"]
                 video_playback = driven["video_playback"]
+    elif source["plan"].get("function_memory") is not None and step["verification"]["kind"] == "agent_judgment":
+        # 函数记忆只检查本次输入的原后图；未命中直接交原 Main，不能隐式调用付费判断或重复输入。
+        result.update(reason="function_memory_image_check_required")
+        if "image_check" in step["verification"]:
+            from app.function_memory.verification import build_local_image_proof
+            root = getattr(backend, "function_memory_library_root", None)
+            if root is None and coordinator is not None:
+                root = getattr(coordinator, "_memory_library_root", None)
+            proof = build_local_image_proof(source["plan"], step,
+                {**deepcopy(capture), **deepcopy(observed), **deepcopy(frame)}, library_root=root)
+            result["function_memory_proof"] = proof
+            matched = proof["image_match"]["matched"] is True
+            if matched and not always_main:
+                result.update(verdict="success", judged_by="function_memory", reason="function_memory_image_matched")
+            else:
+                result.update(reason="decision_always_main" if always_main else "function_memory_image_requires_main_review")
+                assessment = {"status": "local_proof", "verdict": "success" if matched else "uncertain",
+                    "disposition": "review_required", "review_scope": "effect_and_plan",
+                    "local_proof_complete": matched, "reason": proof["image_match"]["reason"],
+                    "profile_sha256": policy.get("profile_sha256")}
     elif step["verification"]["kind"] in ("video_playback", "dynamic_content"):
         from .video_playback_verification import drive_video_playback
         driven = drive_video_playback(backend, state, step, frame,
@@ -351,8 +371,8 @@ def verify_task_plan_step(backend, *, session_dir, run_id, request_id, execution
     if source["plan"]["schema_version"] == "task_plan.v3" and step["step_id"] == source["plan"]["completion"]["step_id"]:
         from .task_plan_contract import goal_completion_proof
         if (review is None and result["verdict"] == "success"
-                and step["verification"] != source["plan"]["completion"]["verification"]):
-            # 不同最终条件只交原 Main 只读复核，不再追加输入或隐式付费调用。
+                and goal_completion_proof(source["plan"], result)["proof"] == "not_proven"):
+            # 独立最终图像条件须有自身证明；否则交原 Main，不追加输入或隐式付费调用。
             result.update(verdict="uncertain", judged_by="runtime", reason="goal_completion_required")
         result["goal_completion"] = goal_completion_proof(source["plan"], result)
     assert_no_queued_plan_cancel(session, run_id)

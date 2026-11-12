@@ -1,4 +1,7 @@
 def _receipt_action(receipt, operation):
+    from app.function_memory.grounding import memory_grounding_rejection_verified
+    if memory_grounding_rejection_verified(receipt, operation):
+        return False
     from .local_step_no_dispatch import pre_capture_failure_verified
     if pre_capture_failure_verified(receipt, operation):
         return False

@@ -60,13 +60,18 @@ def _write(path, value):
 class TaskPlanBackend:
     source_kind = "caller_plan"
 
-    def __init__(self, session_dir, *, owner_id=None):
+    def __init__(self, session_dir, *, owner_id=None, function_memory_library_root=None):
         self.session = Path(session_dir).resolve()
         self.root = self.session / "task-plans"
+        self.function_memory_library_root = (Path(function_memory_library_root).resolve()
+            if function_memory_library_root is not None else self.session.parent / "memory-library")
         if owner_id is not None and (not isinstance(owner_id, str) or not owner_id.strip() or len(owner_id) > 160):
             raise ValueError("task_plan_owner_invalid")
         self.owner_id = owner_id
         self._validated_plan_sha256 = None
+        self._function_memory_cache_key = None
+        self._function_memory_recipes = {}
+        self._function_memory_images = {}
         with _LOCKS_GUARD:
             self._mutex = _LOCKS.setdefault(str(self.root), RLock())
 
@@ -222,7 +227,7 @@ class TaskPlanBackend:
                         "judged_by": result.get("judged_by"), "verification_request_id": request_id,
                         "verification_result_sha256": result_hash, "command_sha256": command_hash,
                         "evidence_refs": result.get("evidence_refs"),
-                          **{key: result[key] for key in ("reason", "original_input_status", "action_executed", "observation", "video_playback", "goal_completion", "main_handoff") if key in result}}
+                          **{key: result[key] for key in ("reason", "original_input_status", "action_executed", "observation", "video_playback", "goal_completion", "main_handoff", "function_memory_proof") if key in result}}
             bindings = {"run_id": state["run_id"], "step_id": step["step_id"], "execution_request_id": execution_id,
                         "plan_id": state["plan_id"], "plan_sha256": state["plan_sha256"], "target_identity": state["target_identity"]}
             goal_proof = goal_completion_proof(source["plan"], result)
@@ -252,6 +257,103 @@ class TaskPlanBackend:
     def _execution_id(run_id, step_id, attempt=0):
         return "trial-exec-" + _digest([run_id, step_id] + ([attempt] if attempt else []))[:32]
 
+    def validate_function_memory_plan(self, plan):
+        """Only the host's reviewed catalog may grant local-memory execution."""
+        if "function_memory" not in plan:
+            return
+        from app.function_memory.catalog import FunctionMemoryCatalog
+        from app.function_memory.binding import validate_function_memory_binding
+        binding = validate_function_memory_binding(plan["function_memory"])
+        catalog = FunctionMemoryCatalog(self.function_memory_library_root / "function-memory")
+        compiled = catalog.compile(binding["memory_id"], binding["revision_sha256"], plan["inputs"],
+            mode=binding["mode"])
+        if compiled != plan:
+            raise ValueError("function_memory_compiled_plan_changed")
+        entry = catalog.get(binding["memory_id"], binding["revision_sha256"])
+        cache_key = _digest(plan)
+        if cache_key != self._function_memory_cache_key:
+            self._function_memory_recipes.clear()
+            self._function_memory_images.clear()
+            self._function_memory_cache_key = cache_key
+        from app.learning_memory.workspace import MemoryWorkspace
+        from app.learning_memory.target_recipe import action_semantics_sha256
+        with MemoryWorkspace(self.function_memory_library_root) as library:
+            for step in plan["steps"]:
+                action = step["action"]
+                if "target_memory" in action:
+                    recipe = self._memory_recipe(library, action["target_memory"])
+                    scope, strategies = recipe["scope"], recipe["strategies"]
+                    if (scope.get("application") != entry["definition"]["application"]
+                            or not scope.get("anchors")
+                            or any(item["kind"] != "template" for item in [*strategies, *scope["anchors"]])
+                            or action_semantics_sha256(action, scope=scope, strategies=strategies)
+                                != recipe["action_semantics_sha256"]):
+                        raise ValueError("function_memory_recipe_scope_invalid")
+                if "image_check" in step["verification"]:
+                    self._memory_reference_image(library, step["verification"]["image_check"])
+            if "image_check" in plan["completion"]["verification"]:
+                self._memory_reference_image(library, plan["completion"]["verification"]["image_check"])
+
+    def _same_memory_files(self, files):
+        for path, expected in files:
+            if not path.resolve().is_relative_to(self.function_memory_library_root):
+                return False
+            try:
+                raw = path.read_bytes()
+            except FileNotFoundError:
+                raw = None
+            if raw != expected:
+                return False
+        return True
+
+    def _memory_reference_image(self, library, check):
+        from app.learning_memory.image_verification import load_reference_image
+        key = _canonical(check)
+        cached = self._function_memory_images.get(key)
+        if cached is not None and self._same_memory_files((cached,)):
+            return
+        raw = load_reference_image(library, check)
+        path = self.function_memory_library_root / "desktop-review" / "evidence-objects" / (check["reference_sha256"] + ".png")
+        self._function_memory_images[key] = (path, raw)
+
+    def _memory_recipe(self, library, reference):
+        from app.learning_memory.target_recipe import load_target_recipe
+        key = _canonical(reference)
+        cached = self._function_memory_recipes.get(key)
+        if cached is not None and self._same_memory_files(cached[1]):
+            return cached[0]
+        recipe = load_target_recipe(library, reference)
+        # The demo's imported v1 interfaces have one immutable revision. Keep
+        # complex/edited histories on the original reader rather than scan them.
+        if recipe["contract_version"] == "target_recipe.v1":
+            root = self.function_memory_library_root / "desktop-review"
+            interface = root / "interface-contents" / recipe["interface_id"]
+            marker = recipe["evidence_refs"][0]["content_sha256"]
+            version_path = interface / "revisions" / (marker + ".json")
+            current, version = _read(interface / "current.json"), _read(version_path)
+            source = version["source"]
+            if (version["revision"] == 1 and current["content_sha256"] == marker
+                    and source.get("kind") == "execution_memory_v1"):
+                paths = {root / "target-recipes" / (recipe["recipe_id"] + ".json"),
+                    interface / "current.json", version_path, interface / "origin.json",
+                    interface / "reviews" / (recipe["interface_version_id"] + ".json"),
+                    root / "execution-sources" / (source["source_ref"] + ".json"),
+                    root / "evidence-objects" / (source["screenshot_sha256"] + ".png")}
+                for locator in [*recipe["strategies"], *recipe["scope"].get("anchors", [])]:
+                    if locator["kind"] == "template":
+                        descriptor = root / "control-templates" / (locator["template_id"] + ".json")
+                        paths.add(descriptor)
+                        paths.add(root / "control-templates" / (_read(descriptor)["png_sha256"] + ".png"))
+                files = []
+                for path in paths:
+                    try:
+                        raw = path.read_bytes()
+                    except FileNotFoundError:
+                        raw = None
+                    files.append((path, raw))
+                self._function_memory_recipes[key] = (recipe, files)
+        return recipe
+
     @staticmethod
     def _command(step, inputs, vision_capabilities=None):
         action = step["action"]
@@ -264,6 +366,8 @@ class TaskPlanBackend:
                 "clear_existing": action["clear_existing"], "submit_search": action["submit_search"]}}
         else:
             command = {"kind": "read_text", "max_chars": 10000}
+        if "target_memory" in action:
+            command["request"]["target_memory"] = deepcopy(action["target_memory"])
         if "target" in action:
             if action["kind"] == "click":
                 command["request"]["metadata"] = {"task_plan_target": deepcopy(action["target"])}
@@ -292,7 +396,8 @@ class TaskPlanBackend:
                 "step_id": step["step_id"], "run_id": state["run_id"],
                 "attempt_id": self._execution_id(state["run_id"], step["step_id"],
                     state.get("step_attempts", {}).get(step["step_id"], 0)), "budget_ms": 60000}
-            if step["action"]["kind"] == "input_sequence" and "target" not in step["action"]:
+            if (step["action"]["kind"] == "input_sequence"
+                    and not {"target", "target_memory"}.intersection(step["action"])):
                 command["field_evidence_mode"] = "visual"
         return command
 
@@ -327,6 +432,7 @@ class TaskPlanBackend:
             if state.get("start_request_id") != request_id or state.get("start_request_sha256") != request_hash:
                 raise ValueError("task_plan_start_idempotency_conflict")
             return deepcopy(state)
+        self.validate_function_memory_plan(plan)
         if any(value.get("status") == "reserved" and key != request_id
                 for key, value in self._lineage()["requests"].items()):
             raise ValueError("task_plan_successor_admission_pending")
@@ -647,13 +753,25 @@ class TaskPlanBackend:
             if before_path == Path(frame["image_path"]).resolve():
                 raise ValueError("task_plan_verification_post_action_capture_missing")
         judged_by = result["judged_by"]
+        if "function_memory_proof" in result or judged_by == "function_memory":
+            from app.function_memory.verification import validate_local_image_proof
+            source = self._source(state)
+            semantic = semantic_binding(source["plan"], step)
+            always_main = effective_plan_review_policy(step["verification"],
+                condition_snapshot=semantic.get("condition_snapshot"),
+                host_policy=policy_snapshot(decision_service),
+                host_enabled=service_enabled(decision_service)) == "always_main"
+            validate_local_image_proof(source["plan"], step, {**capture, **observed, **frame}, result,
+                library_root=self.function_memory_library_root, always_main=always_main)
         if judged_by in {"native_condition", "decision"} and "condition_binding" in step["verification"]:
             semantic = semantic_binding(self._source(state)["plan"], step)
             if effective_plan_review_policy(step["verification"],
                     condition_snapshot=semantic["condition_snapshot"], host_policy=policy_snapshot(decision_service),
                     host_enabled=service_enabled(decision_service)) == "always_main":
                 raise ValueError("task_plan_condition_always_main_requires_review")
-        if judged_by == "video_playback":
+        if judged_by == "function_memory":
+            pass  # Recomputed against the original receipt and current pinned pixels above.
+        elif judged_by == "video_playback":
             if (video_ledger is None or result["verdict"] != "success"
                     or video_ledger.summary()["schema"] != "video_playback_binding.v1"
                     or video_ledger.finished()["reason"] != "video_playback_confirmed"
@@ -741,10 +859,10 @@ class TaskPlanBackend:
         _identifier(execution_request_id, "execution_request_id")
         required = {"run_id", "step_id", "execution_request_id", "plan_id", "plan_sha256",
                     "target_identity", "verdict", "judged_by", "evidence_refs"}
-        optional = {"reason", "original_input_status", "action_executed", "review_packet", "observation", "video_playback", "goal_completion", "main_handoff"}
+        optional = {"reason", "original_input_status", "action_executed", "review_packet", "observation", "video_playback", "goal_completion", "main_handoff", "function_memory_proof"}
         if (not isinstance(result, dict) or not required <= set(result) or set(result) - required - optional
                 or result.get("verdict") not in {"success", "failure", "uncertain"}
-                or result.get("judged_by") not in {"rule", "native_condition", "video_playback", "decision", "agent", "runtime"}
+                or result.get("judged_by") not in {"rule", "native_condition", "video_playback", "decision", "agent", "runtime", "function_memory"}
                 or "reason" in result and (not isinstance(result["reason"], str) or len(result["reason"]) > 4000)
                 or "action_executed" in result and result["action_executed"] is not None and type(result["action_executed"]) is not bool
                 or "original_input_status" in result and result["original_input_status"] not in {"completed", "failed", "cancelled", "unknown"}):

@@ -1,5 +1,9 @@
 # 学习模式封存 / Learning mode paused
 
+> 2026-11-12：用户批准在独立 `codex/function-memory-recovery` 分支恢复“功能记忆”实验。该分支从公开学习归档建立并采用当前执行主线作为代码基线；旧学习工作台、旧录制开关和发布安装包不自动恢复。实验接口及限制见 [FUNCTION_MEMORY_API.md](development/FUNCTION_MEMORY_API.md)，阶段计划见 [FUNCTION_MEMORY_LEARNING_PLAN_20261111.md](development/FUNCTION_MEMORY_LEARNING_PLAN_20261111.md)。下文是 2026-10-18 的封存记录，不代表本实验已发布。
+>
+> 2026-11-12: Functional-memory experiments are authorized on the isolated `codex/function-memory-recovery` branch, preserving archive ancestry while using the maintained execution code as the baseline. This does not restore the old workbench, recording switches or released installers. See the linked experimental API and plan; the rest of this page records the October archival operation.
+
 2026-10-18：按用户要求，本地仅保留 `D:/agent-gui-runtime` 的执行开发环境，维护分支为 `codex/dev-execution-maintained`，基于公开的执行 0.1.5（`8d692847`）。执行维护分支及下列源码归档均已推送并回读远端提交。未合并到 `main`，未修改登记安装或发布新版。
 
 The sole local development checkout maintains execution mode on the published 0.1.5 baseline. Its maintenance branch and the source archives below are pushed and verified against the remote. No merge to main, installed application update or new release is included.

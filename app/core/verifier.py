@@ -70,6 +70,15 @@ class Verifier:
         logger.info("Captured pre-action state: {}", pre_state)
         return pre_state
 
+    def pre_action_state_from_capture(self, capture: dict[str, Any]) -> dict[str, Any]:
+        """Project the same invocation's published live frame without recapture."""
+        bound = window_manager.get_bound_window()
+        return {"captured": True, "roi": capture.get("roi"), "image_path": capture["image_path"],
+            "window_handle": bound.handle if bound is not None else None,
+            "window_title": bound.title if bound is not None else None,
+            "is_active": bound.is_active if bound is not None else False,
+            "capture_source": "same_invocation_live_capture"}
+
     def _capture_scope_state(self, *, roi: Optional[ROIModel], action_name: Optional[str], purpose: str) -> dict[str, Any]:
         state: dict[str, Any] = {
             "contract_version": SCROLL_CAPTURE_CONTRACT, "captured": False,

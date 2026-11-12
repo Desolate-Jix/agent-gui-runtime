@@ -405,6 +405,9 @@ def key_rejected_before_dispatch(receipt):
 def local_receipt_zero_input_verified(receipt, operation=None):
     """外层零输入事实必须由确定的原 receipt 或严格未派发证明支持。"""
     from app.core.receipt_action import _receipt_action
+    from app.function_memory.grounding import memory_grounding_rejection_verified
+    if memory_grounding_rejection_verified(receipt, operation):
+        return True
     from .local_step_no_dispatch import pre_capture_failure_verified
     if pre_capture_failure_verified(receipt, operation):
         return True

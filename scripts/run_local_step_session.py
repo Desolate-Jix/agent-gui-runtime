@@ -487,9 +487,12 @@ def main():
                     admit_control()
                 workflow_bindings = None
                 if kind != "task_plan" and (command.get("request") or {}).get("target_memory") is not None:
-                    from app.learning_memory.workflow_target_bindings import load_workflow_target_bindings
-                    workflow_bindings = load_workflow_target_bindings(co._memory_library_root, out,
-                        execution_request_id=path.stem, command=command)
+                    if "function_memory" in ((command.get("action_review") or {}).get("plan") or {}):
+                        workflow_bindings = task_plan_runtime.function_memory_bindings(path.stem, command)
+                    else:
+                        from app.learning_memory.workflow_target_bindings import load_workflow_target_bindings
+                        workflow_bindings = load_workflow_target_bindings(co._memory_library_root, out,
+                            execution_request_id=path.stem, command=command)
                 agent_result = (dispatch_agent_command(agent_jobs, path.stem, command, target,
                     workflow_bindings=workflow_bindings) if kind != "task_plan" else None)
                 if kind == "task_plan":

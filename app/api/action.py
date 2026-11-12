@@ -266,6 +266,7 @@ def _should_render_recognition_overlay_for_execution(
 def _click_timing_options(
     *,
     low_risk_visual_fast_lane: dict[str, Any],
+    function_memory_local_click: bool = False,
 ) -> dict[str, Any]:
     if low_risk_visual_fast_lane.get("allowed"):
         return {
@@ -274,6 +275,9 @@ def _click_timing_options(
             "hold_ms": 20,
             "reason": "low_risk_visual_asset_fast_lane",
         }
+    if function_memory_local_click:
+        return {"contract_version": "click_timing_options_v1", "settle_ms": 20, "hold_ms": 20,
+            "reason": "function_memory_local_click"}
     return {
         "contract_version": "click_timing_options_v1",
         "settle_ms": 200,
@@ -2611,7 +2615,11 @@ def execute_recognition_plan(request: ExecuteRecognitionPlanRequest) -> APIRespo
             pre_click=pre_click,
             selected_point=selected_point,
         )
-    click_timing = _click_timing_options(low_risk_visual_fast_lane=low_risk_visual_fast_lane)
+    from app.core.settled_observation_scope import settled_memory_observation_available
+    function_memory_local_click = settled_memory_observation_available(manager=window_manager,
+        request=request.model_dump(), caller=execute_recognition_plan, verifier=verifier)
+    click_timing = _click_timing_options(low_risk_visual_fast_lane=low_risk_visual_fast_lane,
+        function_memory_local_click=function_memory_local_click)
     if isinstance(execution_path, dict):
         execution_path["phase"] = "execution"
         execution_path["low_risk_visual_fast_lane"] = low_risk_visual_fast_lane
@@ -2830,9 +2838,16 @@ def execute_recognition_plan(request: ExecuteRecognitionPlanRequest) -> APIRespo
             with timer.step("execution_attempt", attempt=attempt_index):
                 with timer.step("capture_pre_action_state", attempt=attempt_index, enabled=request.enable_post_click_verification):
                     if request.enable_post_click_verification:
-                        before_state, focus_retry_count = _capture_pre_action_state_with_foreground_retry(
-                            action_name="execute_recognition_plan"
-                        )
+                        from app.core.settled_observation_scope import shared_memory_pre_action_capture
+                        shared_capture = shared_memory_pre_action_capture(manager=window_manager,
+                            request=request.model_dump(), caller=execute_recognition_plan, verifier=verifier)
+                        if shared_capture is not None:
+                            before_state = verifier.pre_action_state_from_capture(shared_capture)
+                            focus_retry_count = 0
+                        else:
+                            before_state, focus_retry_count = _capture_pre_action_state_with_foreground_retry(
+                                action_name="execute_recognition_plan"
+                            )
                         execution_path["pre_action_focus_retry_count"] = int(
                             execution_path.get("pre_action_focus_retry_count") or 0
                         ) + focus_retry_count
@@ -3180,8 +3195,8 @@ def execute_recognition_plan(request: ExecuteRecognitionPlanRequest) -> APIRespo
                             and request.write_policy.path_graph is False and request.write_policy.element_memory is False
                             and not (effective_metadata or {}).get('verification_policy')
                             and not should_verify_mouse_tester_semantics(request=request, plan=plan)
-                            and (plan.get('grounding_evidence') or {}).get('evidence_source')
-                                in {'api_visual', 'agent_current', 'verified_visual_field'}):
+                            and (function_memory_local_click or (plan.get('grounding_evidence') or {}).get('evidence_source')
+                                in {'api_visual', 'agent_current', 'verified_visual_field'})):
                         from app.core.settled_observation_scope import claim_settled_observation
                         permit = claim_settled_observation(manager=window_manager, request=request.model_dump(),
                             caller=execute_recognition_plan, verifier=verifier)

@@ -40,11 +40,17 @@ def resolve_action_text(value, inputs):
     return resolved
 
 
-def _action(value, inputs, *, version="task_plan.v1"):
+def _action(value, inputs, *, version="task_plan.v1", function_memory=False):
     if not isinstance(value, dict):
         raise ValueError("task_plan_action_invalid")
     if "target_memory" in value:
-        raise ValueError("task_plan_target_memory_unsupported")
+        if not function_memory:
+            raise ValueError("task_plan_target_memory_unsupported")
+        from app.learning_memory.target_recipe import validate_target_reference
+        validate_target_reference(value["target_memory"])
+        if "target" in value or value.get("kind") not in {"click", "input_sequence"}:
+            raise ValueError("function_memory_target_conflict")
+    memory_fields = {"target_memory"} if function_memory else set()
     kind = value.get("kind")
     if "target_identity" in value:
         if version != "task_plan.v3" or kind not in {"click", "input_sequence"}:
@@ -52,13 +58,13 @@ def _action(value, inputs, *, version="task_plan.v1"):
         from app.judgment.target_identity import normalize_target_identity
         normalize_target_identity(value["target_identity"])
     if kind == "click":
-        if not {"kind", "goal"} <= set(value) or set(value) - {"kind", "goal", "click_kind", "target", "target_identity"}:
+        if not {"kind", "goal"} <= set(value) or set(value) - {"kind", "goal", "click_kind", "target", "target_identity"} - memory_fields:
             raise ValueError("task_plan_action_fields_invalid")
         _text(value["goal"], "goal", 2000)
         if value.get("click_kind", "single") not in {"single", "double"}:
             raise ValueError("task_plan_click_kind_invalid")
     elif kind == "input_sequence":
-        if set(value) - {"target", "target_identity"} != {"kind", "field_goal", "text", "clear_existing", "submit_search"}:
+        if set(value) - {"target", "target_identity"} - memory_fields != {"kind", "field_goal", "text", "clear_existing", "submit_search"}:
             raise ValueError("task_plan_action_fields_invalid")
         _text(value["field_goal"], "field_goal", 2000)
         if type(value["clear_existing"]) is not bool or type(value["submit_search"]) is not bool:
@@ -75,7 +81,7 @@ def _action(value, inputs, *, version="task_plan.v1"):
         validate_task_plan_control_target(value["target"], for_input=kind == "input_sequence")
 
 
-def _verification(value, action, *, version="task_plan.v1", inputs=None):
+def _verification(value, action, *, version="task_plan.v1", inputs=None, function_memory=False):
     if not isinstance(value, dict):
         raise ValueError("task_plan_verification_invalid")
     kind = value.get("kind")
@@ -83,8 +89,17 @@ def _verification(value, action, *, version="task_plan.v1", inputs=None):
         allowed = {"kind", "decision_condition"}
         if version in {"task_plan.v2", "task_plan.v3"}:
             allowed.update({"allowed_states", "review_policy", "wait_policy", "condition_binding", "render_grace_ms"})
+        if function_memory:
+            allowed.add("image_check")
         if "kind" not in value or set(value) - allowed:
             raise ValueError("task_plan_verification_fields_invalid")
+        if "image_check" in value:
+            from app.learning_memory.image_verification import validate_image_check
+            validate_image_check(value["image_check"])
+            if action["kind"] == "read_text":
+                raise ValueError("function_memory_image_check_cannot_read_values")
+            if {"decision_condition", "condition_binding", "wait_policy", "render_grace_ms"}.intersection(value):
+                raise ValueError("function_memory_image_condition_conflict")
         if {"decision_condition", "condition_binding"} <= set(value):
             raise ValueError("task_plan_condition_sources_conflict")
         if "condition_binding" in value:
@@ -172,6 +187,13 @@ def validate_task_plan(value: dict) -> dict:
     fields = {"schema_version", "title", "inputs", "steps"}
     if version == "task_plan.v3":
         fields.update({"goal", "completion"})
+    memory = "function_memory" in value
+    if memory:
+        from app.function_memory.binding import validate_function_memory_binding
+        if version != "task_plan.v3":
+            raise ValueError("function_memory_plan_version_unsupported")
+        validate_function_memory_binding(value["function_memory"])
+        fields.add("function_memory")
     if set(value) != fields or version not in {"task_plan.v1", "task_plan.v2", "task_plan.v3"}:
         raise ValueError("task_plan_fields_invalid")
     if version == "task_plan.v3":
@@ -200,16 +222,19 @@ def validate_task_plan(value: dict) -> dict:
         if step_id in seen:
             raise ValueError("task_plan_step_duplicate")
         seen.add(step_id)
-        _action(step["action"], inputs, version=version)
-        _verification(step["verification"], step["action"], version=value["schema_version"], inputs=inputs)
+        _action(step["action"], inputs, version=version, function_memory=memory)
+        _verification(step["verification"], step["action"], version=value["schema_version"], inputs=inputs,
+                      function_memory=memory)
     if version == "task_plan.v3":
         completion = value["completion"]
         if (not isinstance(completion, dict) or set(completion) != {"step_id", "verification"}
                 or completion.get("step_id") != steps[-1]["step_id"]):
             raise ValueError("task_plan_completion_final_step_required")
-        _verification(completion["verification"], steps[-1]["action"], version=version, inputs=inputs)
+        _verification(completion["verification"], steps[-1]["action"], version=version, inputs=inputs,
+                      function_memory=memory)
         if (completion["verification"]["kind"] == "agent_judgment"
-                and not {"decision_condition", "condition_binding"}.intersection(completion["verification"])):
+                and not {"decision_condition", "condition_binding"}.intersection(completion["verification"])
+                and not (memory and "image_check" in completion["verification"])):
             raise ValueError("task_plan_completion_observable_condition_required")
     if version in {"task_plan.v2", "task_plan.v3"}:
         from .task_plan_review import review_context
@@ -235,8 +260,13 @@ def goal_completion_proof(plan, result):
         return None
     from .task_plan_review import digest
     same = snapshot["verification"] == plan["steps"][-1]["verification"]
+    independent_image = False
+    if not same and "function_memory" in plan:
+        from app.function_memory.verification import local_completion_image_proven
+        independent_image = local_completion_image_proven(plan, result)
     proof = ("main_review" if result["judged_by"] == "agent" else "final_step"
-        if result["verdict"] == "success" and same else "not_proven")
+        if result["verdict"] == "success" and same else "function_memory_image"
+        if independent_image else "not_proven")
     return {"schema": "task_plan_goal_completion.v1", "completion_snapshot_sha256": digest(snapshot),
         "step_id": snapshot["step_id"], "execution_request_id": result["execution_request_id"], "proof": proof}
 

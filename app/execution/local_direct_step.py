@@ -175,7 +175,8 @@ class LocalDirectStepMixin:
                            memory_target=None, memory_action=None, memory_resolution=None,
                            memory_bindings=None, learning_context=None, selection_dispatch_boundary=None,
                             decision_check=None, execution_request_id=None, action_review=None,
-                             action_review_deadline_ns=None, input_cancelled=None) -> dict:
+                             action_review_deadline_ns=None, input_cancelled=None,
+                             function_memory_grounding=None) -> dict:
         """仅本地协调器入口；不经 Agent JSON 关闭策略，也不要求一次性执行凭据。"""
         timer = RuntimeTimer(contract_version="local_step_invocation_timing_v1")
         timing_context = {"invocation_id": "local-invocation-" + uuid4().hex,
@@ -194,6 +195,16 @@ class LocalDirectStepMixin:
                     timing_context["input_cancelled"] = input_cancelled
                 from .action_review import normalize_action_review_context
                 action_review = normalize_action_review_context(action_review)
+                from app.function_memory.grounding import FunctionMemoryGrounding
+                if function_memory_grounding is not None:
+                    if (type(function_memory_grounding) is not FunctionMemoryGrounding
+                            or operation != "execute_recognition_plan"):
+                        raise ValueError("function_memory_grounding_capability_invalid")
+                    function_memory_grounding.validate(request, action_review)
+                    timing_context["function_memory_grounding"] = function_memory_grounding
+                elif (action_review is not None and "function_memory" in action_review["plan"]
+                        and request.get("target_memory") is not None):
+                    raise ValueError("function_memory_grounding_host_required")
                 if action_review is not None:
                     if operation != "execute_recognition_plan":
                         raise ValueError("action_review_requires_recognition_action")
@@ -210,6 +221,8 @@ class LocalDirectStepMixin:
                 if checked is not None and embedded is not None and checked != embedded:
                     raise ValueError("decision_check conflicts with request metadata")
                 checked = checked if checked is not None else embedded
+                if function_memory_grounding is not None and checked is not None:
+                    raise ValueError("function_memory_grounding_decision_check_unsupported")
                 if checked is not None:
                     validate_execution_request_id(execution_request_id)
                     if checked["phase"] == "before_action" and operation != "execute_recognition_plan":
@@ -313,7 +326,8 @@ class LocalDirectStepMixin:
                             raise self._error("model_service_cleanup_pending", "release the previous model owner before a local step")
                     self._require_host_ready(require_unattached=True)
                 if (operation == "execute_recognition_plan" and request.get("target_memory") is not None
-                        and grounding_target is None and memory_target is None):
+                        and grounding_target is None and memory_target is None
+                        and not (function_memory_grounding is not None and memory_resolution is not None)):
                     with timer.step("memory_resolution"):
                         memory_target, memory_resolution = self.prepare_memory_grounding(
                             target_window_handle=target_window_handle, target_process_id=target_process_id,
@@ -321,13 +335,17 @@ class LocalDirectStepMixin:
                 if memory_resolution is not None:
                     timing_context["memory_resolution"] = deepcopy(memory_resolution)
                     if memory_target is None and memory_resolution.get("status") in {"miss", "ambiguous", "unsupported"}:
-                        if request.get('selection_intent') is not None:
-                            raise ValueError('selection_unique_current_row_required')
-                        request = deepcopy(request)
-                        request["goal"] = memory_resolution.get("grounding_goal", request["goal"])
-                        request.pop("target_memory", None)
+                        if function_memory_grounding is not None:
+                            timing_context["function_memory_grounding_blocked"] = True
+                        else:
+                            if request.get('selection_intent') is not None:
+                                raise ValueError('selection_unique_current_row_required')
+                            request = deepcopy(request)
+                            request["goal"] = memory_resolution.get("grounding_goal", request["goal"])
+                            request.pop("target_memory", None)
                 prepare_model = (operation == "execute_recognition_plan" and self._uses_production_factory
-                                 and grounding_target is None and memory_target is None)
+                                 and grounding_target is None and memory_target is None
+                                 and function_memory_grounding is None)
                 if prepare_model:
                     with timer.step("configuration_load"):
                         from app.vision.configuration import load_formal_vision_configuration
@@ -382,7 +400,7 @@ class LocalDirectStepMixin:
             from app.core.local_text_focus import local_text_focus_scope, visual_text_focus_scope, VisualTextFocusTarget
             from app.core.agent_grounding_target import agent_grounding_scope
             from app.core.memory_grounding_target import memory_grounding_scope
-            if request.get('selection_intent') is not None:
+            if request.get('selection_intent') is not None and not timing_context.get("function_memory_grounding_blocked"):
                 if memory_target is None or not memory_target.selection_enabled or control_target is not None:
                     raise ValueError('selection_context_required')
                 state = memory_target.selection_preflight()
@@ -395,11 +413,15 @@ class LocalDirectStepMixin:
                 capture_scope = learning_capture_scope(self, learning_context)
             focus_scope = (visual_text_focus_scope(focus_target) if type(focus_target) is VisualTextFocusTarget
                 else local_text_focus_scope(focus_target))
+            from app.core.settled_observation_scope import function_memory_observation_eligible
+            shared_memory = (not timing_context.get('function_memory_grounding_blocked')
+                and function_memory_observation_eligible(request,
+                    timing_context.get('function_memory_grounding'), memory_target))
             shared_observation = (operation == 'execute_recognition_plan'
                 and timing_context.get('include_observation') is True
                 and timing_context.get('observation_condition') is None
                 and timing_context.get('decision_check') is None and learning_context is None
-                and control_target is None and keyboard_target is None and memory_target is None
+                and control_target is None and keyboard_target is None and (memory_target is None or shared_memory)
                 and (focus_target is None or type(focus_target) is VisualTextFocusTarget))
             with _local_operator_step_scope(), local_control_target_scope(control_target), local_keyboard_target_scope(keyboard_target), focus_scope, agent_grounding_scope(grounding_target), memory_grounding_scope(memory_target), (pinned_vision_configuration(configuration) if configuration else nullcontext()), capture_scope:
                 return self._perform_local_step_on_owner(handle, pid, operation, request, timer, timing_context,
@@ -441,7 +463,8 @@ class LocalDirectStepMixin:
         timing_context.update(report=report, output=output)
         failure = None
         from app.core.settled_observation_scope import before_capture_sharing_eligible
-        shared_before = before_capture_sharing_eligible(request, shared_observation=shared_observation)
+        shared_before = before_capture_sharing_eligible(request, shared_observation=shared_observation,
+            function_memory_grounding=timing_context.get('function_memory_grounding'))
         roi = None
 
         def publish_before(captured):
@@ -468,6 +491,10 @@ class LocalDirectStepMixin:
                     image_path = Path(capture["image_path"])
                     report["capture"] = {**capture, "sha256": sha256(image_path.read_bytes()).hexdigest(),
                         "frame_id": "before_input", "observation_stage": "before_input"}
+            if timing_context.get("function_memory_grounding_blocked"):
+                from app.function_memory.grounding import reject_memory_grounding
+                return reject_memory_grounding(report, timing_context["function_memory_grounding"],
+                    timing_context["memory_resolution"])
             condition = timing_context.get("observation_condition")
             if request.get('selection_intent') is not None and timing_context['selection_preflight']['selected'] is True:
                 from app.core.memory_grounding_target import current_memory_grounding
@@ -505,17 +532,20 @@ class LocalDirectStepMixin:
                         observation_scope = _settled_observation_scope(owner=self, manager=manager,
                             identity=identity, window_rect=window_rect, step_id=step_id, request=request,
                             caller=action.execute_recognition_plan, verifier=action.verifier,
-                            before_capture=publish_before if shared_before else None)
+                            before_capture=publish_before if shared_before else None,
+                            function_memory_grounding=timing_context.get('function_memory_grounding') if shared_before else None)
                     with _typing_route_scope(operation, report) as typing_scope, \
                             execution_decision_scope(getattr(self, "_decision_service", None),
                             decision_check=checked, execution_request_id=execution_id,
                             request_id="decision-before-" + execution_id if execution_id else None,
                             step_id=step_id, evidence_root=output / "decision-evidence") as decision_scope, \
-                            popup_decision_scope(getattr(self, "_decision_service", None),
+                            popup_decision_scope(None if timing_context.get("function_memory_grounding") is not None
+                                else getattr(self, "_decision_service", None),
                                 execution_request_id=execution_id or step_id, step_id=step_id,
                                 evidence_root=output / "decision-evidence") as popup_scope, \
                             action_review_scope(getattr(self, "_decision_service", None),
-                                context=timing_context.get("action_review"),
+                                context=(None if timing_context.get("function_memory_grounding") is not None
+                                    else timing_context.get("action_review")),
                                 deadline_ns=timing_context.get("action_review_deadline_ns"),
                                 cancelled=cancelled) as review_scope, observation_scope:
                         report["response"] = _post_action(operation, request, manager)
@@ -578,11 +608,23 @@ class LocalDirectStepMixin:
                         wait_ms = timing_context.get("observation_wait_ms", 0)
                         condition_result = None
                         adaptive_result = None
+                        memory_result = None
+                        memory_observation = None
+                        if timing_context.get("function_memory_grounding") is not None and wait_ms > 0:
+                            from app.function_memory.observation import memory_result_observation_context, observe_memory_result
+                            memory_observation = memory_result_observation_context(
+                                timing_context["function_memory_grounding"], report)
                         if condition is not None:
                             after, condition_result = observe_until_condition(probe,
                                 lambda: _capture_observation(manager, reader, identity, handle, pid, output, roi),
                                 baseline, timeout_ms=wait_ms, cancel=self._cancel_wait, clock=perf_counter)
                             condition_result["expected"] = condition
+                        elif memory_observation is not None:
+                            after, memory_result = observe_memory_result(
+                                timing_context["function_memory_grounding"], report,
+                                lambda: _capture_observation(manager, reader, identity, handle, pid, output, roi),
+                                library_root=self._memory_library_root, timeout_ms=wait_ms,
+                                cancelled=cancelled, wait=self._cancel_wait.wait, clock=perf_counter)
                         elif timing_context.get("adaptive_observation") and report["phase"] == "returned":
                             from .adaptive_observation import observe_after_transition
                             submit_target = timing_context.get("adaptive_submit_target")
@@ -604,17 +646,22 @@ class LocalDirectStepMixin:
                             after = _capture_observation(manager, reader, identity, handle, pid, output, roi)
                         after = {**after, "frame_id": "after_settled",
                             "observation_stage": ("after_condition_wait" if condition else
+                                "after_function_memory_condition" if memory_result is not None else
                                 "after_transition_observation" if adaptive_result is not None else "after_render_wait"),
-                            "render_grace_ms": wait_ms,
+                            "render_grace_ms": 0 if memory_result is not None else wait_ms,
                             "render_completion_verified": False}
                         report["observation"] = {"status": "captured", "capture": after,
                             "source": "post_action", "authorizes_action": False,
-                            "readiness": "unassessed", "render_grace_ms": wait_ms,
+                            "readiness": "unassessed", "render_grace_ms": 0 if memory_result is not None else wait_ms,
                             "automatic_retry_allowed": False}
                         if condition_result is not None:
                             report["observation"].update(condition=condition_result, readiness=condition_result["status"])
                         if adaptive_result is not None:
                             report["observation"]["adaptive_wait"] = adaptive_result
+                        if memory_result is not None:
+                            after["observation_budget_ms"] = wait_ms
+                            report["observation"].update(function_memory_wait=memory_result,
+                                observation_budget_ms=wait_ms, readiness=memory_result["status"])
                     except Exception as error:
                         if report["phase"] == "returned":
                             report["phase"] = "returned_observation_unavailable"

@@ -57,16 +57,24 @@ class _CoordinatorProxy:
     def execute_local_step(self, **kwargs):
         job = self._job
         manager = job.manager
+        from app.function_memory.grounding import authenticate_function_memory_grounding
+        memory_capability = authenticate_function_memory_grounding(
+            getattr(job, "command", {}), getattr(job, "command_id", None),
+            getattr(manager, "field_review_plan_validator", None))
         kwargs["input_cancelled"] = lambda: job.cancelled
-        if job.action_review is not None:
+        if getattr(job, "action_review", None) is not None:
             manager._remaining_action_review(job)
             if kwargs.get("operation") == "execute_recognition_plan":
-                from app.execution.action_review import review_preflight
-                preflight = review_preflight(getattr(manager.coordinator, "_decision_service", None))
-                with manager._condition:
-                    manager._update(job, action_review_preflight=preflight)
-                if not preflight["ready"]:
-                    raise AgentCommandError(preflight["reason"])
+                if memory_capability is None:
+                    from app.execution.action_review import review_preflight
+                    preflight = review_preflight(getattr(manager.coordinator, "_decision_service", None))
+                    with manager._condition:
+                        manager._update(job, action_review_preflight=preflight)
+                    if not preflight["ready"]:
+                        raise AgentCommandError(preflight["reason"])
+                else:
+                    memory_capability.validate(kwargs.get("request"), job.action_review)
+                    kwargs["function_memory_grounding"] = memory_capability
                 kwargs["action_review"] = deepcopy(job.action_review)
                 kwargs["action_review_deadline_ns"] = job.action_review_deadline_ns
         prepared_target = kwargs.get("grounding_target")
@@ -113,6 +121,10 @@ class _CoordinatorProxy:
             if memory_target is not None:
                 return self._execute_memory(kwargs, memory_target)
             if resolution["status"] in {"miss", "ambiguous", "unsupported"}:
+                if memory_capability is not None:
+                    # The common local owner captures and closes a real zero-input
+                    # rejection; the original plan's intervention handles Main.
+                    return self._execute_memory(kwargs, None)
                 if request.get('selection_intent') is not None:
                     raise AgentCommandError('selection_unique_bound_row_required')
                 goal = resolution.get("grounding_goal", goal)
@@ -349,7 +361,7 @@ class _CoordinatorProxy:
     def _execute_memory(self, kwargs, target):
         job = self._job
         manager = job.manager
-        if kwargs['request'].get('selection_intent') is not None:
+        if kwargs['request'].get('selection_intent') is not None and target is not None:
             attempted = []
             def boundary():
                 with manager._condition:

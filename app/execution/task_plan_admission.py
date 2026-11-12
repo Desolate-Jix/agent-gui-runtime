@@ -110,7 +110,8 @@ class TaskPlanRuntime(WorkflowRuntime):
         self._control_id = None
         self._control_receipt = None
         self._next_tick = 0.0
-        self.backend = TaskPlanBackend(self.session, owner_id=owner_id)
+        self.backend = TaskPlanBackend(self.session, owner_id=owner_id,
+            function_memory_library_root=getattr(coordinator, "_memory_library_root", None))
         self.runner = WorkflowRunner(self.session, backend=self.backend,
             submit_command=self._enqueue, read_result=self._read_result, verify_step=self._verify,
             settle_failed=self._verify, before_input_capability=self._before_input_capability)
@@ -168,7 +169,7 @@ class TaskPlanRuntime(WorkflowRuntime):
     def _field_review_plan_matches(self, execution_id, action_review):
         return self._field_review_plan_failure(execution_id, action_review) is None
 
-    def _field_review_plan_failure(self, execution_id, action_review, *, retry_queue_busy=False):
+    def _field_review_plan_failure(self, execution_id, action_review, *, retry_queue_busy=False, validated=None):
         # 只有真实原计划的待处理命令可暂停；自声明上下文不能创建无人可审核的等待。
         if not isinstance(action_review, dict):
             return 'action_review_context_invalid'
@@ -189,12 +190,15 @@ class TaskPlanRuntime(WorkflowRuntime):
                 return 'action_review_context_mismatch'
             self.backend.validate_resume(state["run_id"], None)
             source = self.backend._source(state)
+            self.backend.validate_function_memory_plan(source['plan'])
             original = read_json_snapshot(self.session / "commands" / (execution_id + ".json"))
             assert_no_queued_plan_cancel(self.session, state["run_id"])
             if source['plan'] != action_review.get('plan'):
                 return 'frozen_plan_mismatch'
             if original != pending['suggested_command']:
                 return 'original_command_mismatch'
+            if validated is not None:
+                validated.update(state=state, plan=source['plan'])
             return None
         except CommandQueueBusy as error:
             # A queued cancel inherits this exception: it must still revoke the
@@ -205,11 +209,28 @@ class TaskPlanRuntime(WorkflowRuntime):
         except (KeyError, ValueError, OSError) as error:
             return 'plan_validation_error:' + type(error).__name__
 
+    def function_memory_bindings(self, execution_id, command):
+        context = command.get("action_review") or {}
+        validated = {}
+        failure = self._field_review_plan_failure(execution_id, context, validated=validated)
+        if failure:
+            raise ValueError("function_memory_ticket_invalid:" + failure)
+        state, plan = validated["state"], validated["plan"]
+        if "function_memory" not in plan:
+            raise ValueError("function_memory_binding_required")
+        step = next(row for row in plan["steps"] if row["step_id"] == context["step_id"])
+        if command != state["pending"]["suggested_command"]:
+            raise ValueError("function_memory_command_mismatch")
+        return {"run_id": state["run_id"], "step_id": step["step_id"],
+            "execution_request_id": execution_id, "command_sha256": _digest(command),
+            "action": deepcopy(step["action"]), "inputs": deepcopy(plan["inputs"]), "outputs": {}}
+
     def _enqueue(self, execution_id, command):
         run_id = self.runner._active_run()
         if run_id is None:
             raise ValueError("task_plan_active_run_missing")
         state = self.backend.status(run_id)
+        self.backend.validate_function_memory_plan(self.backend._source(state)["plan"])
         assert_no_queued_plan_cancel(self.session, run_id,
             ignore_request_ids=(self._control_id,) if self._control_id else ())
         if validate_task_plan_target(self._target_identity()) != state["target_identity"]:
@@ -365,12 +386,15 @@ class TaskPlanRuntime(WorkflowRuntime):
         ticket = state.get("ticket")
         if (ticket and ticket["execution_request_id"] == request_id
                 and ticket["suggested_command"] == command):
-            if validate_task_plan_target(self._target_identity()) != self.backend.status(run_id)["target_identity"]:
+            trial = self.backend.status(run_id)
+            self.backend.validate_function_memory_plan(self.backend._source(trial)["plan"])
+            if validate_task_plan_target(self._target_identity()) != trial["target_identity"]:
                 raise ValueError("task_plan_target_changed_before_execution")
             return
         trial = self.backend.status(run_id)
         permit = trial.get("intervention_recovery")
         if permit and permit["recovery_request_id"] == request_id and permit["command"] == command:
+            self.backend.validate_function_memory_plan(self.backend._source(trial)["plan"])
             from .task_plan_intervention import checked_block, assert_queue_quiet
             checked_block(self.backend, trial, permit["request"])
             if validate_task_plan_target(self._target_identity()) != trial["target_identity"]:
@@ -487,12 +511,17 @@ class TaskPlanRuntime(WorkflowRuntime):
             if action == "start":
                 if (self.requires_client_vision and "vision_capabilities" not in request
                         and any(step["action"]["kind"] in {"click", "input_sequence"}
+                                and not ("function_memory" in request["plan"] and "target_memory" in step["action"])
                                 for step in request["plan"]["steps"])):
                     raise ValueError("task_plan_client_vision_capabilities_required")
                 if "successor" in request:
                     return self._successor(request)
-                self.reviewed_runtime._admit_input(request_id, {"kind": "task_plan", "request": request})
                 run_id = "trial-" + _digest([str(self.session), request_id])
+                if not self.backend._path(run_id).exists():
+                    # Missing templates/draft/disabled memory are certain pre-input
+                    # refusals. Validate before the runner acquires input capability.
+                    self.backend.validate_function_memory_plan(request["plan"])
+                self.reviewed_runtime._admit_input(request_id, {"kind": "task_plan", "request": request})
                 def prepare_trial():
                     self.backend.start(request["plan"], validate_task_plan_target(self._target_identity()), request_id,
                         recovery_policy=request.get("recovery_policy", "intervention_v1" if request["plan"]["schema_version"] == "task_plan.v3" else "legacy"))

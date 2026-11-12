@@ -41,23 +41,39 @@ def _matches(scope, manager):
         return False
 
 
-def before_capture_sharing_eligible(request, *, shared_observation):
+def function_memory_observation_eligible(request, capability, target):
+    from app.function_memory.grounding import FunctionMemoryGrounding
+    from app.core.memory_grounding_target import MemoryGroundingTarget
+    if type(capability) is not FunctionMemoryGrounding or type(target) is not MemoryGroundingTarget:
+        return False
+    capability.validate(request, capability._context)
+    step = next(row for row in capability._context['plan']['steps']
+        if row['step_id'] == capability._context['step_id'])
+    return (step['action']['kind'] == 'click' and request.get('click_kind', 'single') == 'single'
+        and step['verification'].get('kind') == 'agent_judgment' and 'image_check' in step['verification']
+        and target.reference == request.get('target_memory') and not target.selection_enabled)
+
+
+def before_capture_sharing_eligible(request, *, shared_observation, function_memory_grounding=None):
     if shared_observation is not True:
         return False
     from app.core.agent_grounding_target import AgentGroundingTarget, current_agent_grounding
+    from app.core.memory_grounding_target import current_memory_grounding
     from app.core.visual_submit_target import VisualSubmitTarget
-    if type(current_agent_grounding()) not in {AgentGroundingTarget, VisualSubmitTarget}:
+    memory = function_memory_observation_eligible(request, function_memory_grounding, current_memory_grounding())
+    if not memory and type(current_agent_grounding()) not in {AgentGroundingTarget, VisualSubmitTarget}:
         return False
     from app.api.action import _execute_plan_request_defaults
     from app.api.models.request import ExecuteRecognitionPlanRequest
     _, effective_metadata = _execute_plan_request_defaults(ExecuteRecognitionPlanRequest.model_validate(request))
     metadata = request.get('metadata') or {}
     # 与正式路由使用同一解析结果，不能把调用方 metadata 当作内部路由事实。
-    return (effective_metadata.get('execution_grounding') == 'direct_visual'
+    return ((memory or effective_metadata.get('execution_grounding') == 'direct_visual')
         and request.get('capture_live') is True and request.get('agent_mode') == 'execute'
         and request.get('dry_run') is False and request.get('click_kind') == 'single'
         and not metadata.get('verification_policy')
-        and not any(request.get(key) is not None for key in ('capture_roi', 'target_memory', 'selection_intent',
+        and (memory or request.get('target_memory') is None)
+        and not any(request.get(key) is not None for key in ('capture_roi', 'selection_intent',
             'image_path', 'observe_trace_path', 'approved_plan_id', 'learned_instruction_id',
             'interface_memory_id', 'interface_memory_action_id', 'learning_mode'))
         and request.get('auto_observe_learning_artifacts') is False
@@ -67,7 +83,7 @@ def before_capture_sharing_eligible(request, *, shared_observation):
 
 @contextmanager
 def _settled_observation_scope(*, owner, manager, identity, window_rect, step_id, request, caller, verifier,
-                               before_capture=None):
+                               before_capture=None, function_memory_grounding=None):
     if _ACTIVE.get() is not None:
         raise PermissionError('settled observation scopes cannot overlap')
     if owner is None or not isinstance(step_id, str) or not step_id or not callable(caller):
@@ -77,7 +93,8 @@ def _settled_observation_scope(*, owner, manager, identity, window_rect, step_id
     scope = {'owner': owner, 'manager': manager, 'identity': deepcopy(identity),
         'window_rect': tuple(window_rect), 'step_id': step_id, 'request_sha256': _digest(request),
         'caller': caller, 'verifier': verifier, 'thread': get_ident(), 'active': True, 'claimed': False,
-        'before_capture': before_capture, 'before_published': False}
+        'before_capture': before_capture, 'before_published': False, 'published_capture': None,
+        'function_memory_grounding': function_memory_grounding}
     if not _matches(scope, manager):
         if before_capture is not None:
             raise PermissionError('before_capture scope binding invalid')
@@ -106,7 +123,23 @@ def publish_before_capture(*, manager, request, caller, verifier, capture):
     scope['before_capture'](deepcopy(capture))
     if not _matches(scope, manager):
         raise PermissionError('before_capture window changed during publication')
+    scope['published_capture'] = deepcopy(capture)
     return True
+
+
+def settled_memory_observation_available(*, manager, request, caller, verifier):
+    scope = _ACTIVE.get()
+    if (not _matches(scope, manager) or scope['caller'] is not caller or scope['verifier'] is not verifier
+            or scope['request_sha256'] != _digest(request)):
+        return False
+    from app.core.memory_grounding_target import current_memory_grounding
+    return function_memory_observation_eligible(request, scope['function_memory_grounding'], current_memory_grounding())
+
+
+def shared_memory_pre_action_capture(*, manager, request, caller, verifier):
+    if not settled_memory_observation_available(manager=manager, request=request, caller=caller, verifier=verifier):
+        return None
+    return deepcopy(_ACTIVE.get()['published_capture'])
 
 
 def claim_settled_observation(*, manager, request, caller, verifier):

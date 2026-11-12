@@ -1,0 +1,429 @@
+"""Immutable function definitions and explicit review/trial/activation state.
+
+``validate_run(run_id)`` is a host-supplied authority, not a caller result flag.
+It must verify a completed run and its final-goal proof, then return that run's
+full frozen plan. Activation additionally reconstructs and compares the plan.
+"""
+from __future__ import annotations
+
+from contextlib import contextmanager
+from hashlib import sha256
+import errno
+import json
+import os
+from pathlib import Path
+import re
+from threading import Lock
+import time
+from uuid import uuid4
+
+
+_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,159}\Z")
+_SHA256 = re.compile(r"[0-9a-f]{64}\Z")
+_TYPES = {"string": str, "boolean": bool, "integer": int}
+_LOCKS: dict[str, Lock] = {}
+_LOCKS_GUARD = Lock()
+_LOCK_TIMEOUT_SECONDS = 5.0
+_MAX_JSON_BYTES = 1024 * 1024
+
+
+def _identifier(value, label, pattern=_ID):
+    if type(value) is not str or not pattern.fullmatch(value):
+        raise ValueError(f"function_memory_{label}_invalid")
+    return value
+
+
+def _text(value, label, maximum=4000):
+    if type(value) is not str or not value.strip() or len(value) > maximum:
+        raise ValueError(f"function_memory_{label}_invalid")
+    return value
+
+
+def _canonical(value):
+    def check(item):
+        if type(item) is dict:
+            for key, child in item.items():
+                if type(key) is not str:
+                    raise ValueError("function_memory_json_key_invalid")
+                check(child)
+        elif type(item) is list:
+            for child in item:
+                check(child)
+        elif item is not None and type(item) not in (str, int, float, bool):
+            raise ValueError("function_memory_json_value_invalid")
+    try:
+        check(value)
+        result = json.dumps(value, ensure_ascii=False, sort_keys=True,
+                            separators=(",", ":"), allow_nan=False).encode("utf-8")
+    except (ValueError, TypeError, RecursionError, UnicodeError) as error:
+        raise ValueError("function_memory_json_invalid") from error
+    if len(result) > _MAX_JSON_BYTES:
+        raise ValueError("function_memory_json_too_large")
+    return result
+
+
+def _copy(value):
+    return json.loads(_canonical(value))
+
+
+def _references(value):
+    """Only existing task-plan input references are parameters, never text eval."""
+    if type(value) is dict:
+        if value.get("source") == "input":
+            if set(value) != {"source", "name"}:
+                raise ValueError("function_memory_input_reference_invalid")
+            yield _identifier(value["name"], "input_reference")
+        for child in value.values():
+            yield from _references(child)
+    elif type(value) is list:
+        for child in value:
+            yield from _references(child)
+
+
+def _placeholder_inputs(definition):
+    parameters = definition["parameters"]
+    result = {name: item.get("default", {"string": "x", "boolean": False,
+                                       "integer": 0}[item["type"]])
+              for name, item in parameters.items()}
+    # Existing condition templates can constrain a string's length. Choose a
+    # valid representative without weakening validation of declared defaults.
+    limits = {}
+    def visit(value):
+        if type(value) is dict:
+            if value.get("schema") == "condition_binding.v1":
+                template = value.get("template")
+                specs = template.get("parameters", {}) if type(template) is dict else {}
+                references = value.get("typed_parameters")
+                if type(specs) is not dict:
+                    specs = {}
+                for name, reference in (references.items() if type(references) is dict else ()):
+                    if type(reference) is dict and reference.get("source") == "input":
+                        key, spec = reference.get("name"), specs.get(name, {})
+                        if type(key) is not str or type(spec) is not dict:
+                            continue
+                        low, high = spec.get("min_length"), spec.get("max_length")
+                        if key in parameters and type(low) is int and type(high) is int:
+                            old_low, old_high = limits.get(key, (1, 20000))
+                            limits[key] = max(low, old_low), min(high, old_high)
+            for child in value.values():
+                visit(child)
+        elif type(value) is list:
+            for child in value:
+                visit(child)
+    visit(definition["plan"])
+    for name, (low, high) in limits.items():
+        if parameters[name]["type"] == "string" and "default" not in parameters[name]:
+            if not 1 <= low <= high <= 20000:
+                raise ValueError("function_memory_parameter_constraints_invalid")
+            result[name] = "x" * low
+    return result
+
+
+def _validate_plan(plan):
+    # Keep catalog imports independent from desktop/runtime initialization.
+    from app.execution.task_plan_contract import validate_task_plan
+    return validate_task_plan(plan)
+
+
+def _definition(value):
+    value = _copy(value)
+    if (type(value) is not dict or set(value) != {"schema_version", "memory_id", "title",
+            "application", "parameters", "plan"}
+            or value["schema_version"] != "function_memory.v1"):
+        raise ValueError("function_memory_definition_fields_invalid")
+    _identifier(value["memory_id"], "id")
+    _text(value["title"], "title")
+    application = value["application"]
+    if (type(application) is not dict or "executable_name" not in application
+            or set(application) - {"executable_name", "window_class"}):
+        raise ValueError("function_memory_application_invalid")
+    for name, item in application.items():
+        _text(item, name, 1000)
+    parameters = value["parameters"]
+    if type(parameters) is not dict or len(parameters) > 128:
+        raise ValueError("function_memory_parameters_invalid")
+    for name, item in parameters.items():
+        _identifier(name, "parameter_name")
+        if (type(item) is not dict or not {"type", "required"} <= set(item)
+                or set(item) - {"type", "required", "default"}
+                or type(item["type"]) is not str or item["type"] not in _TYPES
+                or type(item["required"]) is not bool):
+            raise ValueError("function_memory_parameter_invalid")
+        if "default" in item and type(item["default"]) is not _TYPES[item["type"]]:
+            raise ValueError("function_memory_parameter_default_type_invalid")
+    plan = value["plan"]
+    if (type(plan) is not dict or set(plan) != {"schema_version", "title", "goal", "steps", "completion"}
+            or plan["schema_version"] != "task_plan.v3"):
+        raise ValueError("function_memory_plan_template_invalid")
+    if set(_references(plan)) - set(parameters):
+        raise ValueError("function_memory_input_reference_unknown")
+    _validate_plan({**plan, "inputs": _placeholder_inputs(value), "function_memory": {
+        "schema_version": "function_memory_binding.v1", "memory_id": value["memory_id"],
+        "revision_sha256": sha256(_canonical(value)).hexdigest(), "mode": "trial"}})
+    return value
+
+
+def _bind_inputs(definition, inputs):
+    inputs = _copy(inputs)
+    parameters = definition["parameters"]
+    if type(inputs) is not dict or set(inputs) - set(parameters):
+        raise ValueError("function_memory_inputs_unknown")
+    result = {}
+    referenced = set(_references(definition["plan"]))
+    for name, spec in parameters.items():
+        if name in inputs:
+            item = inputs[name]
+        elif "default" in spec:
+            item = spec["default"]
+        elif spec["required"] or name in referenced:
+            raise ValueError("function_memory_required_input_missing")
+        else:
+            continue
+        if type(item) is not _TYPES[spec["type"]]:
+            raise ValueError("function_memory_input_type_invalid")
+        result[name] = item
+    return result
+
+
+def _atomic_write(path, value):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temporary = path.with_name(f".{path.name}.{uuid4().hex}.tmp")
+    try:
+        with temporary.open("xb") as handle:
+            handle.write(_canonical(value) + b"\n")
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(temporary, path)
+    finally:
+        temporary.unlink(missing_ok=True)
+
+
+@contextmanager
+def _exclusive(root):
+    key = os.path.normcase(str(root))
+    with _LOCKS_GUARD:
+        lock = _LOCKS.setdefault(key, Lock())
+    with lock:
+        root.mkdir(parents=True, exist_ok=True)
+        with (root / ".catalog.lock").open("a+b") as handle:
+            # Windows denies reads of another process's locked byte as well.
+            if os.fstat(handle.fileno()).st_size == 0:
+                handle.write(b"0")
+                handle.flush()
+            deadline = time.monotonic() + _LOCK_TIMEOUT_SECONDS
+            while True:
+                try:
+                    if os.name == "nt":
+                        import msvcrt
+                        handle.seek(0)
+                        msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)
+                    else:
+                        import fcntl
+                        fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    break
+                except OSError as error:
+                    if error.errno not in {errno.EACCES, errno.EAGAIN} and getattr(error, "winerror", None) != 33:
+                        raise
+                    if time.monotonic() >= deadline:
+                        raise TimeoutError("function_memory_catalog_busy") from error
+                    time.sleep(.01)
+            try:
+                yield
+            finally:
+                if os.name == "nt":
+                    handle.seek(0)
+                    msvcrt.locking(handle.fileno(), msvcrt.LK_UNLCK, 1)
+                else:
+                    fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
+
+
+class FunctionMemoryCatalog:
+    def __init__(self, root):
+        self.root = Path(root).resolve()
+
+    def _state_path(self, memory_id):
+        return self.root / _identifier(memory_id, "id") / "state.json"
+
+    def _read_state(self, memory_id):
+        try:
+            value = _copy(json.loads(self._state_path(memory_id).read_bytes()))
+        except FileNotFoundError as error:
+            raise ValueError("function_memory_not_found") from error
+        if (type(value) is not dict or set(value) != {"schema_version", "memory_id", "latest_revision_sha256",
+                "enabled_revision_sha256", "revisions"} or value["schema_version"] != "function_memory_catalog.v1"
+                or value["memory_id"] != memory_id or type(value["revisions"]) is not dict
+                or value["latest_revision_sha256"] not in value["revisions"]):
+            raise ValueError("function_memory_catalog_state_invalid")
+        for revision, metadata in value["revisions"].items():
+            _identifier(revision, "revision", _SHA256)
+            if (type(metadata) is not dict or set(metadata) != {"parent_revision_sha256", "status", "review", "validation_run_id"}
+                    or metadata["status"] not in {"draft", "reviewed", "enabled", "disabled"}
+                    or metadata["parent_revision_sha256"] is not None
+                    and metadata["parent_revision_sha256"] not in value["revisions"]):
+                raise ValueError("function_memory_catalog_state_invalid")
+            review = metadata["review"]
+            if review is not None:
+                if type(review) is not dict or set(review) != {"reviewer_kind", "reviewer_id", "reason"}:
+                    raise ValueError("function_memory_catalog_state_invalid")
+                self._review_record(**review)
+            if metadata["status"] in {"reviewed", "enabled"} and review is None:
+                raise ValueError("function_memory_catalog_state_invalid")
+            if metadata["validation_run_id"] is not None:
+                _identifier(metadata["validation_run_id"], "validation_run_id")
+            if (metadata["status"] == "enabled") != (revision == value["enabled_revision_sha256"]):
+                raise ValueError("function_memory_catalog_state_invalid")
+            if metadata["status"] == "enabled" and metadata["validation_run_id"] is None:
+                raise ValueError("function_memory_catalog_state_invalid")
+        if value["enabled_revision_sha256"] is not None and value["enabled_revision_sha256"] not in value["revisions"]:
+            raise ValueError("function_memory_catalog_state_invalid")
+        return value
+
+    def _entry(self, state, revision=None):
+        revision = state["latest_revision_sha256"] if revision is None else _identifier(revision, "revision", _SHA256)
+        if revision not in state["revisions"]:
+            raise ValueError("function_memory_revision_not_found")
+        definition = _definition(json.loads((self.root / state["memory_id"] / "revisions" / f"{revision}.json").read_bytes()))
+        if definition["memory_id"] != state["memory_id"] or sha256(_canonical(definition)).hexdigest() != revision:
+            raise ValueError("function_memory_revision_digest_invalid")
+        return _copy({"memory_id": state["memory_id"], "revision_sha256": revision,
+            "definition": definition, **state["revisions"][revision],
+            "latest_revision_sha256": state["latest_revision_sha256"],
+            "enabled_revision_sha256": state["enabled_revision_sha256"]})
+
+    def _write_state(self, state):
+        _atomic_write(self._state_path(state["memory_id"]), state)
+
+    def save(self, definition, *, parent_revision_sha256=None):
+        definition = _definition(definition)
+        identity = definition["memory_id"]
+        revision = sha256(_canonical(definition)).hexdigest()
+        if parent_revision_sha256 is not None:
+            _identifier(parent_revision_sha256, "parent_revision", _SHA256)
+        with _exclusive(self.root):
+            if self._state_path(identity).exists():
+                state = self._read_state(identity)
+                if revision in state["revisions"]:
+                    return self._entry(state, revision)
+                if parent_revision_sha256 != state["latest_revision_sha256"]:
+                    raise ValueError("function_memory_parent_revision_conflict")
+            else:
+                if parent_revision_sha256 is not None:
+                    raise ValueError("function_memory_parent_revision_conflict")
+                state = {"schema_version": "function_memory_catalog.v1", "memory_id": identity,
+                         "latest_revision_sha256": revision, "enabled_revision_sha256": None, "revisions": {}}
+            path = self.root / identity / "revisions" / f"{revision}.json"
+            if path.exists():
+                if _canonical(json.loads(path.read_bytes())) != _canonical(definition):
+                    raise ValueError("function_memory_revision_conflict")
+            else:
+                _atomic_write(path, definition)
+            state["revisions"][revision] = {"parent_revision_sha256": parent_revision_sha256,
+                "status": "draft", "review": None, "validation_run_id": None}
+            state["latest_revision_sha256"] = revision
+            self._write_state(state)
+            return self._entry(state, revision)
+
+    def get(self, memory_id, revision_sha256=None):
+        with _exclusive(self.root):
+            return self._entry(self._read_state(memory_id), revision_sha256)
+
+    def list(self, application=None):
+        if type(application) is str:
+            application = {"executable_name": application}
+        if application is not None:
+            if (type(application) is not dict or not application
+                    or set(application) - {"executable_name", "window_class"}):
+                raise ValueError("function_memory_application_filter_invalid")
+            for name, value in application.items():
+                _text(value, name, 1000)
+        with _exclusive(self.root):
+            result = []
+            for path in sorted(self.root.iterdir()):
+                if path.is_dir() and _ID.fullmatch(path.name) and (path / "state.json").is_file():
+                    entry = self._entry(self._read_state(path.name))
+                    actual = entry["definition"]["application"]
+                    if application is None or all(actual.get(key, "").casefold() == value.casefold()
+                                                   for key, value in application.items()):
+                        result.append(entry)
+            return result
+
+    @staticmethod
+    def _review_record(*, reviewer_kind, reviewer_id, reason):
+        if type(reviewer_kind) is not str or reviewer_kind not in {"user", "agent"}:
+            raise ValueError("function_memory_reviewer_kind_invalid")
+        return {"reviewer_kind": reviewer_kind, "reviewer_id": _text(reviewer_id, "reviewer_id", 200),
+                "reason": _text(reason, "review_reason")}
+
+    def review(self, memory_id, revision_sha256, *, reviewer_kind, reviewer_id, reason):
+        _identifier(revision_sha256, "revision", _SHA256)
+        record = self._review_record(reviewer_kind=reviewer_kind, reviewer_id=reviewer_id, reason=reason)
+        with _exclusive(self.root):
+            state = self._read_state(memory_id)
+            entry = self._entry(state, revision_sha256)
+            if entry["status"] == "disabled":
+                raise ValueError("function_memory_disabled")
+            if entry["review"] is not None:
+                if entry["review"] != record:
+                    raise ValueError("function_memory_review_already_recorded")
+                return entry
+            state["revisions"][revision_sha256].update(status="reviewed", review=record)
+            self._write_state(state)
+            return self._entry(state, revision_sha256)
+
+    def disable(self, memory_id, revision_sha256):
+        _identifier(revision_sha256, "revision", _SHA256)
+        with _exclusive(self.root):
+            state = self._read_state(memory_id)
+            self._entry(state, revision_sha256)
+            state["revisions"][revision_sha256]["status"] = "disabled"
+            if state["enabled_revision_sha256"] == revision_sha256:
+                state["enabled_revision_sha256"] = None
+            self._write_state(state)
+            return self._entry(state, revision_sha256)
+
+    @staticmethod
+    def _compile(entry, inputs, mode):
+        if type(mode) is not str or mode not in {"trial", "reuse"}:
+            raise ValueError("function_memory_mode_invalid")
+        if entry["status"] == "disabled":
+            raise ValueError("function_memory_disabled")
+        if entry["status"] == "draft":
+            raise ValueError("function_memory_review_required")
+        if mode == "reuse" and (entry["status"] != "enabled"
+                or entry["enabled_revision_sha256"] != entry["revision_sha256"]):
+            raise ValueError("function_memory_activation_required")
+        plan = {**entry["definition"]["plan"], "inputs": _bind_inputs(entry["definition"], inputs),
+            "function_memory": {"schema_version": "function_memory_binding.v1", "memory_id": entry["memory_id"],
+                                "revision_sha256": entry["revision_sha256"], "mode": mode}}
+        return _copy(_validate_plan(plan))
+
+    def compile(self, memory_id, revision_sha256, inputs, *, mode="trial"):
+        _identifier(revision_sha256, "revision", _SHA256)
+        with _exclusive(self.root):
+            return self._compile(self._entry(self._read_state(memory_id), revision_sha256), inputs, mode)
+
+    def enable(self, memory_id, revision_sha256, *, validation_run_id, validate_run):
+        _identifier(revision_sha256, "revision", _SHA256)
+        _identifier(validation_run_id, "validation_run_id")
+        if not callable(validate_run):
+            raise ValueError("function_memory_run_validator_required")
+        with _exclusive(self.root):
+            state = self._read_state(memory_id)
+            entry = self._entry(state, revision_sha256)
+            if entry["status"] == "disabled":
+                raise ValueError("function_memory_disabled")
+            if entry["status"] == "draft":
+                raise ValueError("function_memory_review_required")
+            frozen = _copy(validate_run(validation_run_id))
+            if type(frozen) is not dict or "inputs" not in frozen:
+                raise ValueError("function_memory_validation_plan_invalid")
+            expected = self._compile(entry, frozen["inputs"], "trial")
+            if _canonical(frozen) != _canonical(expected):
+                raise ValueError("function_memory_validation_plan_mismatch")
+            previous = state["enabled_revision_sha256"]
+            if previous is not None and previous != revision_sha256:
+                state["revisions"][previous]["status"] = "reviewed"
+            state["enabled_revision_sha256"] = revision_sha256
+            state["revisions"][revision_sha256].update(status="enabled", validation_run_id=validation_run_id)
+            self._write_state(state)
+            return self._entry(state, revision_sha256)
