@@ -61,7 +61,8 @@ def test_grounding_capture_preserves_owned_popup_pixels(popup_scene, monkeypatch
 
         def grab(self, monitor):
             color = bytes((0, 0, 255) if state.foreground == 200 else (128, 128, 128))
-            return NS(size=(200, 150), rgb=color * 200 * 150)
+            return NS(size=(200, 150), rgb=color * 200 * 150,
+                      bgra=bytes((color[2], color[1], color[0], 255)) * 200 * 150)
 
     pixels = []
     original = screenshot.Image.frombytes

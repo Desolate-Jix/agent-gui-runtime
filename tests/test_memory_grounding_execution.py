@@ -8,6 +8,7 @@ import pytest
 
 from app.core.local_recognition_policy import local_recognition_selection
 from tests.test_local_step_timings import timed_scene as original_timed_scene
+from tests.test_owned_popup_foreground import popup_scene as native_popup_scene
 
 
 @pytest.fixture
@@ -19,6 +20,7 @@ def timed_scene(original_timed_scene, monkeypatch):
     bound = manager.bind_window_by_handle(321)
     bound.is_active = False
     manager.get_bound_window = lambda: bound
+    manager.get_owned_foreground_popup_handle = lambda current: None
     manager.prepare_bound_window = lambda permit: WindowManager.prepare_bound_window(manager, permit)
     def focus():
         state.events.append("target_focus")
@@ -45,6 +47,76 @@ def timed_scene(original_timed_scene, monkeypatch):
     monkeypatch.setattr(direct, "WindowsNativeIdentityReader", reader)
     state.events.clear()
     return co, state, clock, root
+
+
+@pytest.fixture
+def memory_popup_scene(native_popup_scene, monkeypatch):
+    from types import SimpleNamespace
+    from app.execution import local_direct_step as direct
+
+    manager, bound, state, _ = native_popup_scene
+    manager.bind_window_by_handle = lambda handle: bound
+    identity = {"contract_version": "windows_native_identity_observation_v1",
+        "provider": "windows_native_identity", "status": "observed",
+        "target_window_handle": bound.handle, "process_id": bound.process_id,
+        "process_create_time": 30.0, "executable_path": "c:\\fixture\\editor.exe"}
+    monkeypatch.setattr(direct, "WindowsNativeIdentityReader",
+        lambda **kwargs: SimpleNamespace(read_identity=lambda handle: dict(identity)))
+    reads = []
+
+    def resolve(*args, **kwargs):
+        reads.append(kwargs)
+        return None, {"status": "miss", "reason": "target_absent"}
+
+    monkeypatch.setattr("app.learning_memory.runtime_target.prepare_memory_grounding", resolve)
+
+    class Coordinator(direct.LocalDirectStepMixin):
+        _owner = SimpleNamespace(call=lambda callback: callback())
+
+        def _windows(self):
+            return manager
+
+    return Coordinator(), bound, state, reads
+
+
+@pytest.mark.parametrize("action", [None, {"kind": "click", "goal": "Search"}])
+def test_memory_click_preserves_verified_owned_foreground_popup(memory_popup_scene, action):
+    co, bound, state, reads = memory_popup_scene
+    result = co.prepare_memory_grounding(target_window_handle=bound.handle,
+        target_process_id=bound.process_id, request={"goal": "Search"}, action=action)
+    assert result[1]["reason"] == "target_absent" and len(reads) == 1
+    assert bound.is_active is False and state.foreground == 200
+    assert state.events == []
+
+
+@pytest.mark.parametrize("field,value", [("owner", 999), ("popup_pid", 99),
+    ("visible", False), ("valid", False)])
+def test_memory_click_rejects_unverified_foreground_popup(memory_popup_scene, field, value):
+    co, bound, state, reads = memory_popup_scene
+    setattr(state, field, value)
+    with pytest.raises(PermissionError, match="memory_execution_target_focus_unverified"):
+        co.prepare_memory_grounding(target_window_handle=bound.handle,
+            target_process_id=bound.process_id, request={"goal": "Search"})
+    assert reads == []
+
+
+@pytest.mark.parametrize("route", ["input_sequence", "bound_input_sequence", "keyboard", "observation"])
+def test_owned_popup_does_not_relax_keyboard_field_or_observation_preparation(memory_popup_scene, route):
+    co, bound, state, reads = memory_popup_scene
+    with pytest.raises(PermissionError, match="memory_execution_target_focus_unverified"):
+        if route in {"input_sequence", "bound_input_sequence"}:
+            action = {"kind": "input_sequence", "field_goal": "Search"}
+            co.prepare_memory_grounding(target_window_handle=bound.handle,
+                target_process_id=bound.process_id, request={"goal": "Search"},
+                **({"action": action} if route == "input_sequence" else
+                   {"memory_bindings": {"action": action}}))
+        elif route == "keyboard":
+            co._prepare_execution_window_on_owner(bound.handle, bound.process_id)
+        else:
+            co._run_prepared_target_observation(bound.handle, bound.process_id,
+                                               lambda: reads.append("observed"))
+    assert reads == [] and state.events == []
+    assert state.foreground == 200
 
 
 @pytest.mark.parametrize("failure", [None, "focus_failure", "focus_unconfirmed", "geometry_drift",

@@ -80,7 +80,7 @@ def _adopt_type_text_no_dispatch(report, request, window_rect, scope):
 
 
 class LocalDirectStepMixin:
-    def _prepare_execution_window_on_owner(self, handle, pid):
+    def _prepare_execution_window_on_owner(self, handle, pid, *, allow_owned_popup=False):
         from app.core.window_preparation import _mint_window_preparation_permit
         if type(handle) is not int or handle <= 0 or type(pid) is not int or pid <= 0:
             raise ValueError("execution_observation_target_invalid")
@@ -100,15 +100,22 @@ class LocalDirectStepMixin:
         if (current is None or current.handle != handle or current.process_id != pid
                 or checked != identity or _window_rect(current) != geometry):
             raise ValueError("memory_execution_target_identity_or_geometry_changed")
-        if current.is_active is not True:
+        if (current.is_active is not True
+                and not (allow_owned_popup and manager.get_owned_foreground_popup_handle(current) is not None)):
             raise PermissionError("memory_execution_target_focus_unverified")
 
     def prepare_memory_grounding(self, *, target_window_handle, target_process_id, request, action=None,
                                  memory_bindings=None):
         from app.learning_memory.runtime_target import prepare_memory_grounding
+        declared_action = action
+        if declared_action is None and isinstance(memory_bindings, dict):
+            declared_action = memory_bindings.get("action")
+        allow_owned_popup = declared_action is None or (
+            isinstance(declared_action, dict) and declared_action.get("kind") == "click")
         def prepare():
             with _local_operator_step_scope():
-                self._prepare_execution_window_on_owner(target_window_handle, target_process_id)
+                self._prepare_execution_window_on_owner(target_window_handle, target_process_id,
+                    allow_owned_popup=allow_owned_popup)
                 return prepare_memory_grounding(self, request=request,
                     handle=target_window_handle, pid=target_process_id, action=action,
                     memory_bindings=memory_bindings)

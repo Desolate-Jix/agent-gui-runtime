@@ -357,13 +357,41 @@ class WindowManager:
             root_owner = int(get_ancestor(candidate_handle, root_owner_flag) or candidate_handle)
             if root_owner == int(bound_handle):
                 return True
-            classes = {"#32768", "SysShadow"} if include_shadow else {"#32768"}
-            if win32gui.GetClassName(candidate_handle) not in classes:
+            window_class = win32gui.GetClassName(candidate_handle)
+            classes = {"#32768", "SysShadow", "MSO_BORDEREFFECT_WINDOW_CLASS"} if include_shadow else {"#32768"}
+            if window_class not in classes:
                 return False
             thread, process = win32process.GetWindowThreadProcessId(bound_handle)
             if not thread or not process or tuple(win32process.GetWindowThreadProcessId(candidate_handle)) != (thread, process):
                 return False
             state = self._read_gui_menu_state(thread)
+            if window_class == "MSO_BORDEREFFECT_WINDOW_CLASS":
+                # Office 的 ownerless 边效窗只属于当前已验证的同线程前台弹窗，
+                # 仅用于截图/区域可见性；不把阴影本身授权为可输入的 popup。
+                popup = int(win32gui.GetForegroundWindow() or 0)
+                if (not popup or popup in (bound_handle, candidate_handle) or state["active"] != popup
+                        or not win32gui.IsWindow(popup) or not win32gui.IsWindowVisible(popup)
+                        or win32gui.IsIconic(popup)
+                        or tuple(win32process.GetWindowThreadProcessId(popup)) != (thread, process)
+                        or int(get_ancestor(popup, win32con.GA_ROOT) or popup) != popup
+                        or int(get_ancestor(popup, root_owner_flag) or popup) != bound_handle
+                        or root_owner != candidate_handle):
+                    return False
+                style = win32gui.GetWindowLong(candidate_handle, win32con.GWL_STYLE)
+                exstyle = win32gui.GetWindowLong(candidate_handle, win32con.GWL_EXSTYLE)
+                required = (win32con.WS_EX_TRANSPARENT | win32con.WS_EX_LAYERED
+                            | win32con.WS_EX_NOACTIVATE | win32con.WS_EX_TOPMOST)
+                if (style & (win32con.WS_POPUP | win32con.WS_DISABLED) != (win32con.WS_POPUP | win32con.WS_DISABLED)
+                        or win32gui.IsWindowEnabled(candidate_handle) or exstyle & required != required):
+                    return False
+                left, top, right, bottom = win32gui.GetWindowRect(popup)
+                x1, y1, x2, y2 = win32gui.GetWindowRect(candidate_handle)
+                # 只接受沿完整弹窗边缘延展、未覆盖中心的边带；脱离或覆盖内部的窗口仍遮挡。
+                return bool(left < right and top < bottom and x1 < x2 and y1 < y2 and (
+                    (y1 <= top and bottom <= y2 and
+                     (x1 < left < x2 <= (left + right) / 2 or (left + right) / 2 <= x1 < right < x2))
+                    or (x1 <= left and right <= x2 and
+                        (y1 < top < y2 <= (top + bottom) / 2 or (top + bottom) / 2 <= y1 < bottom < y2))))
             owner = state["menu_owner"]
             return bool(state["flags"] & (0x04 | 0x10) and state["active"] == bound_handle
                         and win32gui.GetForegroundWindow() == bound_handle and owner
