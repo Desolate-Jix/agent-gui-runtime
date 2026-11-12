@@ -1,3 +1,14 @@
+## 2026-11-12 实验功能记忆 / Experimental function memories
+
+以下仅适用于独立 `codex/function-memory-capabilities` 源码分支，不代表安装版已具备。使用 `instant_memory` 查询、生成候选、审核和编译，再把返回的 `start_command` 交给原 `instant_run`。详情见 [功能记忆 API](docs/development/FUNCTION_MEMORY_API.md)。
+
+1. 主 Agent 理解本次任务，选择功能，准备变化的数据/选区。不要把训练表格的位置或数据值当成永久操作流程。
+2. 编译 v2 记忆时单独传 `prepared_context`，动作参数仍放在 `inputs`。本次准备说明是声明，不是 Runtime 核验结论。
+3. Runtime 在同一目标窗口内按新截图匹配固定步骤并连续执行。正常节点之间不需要 Main 插入识图或同义模型审核。
+4. 核对原运行的 `function_outcome`：固定流程结束后仍须由原 Agent 查看原后图并核验业务结果，之后才能宣称本次任务完成。未命中、取消、失败和输入未知继续沿用原回执及恢复规则。
+
+This source-only branch separates Agent preparation, fixed UI execution and Agent business verification. Query/compile through `instant_memory`, submit its command through the existing execution path, and inspect the original outcome and evidence. A completed fixed UI sequence does not establish that the task-specific data is correct. The retired workbench remains unavailable.
+
 ## 2026-10-28 执行 0.1.11 / Execution 0.1.11
 
 初始 HTTP owner 仅在生命周期证明其从未尝试 start、未附着资源且无 pending 时，才可在 `cleanup_verified=false` 下 DELETE；不因 `phase=initial` 或 `host_alive=false` 单独放行。原 `cleanup_verified=true` 清理路线保留，活动、未知及未清理会话仍拒绝。Amadeus 0.0.8 推荐 Runtime 0.1.11，最低 HTTP 协议仍为 0.1.6，断线恢复仍仅限操作员；同会话 Main 原图审核／明确继续保留。见[发布语义与验证范围](docs/releases/EXECUTION_0111_20261028.md)。 / An initial HTTP owner may be deleted with `cleanup_verified=false` only with lifecycle proof of no start attempt, attached resources or pending work; initial phase or an absent host alone is insufficient. The existing cleanup-verified path remains, with active, unknown and unclean sessions blocked. Connector 0.0.8 recommends Runtime 0.1.11 without changing the 0.1.6 protocol floor or operator-only disconnected recovery. Same-session Main review/continue retains its contracts.

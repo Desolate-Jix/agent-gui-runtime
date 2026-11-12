@@ -130,7 +130,8 @@ def compact_receipt(receipt, *, full_receipt_path=None):
         # 发现结果、正文和窗口身份是下一步决策必需信息，不作无差别截断。
         if pre_action is not None:
             value['result'] = {key: deepcopy(result[key]) for key in ('run_id', 'status', 'runner_state',
-                'wait_reason', 'wait', 'pending', 'allowed_controls', 'review_required', 'review_scope') if key in result}
+                'wait_reason', 'wait', 'pending', 'allowed_controls', 'review_required', 'review_scope',
+                'invocation_contract', 'function_outcome') if key in result}
         elif result:
             value["result"] = deepcopy(result)
     assessment = result.get("action_assessment", action.get("action_assessment"))

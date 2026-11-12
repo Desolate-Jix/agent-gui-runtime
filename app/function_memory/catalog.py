@@ -127,10 +127,16 @@ def _validate_plan(plan):
 
 def _definition(value):
     value = _copy(value)
-    if (type(value) is not dict or set(value) != {"schema_version", "memory_id", "title",
-            "application", "parameters", "plan"}
-            or value["schema_version"] != "function_memory.v1"):
+    version = value.get("schema_version") if type(value) is dict else None
+    fields = {"schema_version", "memory_id", "title", "application", "parameters", "plan"}
+    if version == "function_memory.v2":
+        fields.add("function_contract")
+    if (type(value) is not dict or set(value) != fields
+            or type(version) is not str or version not in {"function_memory.v1", "function_memory.v2"}):
         raise ValueError("function_memory_definition_fields_invalid")
+    if version == "function_memory.v2":
+        from .capability import validate_function_contract
+        validate_function_contract(value["function_contract"])
     _identifier(value["memory_id"], "id")
     _text(value["title"], "title")
     application = value["application"]
@@ -157,9 +163,13 @@ def _definition(value):
         raise ValueError("function_memory_plan_template_invalid")
     if set(_references(plan)) - set(parameters):
         raise ValueError("function_memory_input_reference_unknown")
-    _validate_plan({**plan, "inputs": _placeholder_inputs(value), "function_memory": {
-        "schema_version": "function_memory_binding.v1", "memory_id": value["memory_id"],
-        "revision_sha256": sha256(_canonical(value)).hexdigest(), "mode": "trial"}})
+    binding = {"schema_version": "function_memory_binding.v1", "memory_id": value["memory_id"],
+               "revision_sha256": sha256(_canonical(value)).hexdigest(), "mode": "trial"}
+    if version == "function_memory.v2":
+        binding.update(schema_version="function_memory_binding.v2", prepared_context={
+            name: {"string": "Agent declaration placeholder", "boolean": False, "integer": 0}[spec["type"]]
+            for name, spec in value["function_contract"]["preparation"].items()})
+    _validate_plan({**plan, "inputs": _placeholder_inputs(value), "function_memory": binding})
     return value
 
 
@@ -382,7 +392,7 @@ class FunctionMemoryCatalog:
             return self._entry(state, revision_sha256)
 
     @staticmethod
-    def _compile(entry, inputs, mode):
+    def _compile(entry, inputs, mode, prepared_context=None):
         if type(mode) is not str or mode not in {"trial", "reuse"}:
             raise ValueError("function_memory_mode_invalid")
         if entry["status"] == "disabled":
@@ -392,15 +402,23 @@ class FunctionMemoryCatalog:
         if mode == "reuse" and (entry["status"] != "enabled"
                 or entry["enabled_revision_sha256"] != entry["revision_sha256"]):
             raise ValueError("function_memory_activation_required")
-        plan = {**entry["definition"]["plan"], "inputs": _bind_inputs(entry["definition"], inputs),
-            "function_memory": {"schema_version": "function_memory_binding.v1", "memory_id": entry["memory_id"],
-                                "revision_sha256": entry["revision_sha256"], "mode": mode}}
+        definition = entry["definition"]
+        binding = {"schema_version": "function_memory_binding.v1", "memory_id": entry["memory_id"],
+                   "revision_sha256": entry["revision_sha256"], "mode": mode}
+        if definition["schema_version"] == "function_memory.v2":
+            from .capability import bind_prepared_context
+            binding.update(schema_version="function_memory_binding.v2",
+                prepared_context=bind_prepared_context(definition["function_contract"], prepared_context))
+        elif prepared_context is not None:
+            raise ValueError("function_memory_prepared_context_unsupported")
+        plan = {**definition["plan"], "inputs": _bind_inputs(definition, inputs), "function_memory": binding}
         return _copy(_validate_plan(plan))
 
-    def compile(self, memory_id, revision_sha256, inputs, *, mode="trial"):
+    def compile(self, memory_id, revision_sha256, inputs, *, mode="trial", prepared_context=None):
         _identifier(revision_sha256, "revision", _SHA256)
         with _exclusive(self.root):
-            return self._compile(self._entry(self._read_state(memory_id), revision_sha256), inputs, mode)
+            return self._compile(self._entry(self._read_state(memory_id), revision_sha256), inputs, mode,
+                                 prepared_context=prepared_context)
 
     def enable(self, memory_id, revision_sha256, *, validation_run_id, validate_run):
         _identifier(revision_sha256, "revision", _SHA256)
@@ -417,7 +435,9 @@ class FunctionMemoryCatalog:
             frozen = _copy(validate_run(validation_run_id))
             if type(frozen) is not dict or "inputs" not in frozen:
                 raise ValueError("function_memory_validation_plan_invalid")
-            expected = self._compile(entry, frozen["inputs"], "trial")
+            binding = frozen.get("function_memory")
+            binding = binding if type(binding) is dict else {}
+            expected = self._compile(entry, frozen["inputs"], "trial", prepared_context=binding.get("prepared_context"))
             if _canonical(frozen) != _canonical(expected):
                 raise ValueError("function_memory_validation_plan_mismatch")
             previous = state["enabled_revision_sha256"]

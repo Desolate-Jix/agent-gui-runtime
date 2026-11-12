@@ -286,11 +286,11 @@ class TaskPlanRuntime(WorkflowRuntime):
         from .task_plan_pre_action_review import project_pre_action_review
         pre_action = project_pre_action_review(self, value)
         if pre_action is not None:
-            return pre_action
+            return {**pre_action, **self.backend.function_snapshot(pre_action)}
         from .task_plan_field_review import project_field_review
         field_review = project_field_review(self, value)
         if field_review is not None:
-            return field_review
+            return {**field_review, **self.backend.function_snapshot(field_review)}
         from .task_plan_observation import projection
         observed = projection(self.backend, value)
         if observed is None:
@@ -317,6 +317,7 @@ class TaskPlanRuntime(WorkflowRuntime):
         controls = caller_controls(value)
         if controls:
             value["caller_controls"] = controls
+        value.update(self.backend.function_snapshot(value))
         return value
 
     def _successor(self, request):

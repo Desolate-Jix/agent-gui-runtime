@@ -21,7 +21,7 @@ _FIELDS = {
     "list": ({"action"}, {"application"}),
     "review": ({"action", "memory_id", "revision_sha256", "reason"}, set()),
     "disable": ({"action", "memory_id", "revision_sha256"}, set()),
-    "compile": ({"action", "memory_id", "revision_sha256", "inputs", "mode"}, set()),
+    "compile": ({"action", "memory_id", "revision_sha256", "inputs", "mode"}, {"prepared_context"}),
     "enable": ({"action", "memory_id", "revision_sha256", "validation_run_id"}, set()),
 }
 
@@ -59,9 +59,17 @@ class FunctionMemoryService:
         if action == "disable":
             return {"status": "disabled", "memory": self.catalog.disable(request["memory_id"], request["revision_sha256"])}
         if action == "compile":
-            plan = self.catalog.compile(request["memory_id"], request["revision_sha256"], request["inputs"], mode=request["mode"])
-            return {"status": "compiled", "plan": plan,
+            plan = self.catalog.compile(request["memory_id"], request["revision_sha256"], request["inputs"],
+                mode=request["mode"], prepared_context=request.get("prepared_context"))
+            result = {"status": "compiled", "plan": plan,
                 "start_command": {"kind": "task_plan", "request": {"action": "start", "plan": deepcopy(plan)}}}
+            from .capability import invocation_contract
+            entry = self.catalog.get(request["memory_id"], request["revision_sha256"])
+            contract = invocation_contract(entry["definition"],
+                prepared_context=plan["function_memory"].get("prepared_context"))
+            if contract is not None:
+                result["invocation_contract"] = contract
+            return result
         entry = self.catalog.enable(request["memory_id"], request["revision_sha256"],
             validation_run_id=request["validation_run_id"], validate_run=self._validated_run_plan)
         return {"status": "enabled", "memory": entry}

@@ -1,8 +1,8 @@
 # 学习模式封存 / Learning mode paused
 
-> 2026-11-12：用户批准在独立 `codex/function-memory-recovery` 分支恢复“功能记忆”实验。该分支从公开学习归档建立并采用当前执行主线作为代码基线；旧学习工作台、旧录制开关和发布安装包不自动恢复。实验接口及限制见 [FUNCTION_MEMORY_API.md](development/FUNCTION_MEMORY_API.md)，阶段计划见 [FUNCTION_MEMORY_LEARNING_PLAN_20261111.md](development/FUNCTION_MEMORY_LEARNING_PLAN_20261111.md)。下文是 2026-10-18 的封存记录，不代表本实验已发布。
+> 2026-11-12：用户批准在独立 `codex/function-memory-capabilities` 分支恢复“功能记忆”实验。该分支保留公开学习归档祖先和当前执行基线；主 Agent 准备本次数据，记忆仅复用固定软件功能，完成后交 Agent 核验业务结果。旧学习工作台、旧录制开关和发布安装包不自动恢复。实验接口及限制见 [FUNCTION_MEMORY_API.md](development/FUNCTION_MEMORY_API.md)，阶段计划见 [FUNCTION_MEMORY_CAPABILITIES_PLAN_20261112.md](development/FUNCTION_MEMORY_CAPABILITIES_PLAN_20261112.md)。下文是 2026-10-18 的封存记录，不代表本实验已发布。
 >
-> 2026-11-12: Functional-memory experiments are authorized on the isolated `codex/function-memory-recovery` branch, preserving archive ancestry while using the maintained execution code as the baseline. This does not restore the old workbench, recording switches or released installers. See the linked experimental API and plan; the rest of this page records the October archival operation.
+> 2026-11-12: Functional-memory experiments are authorized on the isolated `codex/function-memory-capabilities` branch, preserving archive ancestry while using the maintained execution code as the baseline. The Agent prepares task-specific data, memory runs the fixed software function, and the Agent checks the business result. This does not restore the old workbench, recording switches or released installers. See the linked experimental API and plan; the rest of this page records the October archival operation.
 
 2026-10-18：按用户要求，本地仅保留 `D:/agent-gui-runtime` 的执行开发环境，维护分支为 `codex/dev-execution-maintained`，基于公开的执行 0.1.5（`8d692847`）。执行维护分支及下列源码归档均已推送并回读远端提交。未合并到 `main`，未修改登记安装或发布新版。
 

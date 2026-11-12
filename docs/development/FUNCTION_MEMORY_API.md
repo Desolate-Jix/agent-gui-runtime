@@ -2,6 +2,60 @@
 
 本文描述当前源码接口，不代表已发布版本或完整学习模式验收。有限的同窗口实测及尚未通过项见 [Excel 实机实验报告](../verification/FUNCTION_MEMORY_EXCEL_LIVE_20261112.md)。旧学习工作台入口仍封存；功能记忆复用现有执行队列、窗口身份、输入授权、取消及原 Main 审核门禁。
 
+## 功能边界：先准备，再复用，再核验
+
+`function_memory.v2` 面向固定的软件功能。例如创建折线图时，主 Agent 先决定选哪些数据并选中本次范围；记忆只完成“插入 → 折线图菜单 → 标准二维折线图”。最后主 Agent 读取原后图，核对本次数据源、系列、分类和图表类型。
+
+数据选区和业务判断不因录过一次就变成固定规则。模板应覆盖稳定的菜单/控件及必要上下文，不以训练表格的数据值或某张成品图表的像素作为目标身份。`v1` 原定义和已保存修订保持兼容，不自动被解释为这个新边界。
+
+当前开发计划和真实验收进度见 [功能记忆计划](FUNCTION_MEMORY_CAPABILITIES_PLAN_20261112.md)。下例是接口用法，尚不是已完成跨数据实测的图表记忆包。
+
+```python
+# candidates 来自本会话实际成功操作的 propose_step 返回值。
+# 这里只保留固定菜单动作，不包含 Agent 选择本次数据的操作。
+definition = {
+    "schema_version": "function_memory.v2",
+    "memory_id": "excel-insert-line-chart-from-selection",
+    "title": "从当前选区插入标准二维折线图",
+    "application": candidates[0]["application"],
+    "parameters": {},
+    "function_contract": {
+        "function_id": "excel.insert_line_chart_from_selection",
+        "agent_prepares": ["根据任务选好本次数据及标题", "已决定使用标准二维折线图"],
+        "preparation": {"selection_summary": {"type": "string", "required": True}},
+        "completion_scope": "fixed_ui_sequence",
+        "return_to_agent": {
+            "verification_required": True,
+            "checklist": ["数据源范围与标题", "系列和分类", "图表种类符合本次任务"]
+        }
+    },
+    "plan": {
+        "schema_version": "task_plan.v3",
+        "title": "插入标准二维折线图",
+        "goal": "固定图表插入操作完成，图表界面的完成条件成立。",
+        "steps": [candidate["step"] for candidate in candidates],
+        "completion": {
+            "step_id": candidates[-1]["step"]["step_id"],
+            "verification": candidates[-1]["step"]["verification"]
+        }
+    }
+}
+
+# 先 save / review；revision 为返回的真实修订。
+compiled = instant_memory(request={
+    "action": "compile", "memory_id": definition["memory_id"],
+    "revision_sha256": revision, "inputs": {}, "mode": "trial",
+    "prepared_context": {"selection_summary": "已选本次工作表的产品与月销售额，包含标题"}
+})
+instant_run(request_id="chart-trial-001", command=compiled["start_command"])
+```
+
+`function_contract` 是定义的一部分，编辑会产生新修订；`prepared_context` 是本次调用信息，改变数据不需重录固定菜单，也不需改记忆修订。每次依然先准备当前数据，再编译和运行；准备说明只记录 Agent 声明，不能证明选区正确。`inputs` 继续只绑定固定流程需要的动作参数，两者不混用。
+
+编译返回 `invocation_contract`，其 `preparation_verified:false` 表明准备说明没有被 Runtime 核验。实际运行中的 `function_outcome` 单独报告固定流程状态；只有真实完成才可标为 `fixed_ui_sequence_completed`，业务核验仍为 `business_verification.required:true`、`status:"not_performed_by_runtime"`，责任方为 Agent。失败、取消、待审核及原输入未知不能因此转成成功。Agent 读取同次运行的原回执/后图完成业务核验，再决定下一个功能。
+
+`v2` 编译得到 `function_memory_binding.v2`，包含本次 `prepared_context`；宿主按冻结的同一上下文重编译。`v1` 仍用原绑定且不接受新准备字段。试运行启用认证的是固定 UI 功能的原回执和完成条件，不保证未来任意数据的业务结果正确。
+
 ## 支持范围
 
 - 一条记忆编译为同一目标窗口内的显式线性 `task_plan.v3`。运行绑定窗口句柄、进程及其出生身份；没有自动跨窗口、独立模态窗口迁移或分支编排。
@@ -85,7 +139,7 @@ instant_memory(request={"action": "disable", "memory_id": "open-record-panel",
 
 上述 `inputs:{}` 对应无参数点击候选。输入候选通常声明必填 `text`，动作使用 `{"source":"input","name":"text"}`；每次 `compile` 应传本次实际值。每个参数必须声明 `type`（`string`、`boolean` 或 `integer`）与 `required`，可选 `default`。组合多个候选时需整理参数名和唯一 `step_id`，并让 `completion.step_id` 指向最后一步。引用的目标规则绑定动作语义；改变点击意图、点击种类或提交语义后，旧规则可能不再适用，须重新生成和审核。
 
-编译结果自动携带 `function_memory_binding.v1` 的记忆 ID、修订摘要与模式；直接使用完整 `start_command`。普通调用方 `task_plan.v3` 仍不接受裸 `target_memory` 或 `image_check`，自行加绑定字段也不能代替宿主目录的重新编译认证。
+上述 v1 示例的编译结果自动携带 `function_memory_binding.v1` 的记忆 ID、修订摘要与模式；直接使用完整 `start_command`。普通调用方 `task_plan.v3` 仍不接受裸 `target_memory` 或 `image_check`，自行加绑定字段也不能代替宿主目录的重新编译认证。
 
 ## 三种校验与异常续行
 
@@ -93,7 +147,7 @@ instant_memory(request={"action": "disable", "memory_id": "open-record-panel",
 | --- | --- | --- |
 | 输入前目标校验 | `step.action.target_memory` | 新鲜前图的应用、上下文锚点和目标唯一匹配，当前点击点在有效几何范围内。不能证明输入已经执行或任务已经完成。 |
 | 本步图像结果校验 | `step.verification.image_check` | 已认证原输入完成后，直接读取**原命令后图**，用 `workflow_image_check.v1` 检查指定结果区域；结算时重算原像素。不能替代动态字段的精确值核对。 |
-| 整体完成校验 | `plan.completion` | 最后一步对应的完整功能目标已有证明。与最后一步规则相同时可复用该步证明；独立图像条件在原后图上另行匹配并重新认证，须与本步结果同时通过。其余未证明条件交原 Main，不能仅凭最后一次输入成功完成整个功能。 |
+| 整体完成校验 | `plan.completion` | 最后一步对应的计划完成条件已有证明；v2 仅代表固定 UI 流程完成，不证明本次数据的业务结果。与最后一步规则相同时可复用该步证明；独立图像条件在原后图上另行匹配并重新认证，须与本步结果同时通过。其余未证明条件交原 Main，不能仅凭最后一次输入成功完成整个功能。 |
 
 模板未命中、歧义或结果无法证明时，保留原票据及证据交回**原 Main**。输入前未派发与输入后结果不明分别按现有恢复规则处理，不以换请求 ID 重试、重复输入或默认调用普通模型来兜底。已确认完成的记忆点击可在原动作观察预算内有界采集后图，步结果与独立完成条件须在同一帧命中才能提前结束观察；结算只读返回的原后图，不另启动截图轮询或重发输入。此提前观察不适用于输入序列中的单独焦点点击。显式 `review_policy:"always_main"` 在本地图像命中时仍要求 Main 审核。
 

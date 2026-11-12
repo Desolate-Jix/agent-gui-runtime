@@ -147,6 +147,16 @@ class TaskPlanBackend:
             raise ValueError("task_plan_recovery_policy_invalid")
         if policy != "legacy":
             identity.append({"recovery_policy": policy})
+        memory = plan.get("function_memory") or {}
+        if memory.get("schema_version") == "function_memory_binding.v2":
+            from app.function_memory.capability import validate_invocation_contract
+            contract = validate_invocation_contract(source.get("invocation_contract"), require_prepared=True)
+            if (contract["prepared_context"] != memory["prepared_context"]
+                    or state.get("invocation_contract_sha256") != _digest(contract)):
+                raise ValueError("task_plan_function_contract_source_invalid")
+            identity.append({"invocation_contract_sha256": _digest(contract)})
+        elif "invocation_contract" in source or "invocation_contract_sha256" in state:
+            raise ValueError("task_plan_function_contract_source_invalid")
         expected_id = "task-plan-" + _digest(identity)
         if (source.get("schema_version") != "task_plan_source.v1"
                 or source.get("source_kind") != self.source_kind
@@ -266,7 +276,7 @@ class TaskPlanBackend:
         binding = validate_function_memory_binding(plan["function_memory"])
         catalog = FunctionMemoryCatalog(self.function_memory_library_root / "function-memory")
         compiled = catalog.compile(binding["memory_id"], binding["revision_sha256"], plan["inputs"],
-            mode=binding["mode"])
+            mode=binding["mode"], prepared_context=binding.get("prepared_context"))
         if compiled != plan:
             raise ValueError("function_memory_compiled_plan_changed")
         entry = catalog.get(binding["memory_id"], binding["revision_sha256"])
@@ -293,6 +303,8 @@ class TaskPlanBackend:
                     self._memory_reference_image(library, step["verification"]["image_check"])
             if "image_check" in plan["completion"]["verification"]:
                 self._memory_reference_image(library, plan["completion"]["verification"]["image_check"])
+        from app.function_memory.capability import invocation_contract
+        return invocation_contract(entry["definition"], prepared_context=binding.get("prepared_context"))
 
     def _same_memory_files(self, files):
         for path, expected in files:
@@ -432,7 +444,7 @@ class TaskPlanBackend:
             if state.get("start_request_id") != request_id or state.get("start_request_sha256") != request_hash:
                 raise ValueError("task_plan_start_idempotency_conflict")
             return deepcopy(state)
-        self.validate_function_memory_plan(plan)
+        invocation = self.validate_function_memory_plan(plan)
         if any(value.get("status") == "reserved" and key != request_id
                 for key, value in self._lineage()["requests"].items()):
             raise ValueError("task_plan_successor_admission_pending")
@@ -444,10 +456,14 @@ class TaskPlanBackend:
             identity.append(successor)
         if recovery_policy != "legacy":
             identity.append({"recovery_policy": recovery_policy})
+        if invocation is not None:
+            identity.append({"invocation_contract_sha256": _digest(invocation)})
         plan_id = "task-plan-" + _digest(identity)
         source = {"schema_version": "task_plan_source.v1", "source_kind": self.source_kind,
             "session_directory": str(self.session), "owner_id": self.owner_id,
             "plan_id": plan_id, "plan_sha256": _digest(plan), "plan": plan, "target_identity": target}
+        if invocation is not None:
+            source["invocation_contract"] = deepcopy(invocation)
         if recovery_policy != "legacy":
             source["recovery_policy"] = recovery_policy
         completion = completion_snapshot(plan)
@@ -478,6 +494,8 @@ class TaskPlanBackend:
             "current_step_id": plan["steps"][0]["step_id"], "status": "ready", "pending": None,
             "history": [], "prepare_requests": {}, "verification_requests": {},
             "cancel_requests": {}, "verification_results": {}}
+        if invocation is not None:
+            state["invocation_contract_sha256"] = _digest(invocation)
         if recovery_policy != "legacy":
             state.update(recovery_policy=recovery_policy, step_attempts={}, intervention_resumes={}, intervention_recovery=None)
         if completion is not None:
@@ -584,7 +602,63 @@ class TaskPlanBackend:
             return state
 
     def status(self, run_id):
-        return deepcopy(self._load(run_id))
+        state = self._load(run_id)
+        return {**deepcopy(state), **self.function_snapshot(state)}
+
+    def function_snapshot(self, state):
+        """Project the admitted fixed-UI contract and its recorded outcome only."""
+        if "invocation_contract_sha256" not in state:
+            return {}
+        source = self._source(state)
+        contract = source.get("invocation_contract")
+        if contract is None:
+            return {}
+        history = state.get("history") or []
+        completed = (state.get("status") == "completed" and state.get("pending") is None
+            and not state.get("review_required") and len(history) == len(source["plan"]["steps"])
+            and all(row.get("verdict") == "success" and row.get("original_input_status") == "completed" for row in history)
+            and (history[-1].get("goal_completion") or {}).get("proof") in {"final_step", "main_review", "function_memory_image"})
+        pending = state.get("pending") or {}
+        last = history[-1] if history else {}
+        execution_id = pending.get("execution_request_id", last.get("execution_request_id"))
+        candidates = [row for row in state.get("verification_results", {}).values()
+            if row.get("execution_request_id") == execution_id]
+        result = (state.get("verification_results", {}).get(last.get("verification_request_id"), {})
+            if not pending else candidates[-1] if candidates else {})
+        refs = deepcopy(result.get("evidence_refs", []))
+        after = (result.get("function_memory_proof") or {}).get("frame")
+        if after is None:
+            after = next(((row.get("function_memory_proof") or {}).get("frame")
+                or (row.get("review_packet") or {}).get("after") for row in candidates
+                if (row.get("function_memory_proof") or {}).get("frame") or (row.get("review_packet") or {}).get("after")), None)
+        evidence = {"execution_request_id": execution_id, "after": deepcopy(after), "evidence_refs": refs,
+            "original_receipt": next((ref for ref in refs if ref["path"] == f"responses/{execution_id}.json"), None),
+            "after_artifact": next((ref for ref in reversed(refs) if ref["path"].startswith("task-plan-verifications/")), None)}
+        try:
+            evidence_available = bool(refs and evidence["original_receipt"] and evidence["after_artifact"]
+                and all((self.session / ref["path"]).resolve().is_relative_to(self.session)
+                    and (self.session / ref["path"]).is_file() for ref in refs))
+        except (KeyError, TypeError, OSError):
+            evidence_available = False
+        if completed and not evidence_available:
+            completed = False
+        evidence["status"] = "available" if evidence_available else "unavailable"
+        if execution_id is not None:
+            evidence.update(read_original_receipt={"tool": "instant_result", "arguments": {
+                "request_id": execution_id, "detail": "full", "images": "none"}},
+                read_original_image={"tool": "instant_image", "arguments": {"request_id": execution_id, "view": "after"}})
+        status = ("fixed_ui_sequence_completed" if completed else "not_completed" if state["status"] == "completed" else "verification_required"
+            if state.get("review_required") or state.get("wait_reason") == "verification_required" else state["status"])
+        memory = source["plan"]["function_memory"]
+        outcome = {"schema_version": "function_outcome.v1", "function_id": contract["function_id"],
+            "memory_id": memory["memory_id"], "revision_sha256": memory["revision_sha256"], "mode": memory["mode"],
+            "run_id": state["run_id"], "status": status, "completion_scope": "fixed_ui_sequence",
+            "fixed_ui_sequence_completed": bool(completed), "prepared_context": deepcopy(contract["prepared_context"]),
+            "preparation_verified": False, "business_verification": {"required": True,
+                "responsible": "agent", "status": "not_performed_by_runtime",
+                "checklist": deepcopy(contract["return_to_agent"]["checklist"])},
+            "evidence": evidence}
+        return {"invocation_contract": deepcopy(contract), "function_outcome": outcome}
 
     def pinned_step(self, run_id, step_id):
         state = self._load(run_id)

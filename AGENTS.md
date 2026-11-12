@@ -1,3 +1,9 @@
+## 2026-11-12 功能记忆恢复 / Function-memory recovery
+
+用户已恢复功能记忆开发，当前独立分支为 `codex/function-memory-capabilities`。复用归档中的必要模块和已维护执行代码，不恢复旧学习工作台入口。主 Agent 负责本次任务思考、数据/选区准备及业务核验；记忆仅包含稳定的软件功能步骤。当前计划见 `docs/development/FUNCTION_MEMORY_CAPABILITIES_PLAN_20261112.md`。以下 10 月封存条目是历史记录。
+
+Function-memory development has resumed on an isolated branch. The Agent prepares variable task data and checks business results; memory reuses the fixed UI function. Preserve shared execution code and existing input gates; the retired workbench remains retired.
+
 ## 2026-10-18 学习开发暂缓 / Learning development paused
 
 用户明确保留执行模式，只封存并移除学习模式。当前维护分支 `codex/dev-execution-maintained`；学习恢复必须从独立归档分支另开，不把旧学习主树覆盖执行主线。保留执行共享依赖和输入门禁，不因目录含 learn/learning 就整目录删除。详见 `docs/LEARNING_PAUSED.md`。
