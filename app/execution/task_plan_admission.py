@@ -110,6 +110,8 @@ class TaskPlanRuntime(WorkflowRuntime):
         self._control_id = None
         self._control_receipt = None
         self._next_tick = 0.0
+        self._pending_execution_id = None
+        self._completion_wake_id = None
         self.backend = TaskPlanBackend(self.session, owner_id=owner_id,
             function_memory_library_root=getattr(coordinator, "_memory_library_root", None))
         self.runner = WorkflowRunner(self.session, backend=self.backend,
@@ -263,6 +265,7 @@ class TaskPlanRuntime(WorkflowRuntime):
 
     def _remember_active(self, snapshot):
         snapshot = self._review_snapshot(snapshot)
+        self._pending_execution_id = snapshot.get("active_command_id")
         if (snapshot.get("field_review_pending_settlement") is True
                 or snapshot.get('pre_action_review_pending_settlement') is True):
             self._enabled_run = snapshot["run_id"]

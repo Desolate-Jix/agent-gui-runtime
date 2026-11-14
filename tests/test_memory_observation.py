@@ -88,3 +88,24 @@ def test_identity_drift_rejected_after_capture(monkeypatch, tmp_path):
     coordinator, _, _ = _setup(monkeypatch, tmp_path, changed=True)
     with pytest.raises(ValueError, match="identity_changed"):
         capture_memory_observation(coordinator, 12, 34)
+
+
+@pytest.mark.parametrize("supplied", [False, True])
+def test_only_new_host_capture_can_be_offered_for_same_step_reuse(monkeypatch, tmp_path, supplied):
+    coordinator, image, _ = _setup(monkeypatch, tmp_path)
+    output = {}
+    capture_memory_observation(coordinator, 12, 34,
+        image_path=image if supplied else None, capture_out=output)
+    if supplied:
+        assert output == {}
+    else:
+        assert output["capture"]["image_path"] == str(image)
+        assert output["completed_at"] > 0
+
+
+def test_failed_capture_never_publishes_a_reusable_capture(monkeypatch, tmp_path):
+    coordinator, _, _ = _setup(monkeypatch, tmp_path, changed=True)
+    output = {}
+    with pytest.raises(ValueError, match="identity_changed"):
+        capture_memory_observation(coordinator, 12, 34, capture_out=output)
+    assert output == {}

@@ -233,6 +233,8 @@ class _CoordinatorProxy:
     def _execute_grounded(self, kwargs, request_id, claimed, execution_id):
         job, manager = self._job, self._job.manager
         dispatch_started = False
+        native_returned = False
+        resumed_returned = False
         grounding_target, original_zero = None, None
         try:
             with manager._condition:
@@ -251,6 +253,7 @@ class _CoordinatorProxy:
                 attempt_index = manager._begin_dispatch(job, "execute_recognition_plan")
                 dispatch_started = True
             receipt = manager.coordinator.execute_local_step(**kwargs, grounding_target=grounding_target)
+            native_returned = True
             manager._record_receipt(job, receipt, "execute_recognition_plan", attempt_index)
             from app.core.recognition_dispatch import local_receipt_zero_input_verified
             if (grounding_target._pre_action_source is not None and not grounding_target.input_claimed
@@ -272,37 +275,39 @@ class _CoordinatorProxy:
                         manager._update(job, dispatch_attempts=attempts, dispatch_in_progress=True,
                             action_executed=None, observation={'status': 'unavailable', 'reason': 'action_in_progress'})
                     resumed_kwargs = {**kwargs, 'action_review_deadline_ns': job.action_review_deadline_ns}
+                    native_returned = False
                     receipt = manager.coordinator.execute_local_step(**resumed_kwargs, grounding_target=grounding_target)
+                    native_returned = True
+                    resumed_returned = True
                     resumed_receipt = receipt
-                    with manager._condition:
-                        actual = _receipt_action(receipt, 'execute_recognition_plan')
-                        manager._update(job, pre_action_resolution={'schema': 'pre_action_outcome.v1',
-                            'status': ('dispatched' if actual is True else 'input_result_unknown'
-                                if grounding_target.input_claimed else 'stopped_before_input'),
-                            'input_claimed': grounding_target.input_claimed,
-                            'receipt_id': receipt.get('step_id'),
-                            'receipt_sha256': sha256(canonical_json_bytes(receipt)).hexdigest(),
-                            'error': deepcopy((receipt.get('response') or {}).get('error'))})
+                    actual = _receipt_action(receipt, 'execute_recognition_plan')
+                    resume_update = {'pre_action_resolution': {'schema': 'pre_action_outcome.v1',
+                        'status': ('dispatched' if actual is True else 'input_result_unknown'
+                            if grounding_target.input_claimed else 'stopped_before_input'),
+                        'input_claimed': grounding_target.input_claimed,
+                        'receipt_id': receipt.get('step_id'),
+                        'receipt_sha256': sha256(canonical_json_bytes(receipt)).hexdigest(),
+                        'error': deepcopy((receipt.get('response') or {}).get('error'))}}
                     if (not grounding_target.input_claimed
                             and not local_receipt_zero_input_verified(receipt, 'execute_recognition_plan')):
                         # Private native target is the input claim boundary. Retain
                         # the failed second invocation separately; don't call an
                         # unclaimed suffix "input unknown" or rewrite its receipt.
-                        with manager._condition:
-                            manager._update(job, pre_action_resume_receipt=deepcopy(receipt),
-                                pre_action_resolution={'schema': 'pre_action_outcome.v1', 'status': 'stopped_before_input',
-                                    'receipt_id': receipt.get('step_id'),
-                                    'input_fact_source': 'live_original_grounding_target_unclaimed'})
+                        resume_update.update(pre_action_resume_receipt=deepcopy(receipt),
+                            pre_action_resolution={'schema': 'pre_action_outcome.v1', 'status': 'stopped_before_input',
+                                'receipt_id': receipt.get('step_id'),
+                                'input_fact_source': 'live_original_grounding_target_unclaimed'})
                         receipt = original_zero
+                    # 审核诊断与回执一起保留，发布失败也不能抹掉原调用或已输入事实。
                     manager._record_receipt(job, receipt, 'execute_recognition_plan', attempt_index,
-                        invocation_receipt=resumed_receipt)
+                        invocation_receipt=resumed_receipt, receipt_metadata=resume_update)
                 elif manager._snapshots[job.command_id]['dispatch_attempts'][-1]['status'] == 'paused_before_input':
                     with manager._condition:
                         attempts = deepcopy(manager._snapshots[job.command_id]['dispatch_attempts'])
                         attempts[-1]['status'] = 'returned'
                         manager._update(job, dispatch_attempts=attempts)
         except Exception as error:
-            if original_zero is not None and not grounding_target.input_claimed:
+            if original_zero is not None and not grounding_target.input_claimed and not resumed_returned:
                 with manager._condition:
                     attempts = deepcopy(manager._snapshots[job.command_id]['dispatch_attempts'])
                     attempts[-1].update(status='started', action_executed=None)
@@ -315,13 +320,15 @@ class _CoordinatorProxy:
                     manager._update(job, pre_action_resolution={'status': 'stopped_before_input', 'reason': str(error)})
                 return original_zero
             if not isinstance(error, _Cancelled):
+                # 发布回执或后续处理失败不等于原生调用未返回；保留已拿到的原件。
                 manager.store.finish_execution(request_id, execution_id,
+                    receipt if native_returned else
                     {"phase": "result_unknown" if dispatch_started else "failed_before_dispatch",
                         "error": {"code": type(error).__name__}},
-                    input_attempted=dispatch_started)
-                if dispatch_started:
+                    input_attempted=grounding_target.input_claimed if native_returned else dispatch_started)
+                if dispatch_started and not native_returned:
                     manager._record_unknown(job, "execute_recognition_plan", attempt_index)
-                else:
+                elif not dispatch_started:
                     with manager._condition:
                         manager._update(job, observation={"status": "unavailable", "reason": "failed_before_dispatch"})
             raise
@@ -330,14 +337,17 @@ class _CoordinatorProxy:
         return receipt
 
     def _capture_before_grounding(self, request):
-        from app.core.screenshot import CaptureVisibilityError
-        from app.core.local_step_no_dispatch import CONTRACT, _digest
-        from app.execution.local_direct_step import WindowsNativeIdentityReader, validate_native_identity_fact, _window_rect, _now, _audit_request
-        from app.execution.local_action_contract import _validated_request
         job, manager = self._job, self._job.manager
         try:
             return manager.capture_current()
-        except CaptureVisibilityError as error:
+        except Exception as error:
+            # 健康截图无需在命令 worker 加载原生身份/UIA诊断依赖。
+            from app.core.screenshot import CaptureVisibilityError
+            if not isinstance(error, CaptureVisibilityError):
+                raise
+            from app.core.local_step_no_dispatch import CONTRACT, _digest
+            from app.execution.local_direct_step import WindowsNativeIdentityReader, validate_native_identity_fact, _window_rect, _now, _audit_request
+            from app.execution.local_action_contract import _validated_request
             windows = manager.coordinator._windows()
             bound = windows.bind_window_by_handle(job.target["handle"])
             identity = validate_native_identity_fact(WindowsNativeIdentityReader(window_manager=windows).read_identity(
@@ -425,6 +435,7 @@ class _Job:
         self.field_review_state = None
         self.pre_action_review_state = None
         self.prefetch_checked = False
+        self.pending_receipt_update = None
 
 
 class AgentCommandJobs(PreActionReviewWait, FieldReviewWait):
@@ -653,7 +664,8 @@ class AgentCommandJobs(PreActionReviewWait, FieldReviewWait):
                 action_executed=_merge_action(attempts[-1]["previous_action_executed"], None),
                 observation={"status": "unavailable", "reason": "execution_result_unknown"})
 
-    def _record_receipt(self, job, receipt, operation, attempt_index, *, invocation_receipt=None, record_invocation=True):
+    def _record_receipt(self, job, receipt, operation, attempt_index, *, invocation_receipt=None,
+                        record_invocation=True, receipt_metadata=None):
         with self._condition:
             attempts = self._dispatch_attempt(job, operation, attempt_index)
             executed = _receipt_action(receipt, operation)
@@ -663,13 +675,17 @@ class AgentCommandJobs(PreActionReviewWait, FieldReviewWait):
                 actual = invocation_receipt if invocation_receipt is not None else receipt
                 invocations.append({'attempt_index': attempt_index, 'receipt_id': actual.get('step_id'),
                     'phase': actual.get('phase'), 'receipt_sha256': sha256(canonical_json_bytes(actual)).hexdigest()})
-            # 原回执、动作事实和关闭边界必须在同一原子快照中发布。
-            self._update(job, dispatch_attempts=attempts, dispatch_in_progress=False,
+            # 首次发布失败时，现有失败终态仍能原子保留同一原件，绝不重新执行输入。
+            job.pending_receipt_update = dict(receipt_metadata or {})
+            job.pending_receipt_update.update(dispatch_attempts=attempts, dispatch_in_progress=False,
                 last_execution={"attempt_index": attempt_index, "operation": operation, "receipt": deepcopy(receipt)},
                 local_invocations=invocations,
                 action_executed=_merge_action(attempts[-1]["previous_action_executed"], executed),
                 observation=deepcopy(receipt.get("observation") or
                     {"status": "unavailable", "reason": "post_action_observation_unavailable"}))
+            # 原回执、动作事实和关闭边界必须在同一原子快照中发布。
+            self._update(job, **job.pending_receipt_update)
+            job.pending_receipt_update = None
 
     @property
     def active(self):
@@ -803,12 +819,18 @@ class AgentCommandJobs(PreActionReviewWait, FieldReviewWait):
                     observation=deepcopy(observation))
         except Exception as error:
             with self._condition:
-                self._update(job, status="failed" if job.failure_code else "cancelled" if job.cancelled else "failed",
+                self._update(job, **(job.pending_receipt_update or {}),
+                    status="failed" if job.failure_code else "cancelled" if job.cancelled else "failed",
                     pending_grounding=None, pending_field_review=None, pending_pre_action_review=None, error={"code": job.failure_code or str(error),
                         "type": type(error).__name__})
+                job.pending_receipt_update = None
         finally:
             with self._condition:
-                self._active_id = None
+                state = self._snapshots[job.command_id]
+                # 持续发布失败仍保留原占用；不能因线程退出放行新的直接输入。
+                if (state['status'] in {'completed', 'failed', 'cancelled'}
+                        and state['dispatch_in_progress'] is False and job.pending_receipt_update is None):
+                    self._active_id = None
                 self._condition.notify_all()
 
     def _progress(self, job, progress):
@@ -828,6 +850,14 @@ class AgentCommandJobs(PreActionReviewWait, FieldReviewWait):
             if command_id not in self._snapshots:
                 raise AgentCommandError("command_unknown")
             return deepcopy(self._snapshots[command_id])
+
+    def is_finished(self, command_id):
+        """只提供内存中的调度提示；结算仍须核对原 ID 的持久回执。"""
+        self._path(command_id)
+        with self._condition:
+            state = self._snapshots.get(command_id)
+            return (state is not None and state["status"] in {"completed", "failed", "cancelled"}
+                and self._active_id != command_id)
 
     def resume(self, command_id, grounding_request_id, execution_id):
         if self.api_grounder is not None:

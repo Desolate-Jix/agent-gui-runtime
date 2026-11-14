@@ -14,7 +14,8 @@ _SCOPE = ContextVar("memory_grounding_target", default=None)
 
 
 class MemoryGroundingTarget:
-    def __init__(self, reference, resolution, *, read_current, selection_request=None, selection_bindings=None):
+    def __init__(self, reference, resolution, *, read_current, selection_request=None, selection_bindings=None,
+                 prepared_capture=None):
         if (not isinstance(resolution, dict) or resolution.get("status") != "matched"
                 or resolution.get("context_verified") is not True
                 or resolution.get("reference") != reference or not callable(read_current)):
@@ -28,6 +29,49 @@ class MemoryGroundingTarget:
         self.selection_request = deepcopy(selection_request)
         self.selection_bindings = deepcopy(selection_bindings)
         self._selection_before = None
+        self._prepared_capture = deepcopy(prepared_capture)
+        self._capture_owner = get_ident()
+
+    def take_prepared_capture(self, *, manager, identity, goal):
+        """Use this step's recent full frame once; dispatch still takes a new frame.
+
+        No coordinates or captures are reused across steps. If preparation took
+        too long, the normal live-capture path remains the fallback.
+        """
+        prepared, self._prepared_capture = self._prepared_capture, None
+        if prepared is None or self._planned or self._claimed or self.selection_enabled:
+            return None
+        self._identity(identity)
+        if goal != self.goal:
+            raise ValueError("memory_grounding_goal_changed")
+        if self._capture_owner != get_ident():
+            raise ValueError("memory_grounding_capture_owner_changed")
+        captured_at = prepared.get("completed_at")
+        if type(captured_at) not in (int, float) or not 0 <= monotonic() - captured_at <= 1.0:
+            return None
+        frame = self._resolution["frame"]
+        capture = prepared.get("capture")
+        bound = manager.get_bound_window()
+        expected = frame["window_identity"]
+        if (bound is None or bound.handle != expected["handle"] or bound.process_id != expected["process_id"]
+                or [bound.rect.left, bound.rect.top, bound.rect.right, bound.rect.bottom] != frame.get("window_rect")):
+            return None
+        if getattr(bound, "is_active", None) is not True:
+            popup_reader = getattr(manager, "get_owned_foreground_popup_handle", None)
+            if not callable(popup_reader) or popup_reader(bound) is None:
+                # Reactivation may change the visible surface. Let the ordinary
+                # capture path focus first, then collect and match fresh pixels.
+                return None
+        if (not isinstance(capture, dict) or capture.get("roi") not in (None, {})
+                or capture.get("window_rect") != frame.get("window_rect")
+                or capture.get("image_size") != frame["image_size"]
+                or Path(capture.get("image_path", "")).resolve() != Path(frame["image_path"]).resolve()):
+            return None
+        if sha256(Path(frame["image_path"]).read_bytes()).hexdigest() != frame["sha256"]:
+            raise ValueError("memory_grounding_source_hash_changed")
+        capture["memory_capture_reuse"] = {"scope": "same_step_preparation", "max_age_ms": 1000,
+            "dispatch_requires_fresh_capture": True}
+        return capture
 
     @property
     def selection_enabled(self):

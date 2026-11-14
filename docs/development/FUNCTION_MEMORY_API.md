@@ -1,6 +1,6 @@
 # 实验功能记忆 API
 
-本文描述当前源码接口，不代表已发布版本或完整学习模式验收。原格式操作范围见 [Excel 实机实验报告](../verification/FUNCTION_MEMORY_EXCEL_LIVE_20261112.md)；v2 的三种选区图表验证、耗时与限制见 [跨数据图表报告](../verification/FUNCTION_MEMORY_CHART_CAPABILITIES_20261112.md)。旧学习工作台入口仍封存；功能记忆复用现有执行队列、窗口身份、输入授权、取消及原 Main 审核门禁。
+本文描述当前源码接口，不代表已发布版本或完整学习模式验收。原格式操作范围见 [Excel 实机实验报告](../verification/FUNCTION_MEMORY_EXCEL_LIVE_20261112.md)；v2 的三种选区图表验证见 [跨数据图表报告](../verification/FUNCTION_MEMORY_CHART_CAPABILITIES_20261112.md)，最新速度见 [同布局实机对照](../verification/FUNCTION_MEMORY_SPEED_LIVE_20261115.md)。旧学习工作台入口仍封存；功能记忆复用现有执行队列、窗口身份、输入授权、取消及原 Main 审核门禁。
 
 ## 功能边界：先准备，再复用，再核验
 
@@ -62,6 +62,58 @@ instant_run(request_id="chart-trial-001", command=compiled["start_command"])
 - 模板面向相同显示比例与受支持布局。结果图检查要求与参考图相同像素尺寸及窗口几何尺寸；不提供任意窗口大小、DPI 或缩放泛化。移动窗口不等于允许改变布局。
 - `target_memory` 点击使用当前截图中的模板和上下文锚点，不重放旧屏幕坐标。带 `target_memory` 的 `input_sequence` 仍走 **legacy 输入流程**，保留 UIA 焦点／字段值核对等既有要求；字段不可读或只完成部分输入时不能据图像相似直接宣称成功。
 - 目前不能宣称完整 Excel `create_table` 功能可自动完成：同一功能中的独立创建表格模态窗口迁移尚未实现。对话框关闭、颜色变化或筛选箭头本身也不能证明指定区域已正确建表。
+
+## 准备阶段与原 Main 审核续行
+
+固定功能之前的数据选择仍由 Agent 决定。在 Excel 支持的现场，可向名称框输入 `Monthly!A1:B6` 一次完成切换工作表和选择范围；完成后检查实际选区与功能区入口，不默认假设 Home 已激活。此动作不是永久记忆中的数据内容。
+
+若准备输入需要支持“字段值被拒绝后，原 Main 看图审核，再只续 Enter”，应从开始放入真实的 `task_plan.v3`。例如当前 Agent 路线：
+
+```json
+{
+  "kind": "task_plan",
+  "request": {
+    "action": "start",
+    "vision_capabilities": {
+      "image_transport": "supported",
+      "current_vision": "supported"
+    },
+    "plan": {
+      "schema_version": "task_plan.v3",
+      "title": "Prepare Excel range",
+      "goal": "Select Monthly!A1:B6 for the current task.",
+      "inputs": {},
+      "steps": [{
+        "step_id": "select-range",
+        "action": {
+          "kind": "input_sequence",
+          "field_goal": "Excel Name Box at the left of the formula bar.",
+          "text": "Monthly!A1:B6",
+          "clear_existing": true,
+          "submit_search": true
+        },
+        "verification": {
+          "kind": "agent_judgment",
+          "decision_condition": "The Monthly sheet is active and cells A1:B6 are visibly selected."
+        }
+      }],
+      "completion": {
+        "step_id": "select-range",
+        "verification": {
+          "kind": "agent_judgment",
+          "decision_condition": "The Monthly sheet is active and cells A1:B6 are visibly selected."
+        }
+      }
+    }
+  }
+}
+```
+
+定位时按原 `pending_grounding` 识图、回传并续接。同一计划若返回 `field_review_packet.v1`，使用实际返回的 `caller_controls.review.request`，依据绑定的原图填写审核结论与理由，再使用返回的 `caller_controls.continue.request`；不自行拼接旧票据，不重输已完成文字。准备计划真正结束、Agent 确认选区后，才编译和运行功能记忆。
+
+公开默认入口已经会为独立 `input_sequence` 选择 visual 路线；只加 `field_evidence_mode:"visual"` 不会创建活跃计划。独立命令的声明性上下文不足以进入原任务字段审核等待；已经失败的命令不能事后补领续行票据。若原图因字段横向滚动只显示部分文字，应保留证据不足，不凭预期内容或“粘贴已派发”审核成功。
+
+上例结构和字段续行边界已离线验证；本轮实机速度表只统计固定图表步骤，不能把此准备计划示例写成已完成整套实机验收。
 
 ## 状态和存储
 

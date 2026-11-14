@@ -120,10 +120,13 @@ class ScreenshotService:
 
         bound = self._window_manager.get_bound_window()
         mark("backend_and_binding")
-        # 只用刚刷新过的前台事实省去重复激活，不缓存截图或省略前后来源校验。
+        # 已在前台的绑定窗口或已核实归属的弹窗不需要激活，也不需要激活后的等待。
+        # 仍逐次获取真实像素并核对前后绑定与可见性。
         if focus_window and (bound is None or getattr(bound, "is_active", None) is not True):
-            bound = self._window_manager.focus_bound_window()
-            self._wait_after_focus()
+            popup_reader = getattr(self._window_manager, "get_owned_foreground_popup_handle", None)
+            if bound is None or not callable(popup_reader) or popup_reader(bound) is None:
+                bound = self._window_manager.focus_bound_window()
+                self._wait_after_focus()
         if bound is None:
             raise ValueError("No bound window available to capture")
         mark("foreground_preparation")

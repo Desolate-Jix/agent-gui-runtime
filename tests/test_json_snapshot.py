@@ -113,43 +113,37 @@ def test_non_windows_permission_error_is_not_retried(tmp_path, monkeypatch):
     assert caught.value is error and len(calls) == 1
 
 
-def test_original_async_learning_ticket_survives_transient_terminal_file_lock(tmp_path):
-    from app.learning_memory.event_store import LearningEventStore
-    from scripts.run_local_step_session import flush_learning_receipts
+def test_original_async_execution_ticket_survives_transient_terminal_file_lock(tmp_path):
+    from app.learning_memory.workflow_runtime import WorkflowRuntime
     session = tmp_path / 'new-session'
-    (session / 'responses').mkdir(parents=True)
-    (session / 'agent-commands').mkdir()
-    store = LearningEventStore(session)
-    store.control('learning_start', {'scope': 'interface', 'title': 'New synthetic interface'}, 'start')
+    for directory in ('commands', 'responses', 'agent-commands'):
+        (session / directory).mkdir(parents=True)
+    runtime = WorkflowRuntime.__new__(WorkflowRuntime)
+    runtime.session = session
     for index in (1, 2):
         identity = 'action-' + str(index)
         command = {'kind': 'step', 'operation': 'execute_recognition_plan', 'request': {'goal': 'Open'}}
-        ticket = store.prepare(identity, command, None)
-        store.reserve(ticket)
+        write_json_snapshot(session / 'commands' / (identity + '.json'), command)
         write_json_snapshot(session / 'responses' / (identity + '.json'), {'command': command,
-            'learning_binding': ticket, 'result': {'contract_version': 'agent_command.v1', 'command_id': identity,
-                                                  'status': 'running'}})
+            'result': {'contract_version': 'agent_command.v1', 'command_id': identity, 'status': 'running'}})
         terminal = session / 'agent-commands' / (identity + '.json')
-        write_json_snapshot(terminal, {'contract_version': 'agent_command.v1', 'command_id': identity,
-            'status': 'completed', 'result': {'phase': 'returned', 'response': {'success': True,
-                'data': {'result': {'execution_path': {'action_executed': True}}}}}})
-        pending = {identity: ticket}
+        snapshot = {'contract_version': 'agent_command.v1', 'command_id': identity,
+            'status': 'completed', 'action_executed': True,
+            'result': {'phase': 'returned', 'response': {'success': True,
+                'data': {'result': {'execution_path': {'action_executed': True}}}}}}
+        write_json_snapshot(terminal, snapshot)
         if index == 2:
             with exclusive_windows_file(terminal) as release:
                 timer = threading.Timer(.06, release)
                 timer.start()
                 try:
-                    flush_learning_receipts(store, pending)
+                    result = runtime._read_result(identity)
                 finally:
                     timer.join()
         else:
-            flush_learning_receipts(store, pending)
-        assert not pending
-        event = store.control('learning_event', {'event_id': identity}, 'read-' + str(index))['event']
-        assert event['action_executed'] is True
-        assert event['terminal_receipt']['status'] == 'completed'
-    assert store.status()['event_count'] == 2 and store.status()['pending_count'] == 0
-
+            result = runtime._read_result(identity)
+        assert result == {'command_id': identity, 'status': 'completed', 'raw': snapshot}
+        assert read_json_snapshot(terminal) == snapshot
 
 def test_reader_does_not_block_atomic_publication(tmp_path):
     path = tmp_path / "report.json"

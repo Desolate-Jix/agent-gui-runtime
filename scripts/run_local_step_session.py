@@ -1,5 +1,6 @@
 """本地执行会话：保留原输入门禁，不启用学习记录或学习控制。"""
 from datetime import datetime, timezone
+from copy import deepcopy
 import argparse
 import hashlib
 import json
@@ -21,6 +22,20 @@ def now():
 def write(path, data):
     from app.core.json_snapshot import write_json_snapshot
     write_json_snapshot(path, data)
+
+
+def record_task_plan_snapshot(report, snapshot, *, clear_error=False):
+    """Publish a detached view of the maintained execution plan, after success."""
+    report["task_plan_run"] = deepcopy(snapshot)
+    if clear_error:
+        report.pop("task_plan_runtime_error", None)
+
+
+def record_task_plan_control(report, runtime, request, request_id, *, before_control=None):
+    result = runtime.control(request, request_id, before_control=before_control)
+    record_task_plan_snapshot(report, result,
+        clear_error=request["action"] in {"start", "continue"})
+    return result
 
 
 def configure_recognition_startup(coordinator, args, report):
@@ -445,8 +460,7 @@ def main():
                 try:
                     task_plan_snapshot = task_plan_runtime.tick()
                     if task_plan_snapshot is not None:
-                        report["task_plan_run"] = task_plan_snapshot
-                        report.pop("task_plan_runtime_error", None)
+                        record_task_plan_snapshot(report, task_plan_snapshot, clear_error=True)
                         publish_report()
                 except Exception as error:
                     task_plan_runtime.stop()
@@ -480,10 +494,7 @@ def main():
                     workflow_runtime.admit(path.stem, command)
                     task_plan_runtime.admit(path.stem, command)
                     check_agent_command_admission(agent_jobs, kind, command)
-                if kind == "task_plan":
-                    response["result"] = task_plan_runtime.control(command["request"], path.stem,
-                        before_control=admit_control)
-                else:
+                if kind != "task_plan":
                     admit_control()
                 workflow_bindings = None
                 if kind != "task_plan" and (command.get("request") or {}).get("target_memory") is not None:
@@ -496,9 +507,8 @@ def main():
                 agent_result = (dispatch_agent_command(agent_jobs, path.stem, command, target,
                     workflow_bindings=workflow_bindings) if kind != "task_plan" else None)
                 if kind == "task_plan":
-                    report["task_plan_run"] = response["result"]
-                    if command["request"]["action"] in {"start", "continue"}:
-                        report.pop("task_plan_runtime_error", None)
+                    response["result"] = record_task_plan_control(report, task_plan_runtime,
+                        command["request"], path.stem, before_control=admit_control)
                 elif agent_result is not None:
                     response['result'] = agent_result
                     response['observation'] = (agent_result.get('observation') or {}).get('capture')

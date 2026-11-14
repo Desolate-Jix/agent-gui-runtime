@@ -312,7 +312,9 @@ def test_corrupt_memory_does_not_prepare_model_or_dispatch(timed_scene, memory_s
 
 
 @pytest.mark.parametrize("changed", [False, True])
-def test_memory_uses_common_action_route_and_rechecks_before_input(memory_scene, monkeypatch, changed):
+@pytest.mark.parametrize("reuse_capture", [False, True])
+@pytest.mark.parametrize("foreground", [False, True])
+def test_memory_uses_common_action_route_and_rechecks_before_input(memory_scene, monkeypatch, changed, reuse_capture, foreground):
     from types import SimpleNamespace
     from app.api import action, vision
     from app.api.models.request import ExecuteRecognitionPlanRequest
@@ -324,15 +326,19 @@ def test_memory_uses_common_action_route_and_rechecks_before_input(memory_scene,
     _, resolution, identity = memory_scene
     current = deepcopy(resolution)
     frame = resolution["frame"]
-    bound = SimpleNamespace(handle=10, process_id=20, title="Fixture", process_name="fixture.exe",
+    frame["window_rect"] = [0, 0, 180, 100]
+    bound = SimpleNamespace(handle=10, process_id=20, title="Fixture", process_name="fixture.exe", is_active=foreground,
         rect=SimpleNamespace(left=0, top=0, right=180, bottom=100))
     manager = SimpleNamespace(get_bound_window=lambda: bound)
     native = {**identity, "contract_version": "windows_native_identity_observation_v1",
               "provider": "windows_native_identity", "status": "observed",
               "executable_path": "c:\\fixture\\fixture.exe"}
     monkeypatch.setattr(action, "window_manager", manager)
+    captures = []
+    capture = {"image_path": frame["image_path"], "image_size": frame["image_size"],
+        "window_size": frame["image_size"], "window_rect": frame["window_rect"], "roi": None}
     monkeypatch.setattr(action.screenshot_service, "capture_window", lambda **kw:
-                        {"image_path": frame["image_path"], "window_size": frame["image_size"], "roi": None})
+                        captures.append(kw["purpose"]) or deepcopy(capture))
     monkeypatch.setattr(action, "prepare_browser_content", lambda *args: None)
     monkeypatch.setattr(action, "_render_recognition_plan_overlay_for_execution", lambda p: None)
     monkeypatch.setattr(action, "write_trace", lambda **kw: str(__import__("pathlib").Path(frame["image_path"]).parent / "trace.json"))
@@ -345,13 +351,17 @@ def test_memory_uses_common_action_route_and_rechecks_before_input(memory_scene,
     clicks = []
     monkeypatch.setattr(action.input_controller, "click_point", lambda x, y, **kw:
                         clicks.append((x, y)) or {"clicked": True, "point": {"x": x, "y": y}})
-    target = _target(memory_scene, lambda path: current)
+    from app.core.memory_grounding_target import MemoryGroundingTarget, monotonic
+    target = MemoryGroundingTarget(memory_scene[0], resolution, read_current=lambda path: current,
+        prepared_capture={"capture": capture, "completed_at": monotonic()} if reuse_capture else None)
     request = ExecuteRecognitionPlanRequest.model_validate(_validated_request("execute_recognition_plan",
         {"goal": "Search", "enable_post_click_verification": False}))
     reader = SimpleNamespace(read_identity=lambda handle: deepcopy(native))
     with memory_grounding_scope(target), _local_operator_input_scope(manager=manager,
             identity_reader=reader, identity=native, window_rect=(0, 0, 180, 100), enabled=lambda: True):
         result = action.execute_recognition_plan(request)
+    assert captures.count("recognition_plan_execution") == (0 if reuse_capture and foreground else 1)
+    assert captures.count("memory-grounding-dispatch-check") == 1
     if changed:
         assert not result.success
         assert clicks == []

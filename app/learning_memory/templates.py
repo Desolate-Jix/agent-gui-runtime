@@ -140,8 +140,7 @@ def locate_template(library, events, learning_id, request):
 
 def match_template_frame(library, request, path, frame):
     from PIL import Image
-    import cv2
-    import numpy as np
+    from app.core.image_pixels import decode_pixels
     from app.operation.visual_asset_matching import match_visual_asset
     from app.desktop_review.interface_content import InterfaceContentService
     value = _load(library, request["template_id"])
@@ -169,7 +168,10 @@ def match_template_frame(library, request, path, frame):
     base.update(frame_sha256=request["frame_sha256"], event_id=request.get("event_id"), viewport_size=size)
     if size != value["viewport_size"]:
         return {**base, "status": "viewport_changed_relearn_required", "candidate": None}
-    gray = cv2.imdecode(np.frombuffer(png, dtype=np.uint8), cv2.IMREAD_GRAYSCALE)
+    try:
+        gray = decode_pixels(png, mode="gray").pixels
+    except ValueError:
+        gray = None
     if gray is None or float(gray.std()) < 5.0:
         return {**base, "status": "template_has_insufficient_detail", "candidate": None}
     x, y, w, h = value["crop_bbox"]
@@ -180,8 +182,9 @@ def match_template_frame(library, request, path, frame):
     result = match_visual_asset(asset_id=request["template_id"], template_path=template_path,
         target_image_path=path, label=value["label"], semantic_action="locate_control",
         allowed_region=roi, scales=(1.0,), methods=("gray_template",),
-        min_score=value["min_score"], min_score_gap=0.04, viewport_size=size)
-    # 匹配函数重开文件后再核对摘要，避免把更换后的图片绑定到原事件。
+        min_score=value["min_score"], min_score_gap=0.04, viewport_size=size,
+        template_raw=png, target_raw=raw)
+    # 匹配使用已核验的 bytes 快照；结束后仍检查文件变化，不把过期结果绑定到原事件。
     if hashlib.sha256(path.read_bytes()).hexdigest() != request["frame_sha256"]:
         raise ValueError("frame changed during matching")
     if hashlib.sha256(template_path.read_bytes()).hexdigest() != value["png_sha256"]:

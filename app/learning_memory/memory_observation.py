@@ -6,6 +6,8 @@ from math import isfinite
 import ntpath
 from pathlib import Path
 from uuid import uuid4
+from copy import deepcopy
+from time import monotonic
 
 from PIL import Image
 
@@ -71,7 +73,7 @@ def _needs_uia(recipe):
     return any(isinstance(item, dict) and item.get("kind") in {"uia", "visible_row"} for item in rows)
 
 
-def capture_memory_observation(coordinator, handle, pid, *, image_path=None, recipe=None):
+def capture_memory_observation(coordinator, handle, pid, *, image_path=None, recipe=None, capture_out=None):
     if type(handle) is not int or handle <= 0 or type(pid) is not int or pid <= 0:
         raise ValueError("memory_observation_target_invalid")
     manager = coordinator._windows()
@@ -79,10 +81,12 @@ def capture_memory_observation(coordinator, handle, pid, *, image_path=None, rec
     reader = WindowsNativeIdentityReader(window_manager=manager)
     identity, executable = _identity(reader, handle, pid)
     window_class = _window_class(handle)
+    capture = None
     if image_path is None:
         directory = Path(coordinator._runtime_output_root) / "memory-observations" / uuid4().hex
         capture = ScreenshotService(window_manager=manager, capture_dir=directory).capture_window(
             focus_window=False, purpose="memory-current-observation")
+        capture_completed = monotonic()
         image_path = capture.get("image_path")
         if not image_path or capture.get("roi") is not None and capture["roi"] != {}:
             raise ValueError("memory_observation_full_capture_required")
@@ -113,6 +117,9 @@ def capture_memory_observation(coordinator, handle, pid, *, image_path=None, rec
         raise ValueError("memory_observation_identity_changed")
     if sha256(Path(path).read_bytes()).hexdigest() != digest:
         raise ValueError("memory_observation_capture_changed")
+    if capture_out is not None and capture is not None:
+        # Only the host-owned current capture is reusable, never a supplied image.
+        capture_out.update(capture=deepcopy(capture), completed_at=capture_completed)
     return frame, {"uia": uia}
 
 

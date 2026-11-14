@@ -5,6 +5,7 @@ from pathlib import Path
 from typing import Any
 
 import cv2
+from app.core.image_pixels import decode_pixels, prepared_pixels
 
 
 VISUAL_ASSET_MATCH_CONTRACT = "visual_asset_match_v1"
@@ -25,13 +26,15 @@ def match_visual_asset(
     artifact_dir: str | Path | None = None,
     capture_id: str | None = None,
     viewport_size: dict[str, Any] | None = None,
+    template_raw: bytes | None = None,
+    target_raw: bytes | None = None,
 ) -> dict[str, Any]:
     started = time.perf_counter()
     template_file = Path(template_path)
     target_file = Path(target_image_path)
-    target = cv2.imread(str(target_file), cv2.IMREAD_COLOR)
-    template = cv2.imread(str(template_file), cv2.IMREAD_COLOR)
-    if target is None:
+    target_content = _read_pixels(target_file, target_raw)
+    template_content = _read_pixels(template_file, template_raw)
+    if target_content is None:
         return _failed_result(
             asset_id=asset_id,
             label=label,
@@ -45,7 +48,7 @@ def match_visual_asset(
             capture_id=capture_id,
             viewport_size=viewport_size,
         )
-    if template is None:
+    if template_content is None:
         return _failed_result(
             asset_id=asset_id,
             label=label,
@@ -60,7 +63,9 @@ def match_visual_asset(
             viewport_size=viewport_size,
         )
 
+    target, template = target_content.pixels, template_content.pixels
     search, offset, normalized_region = _search_region(target, allowed_region)
+    search_key = (target_content.sha256, offset, search.shape[:2])
     current_roi_ref = _write_match_artifact(
         artifact_dir,
         f"{asset_id}.current_roi.png",
@@ -69,11 +74,20 @@ def match_visual_asset(
     best: dict[str, Any] | None = None
     ranked: list[dict[str, Any]] = []
     for scale in scales:
-        resized_color = _resize_template(template, float(scale))
+        scale = float(scale)
+        resized_color = (template if scale == 1.0 else prepared_pixels(
+            ("visual_template_resize", template_content.sha256, scale),
+            lambda: _resize_template(template, scale)))
         if resized_color.shape[0] > search.shape[0] or resized_color.shape[1] > search.shape[1]:
             continue
         for method in methods:
-            prepared_search, prepared_template = _prepare_match_images(search, resized_color, method)
+            normalized_method = "edge_template" if str(method or "gray_template").casefold() == "edge_template" else "gray_template"
+            prepared_search = prepared_pixels(
+                ("visual_search", *search_key, normalized_method),
+                lambda: _prepare_match_image(search, normalized_method))
+            prepared_template = prepared_pixels(
+                ("visual_template", template_content.sha256, scale, normalized_method),
+                lambda: _prepare_match_image(resized_color, normalized_method))
             response = cv2.matchTemplate(prepared_search, prepared_template, cv2.TM_CCOEFF_NORMED)
             for scored in _top_template_locations(response, limit=2):
                 location = scored["location"]
@@ -185,6 +199,15 @@ def match_visual_asset(
     }
 
 
+def _read_pixels(path, raw):
+    # A path is never a cache key: replaced files with unchanged metadata must
+    # decode as new content too. Callers may supply an already verified snapshot.
+    try:
+        return decode_pixels(path.read_bytes() if raw is None else raw, mode="bgr")
+    except (OSError, ValueError, cv2.error):
+        return None
+
+
 def _failed_result(
     *,
     asset_id: str,
@@ -235,12 +258,12 @@ def _resize_template(template: Any, scale: float) -> Any:
 
 
 def _prepare_match_images(search: Any, template: Any, method: str) -> tuple[Any, Any]:
-    normalized = str(method or "gray_template").casefold()
-    search_gray = cv2.cvtColor(search, cv2.COLOR_BGR2GRAY)
-    template_gray = cv2.cvtColor(template, cv2.COLOR_BGR2GRAY)
-    if normalized == "edge_template":
-        return cv2.Canny(search_gray, 50, 150), cv2.Canny(template_gray, 50, 150)
-    return search_gray, template_gray
+    return _prepare_match_image(search, method), _prepare_match_image(template, method)
+
+
+def _prepare_match_image(image: Any, method: str) -> Any:
+    gray = cv2.cvtColor(image, cv2.COLOR_BGR2GRAY)
+    return cv2.Canny(gray, 50, 150) if str(method or "gray_template").casefold() == "edge_template" else gray
 
 
 def _top_template_locations(response: Any, *, limit: int) -> list[dict[str, Any]]:

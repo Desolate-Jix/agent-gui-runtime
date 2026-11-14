@@ -52,10 +52,15 @@ def prepare_memory_grounding(coordinator, *, request, handle, pid, action=None, 
     if bound is None or bound.handle != handle or bound.process_id != pid:
         raise ValueError("memory_window_binding_changed")
 
+    prepared_capture = {}
+    reuse_capture = (action.get("kind") == "click" and request.get("selection_intent") is None
+        and all(row["kind"] == "template" for row in [*recipe["scope"].get("anchors", []), *recipe["strategies"]]))
+
     def read_current(image_path=None):
         # 原生读取期间释放库锁，每次匹配重新校验不可变文件及其证据。
         frame, observations = capture_memory_observation(coordinator, handle, pid,
-            image_path=image_path, recipe=recipe)
+            image_path=image_path, recipe=recipe,
+            **({"capture_out": prepared_capture} if reuse_capture and image_path is None else {}))
         with MemoryWorkspace(root) as library:
             result = resolve_target_recipe(library, reference, frame=frame,
                 observations=observations, bindings=resolver_bindings)
@@ -84,6 +89,7 @@ def prepare_memory_grounding(coordinator, *, request, handle, pid, action=None, 
 
     resolution = read_current()
     target = (MemoryGroundingTarget(reference, resolution, read_current=read_current,
+              **({"prepared_capture": prepared_capture} if prepared_capture else {}),
               **({'selection_request': request, 'selection_bindings': {**memory_bindings,
                   'session_directory': str(Path(coordinator._runtime_output_root).resolve().parent)}}
                  if request.get('selection_intent') is not None else {}))

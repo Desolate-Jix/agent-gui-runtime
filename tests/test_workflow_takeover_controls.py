@@ -75,11 +75,12 @@ def test_commit_control_requires_the_original_preview_digest(import_scene):
 
 
 def preview_with_report_completion(public):
-    from scripts.run_local_step_session import record_workflow_snapshot
+    from copy import deepcopy
     view = preview(public)
     path = public.scene.new / 'report.json'
     report = read_json_snapshot(path)
-    record_workflow_snapshot(report, view, clear_error=False)
+    # Archived workflow evidence is a fixture, not a retired host entrypoint.
+    report['workflow_run'] = deepcopy(view)
     report.setdefault('completed_commands', []).append({'name': 'public-preview.json', 'status': 'returned'})
     write_json_snapshot(path, report)
     return view

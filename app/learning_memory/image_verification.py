@@ -1,7 +1,6 @@
 """可选本地预期图像检查；只读观察，不重放输入。"""
 from copy import deepcopy
 from hashlib import sha256
-from io import BytesIO
 from math import isfinite
 from pathlib import Path
 import re
@@ -9,7 +8,7 @@ from time import monotonic, sleep
 
 import cv2
 import numpy as np
-from PIL import Image
+from app.core.image_pixels import decode_pixels
 from app.desktop_review.external_mapping import canonical_json_bytes
 
 
@@ -37,12 +36,11 @@ def validate_image_check(value) -> dict:
 
 
 def _pixels(raw, check):
-    if sha256(raw).hexdigest() != check["reference_sha256"]:
-        raise ValueError("workflow_image_reference_sha256_changed")
-    with Image.open(BytesIO(raw)) as image:
-        if image.format != "PNG" or list(image.size) != check["reference_size"]:
-            raise ValueError("workflow_image_reference_size_invalid")
-        pixels = np.array(image.convert("RGB"))
+    decoded = decode_pixels(raw, expected_sha256=check["reference_sha256"],
+                            changed_reason="workflow_image_reference_sha256_changed",
+                            expected_format="PNG", expected_size=check["reference_size"],
+                            metadata_reason="workflow_image_reference_size_invalid")
+    pixels = decoded.pixels
     x, y, w, h = check["template_bbox"]
     template = pixels[y:y+h, x:x+w]
     if float(cv2.cvtColor(template, cv2.COLOR_RGB2GRAY).std()) < 5:
@@ -74,14 +72,16 @@ def match_image_check(check, reference_raw, current_frame, *, current_raw=None) 
     try:
         reference = _pixels(reference_raw, check)
         raw = Path(current_frame["image_path"]).read_bytes() if current_raw is None else current_raw
-        if sha256(raw).hexdigest() != current_frame["sha256"]:
-            raise ValueError("workflow_image_capture_sha256_changed")
-        with Image.open(BytesIO(raw)) as image:
-            size = current_frame["image_size"]
-            if (image.format != "PNG" or list(image.size) != check["reference_size"]
-                    or image.size != (size["width"], size["height"])):
-                raise ValueError("workflow_image_current_size_changed")
-            current = np.array(image.convert("RGB"))
+        size = current_frame["image_size"]
+        if [size["width"], size["height"]] != check["reference_size"]:
+            if sha256(raw).hexdigest() != current_frame["sha256"]:
+                raise ValueError("workflow_image_capture_sha256_changed")
+            raise ValueError("workflow_image_current_size_changed")
+        decoded = decode_pixels(raw, expected_sha256=current_frame["sha256"],
+                                changed_reason="workflow_image_capture_sha256_changed",
+                                expected_format="PNG", expected_size=check["reference_size"],
+                                metadata_reason="workflow_image_current_size_changed")
+        current = decoded.pixels
         rect = current_frame["window_rect"]
         if len(rect) != 4 or [rect[2]-rect[0], rect[3]-rect[1]] != check["reference_size"]:
             raise ValueError("workflow_image_window_geometry_changed")

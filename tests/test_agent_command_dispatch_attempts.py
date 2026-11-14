@@ -31,7 +31,8 @@ def _found(pending):
             'click_point':{'x':30,'y':20},'evidence_source':'agent_visual'}], 'selected_candidate_id':'one'}
 
 
-def _exercise(tmp_path, monkeypatch, route, outcomes, *, fail_write=None):
+def _exercise(tmp_path, monkeypatch, route, outcomes, *, fail_write=None, fail_writes=1,
+              fail_attempt=1, worker_errors=None, inspect_done=None, fail_finish=False):
     image=tmp_path/'frame.png'
     Image.new('RGB',(100,80),'white').save(image)
     capture={'image_path':str(image),'sha256':sha256(image.read_bytes()).hexdigest(),
@@ -44,14 +45,29 @@ def _exercise(tmp_path, monkeypatch, route, outcomes, *, fail_write=None):
     failed_write=[]
     def write(filename,value):
         attempts=value.get('dispatch_attempts',[])
-        if (filename==path and fail_write and not failed_write and attempts
-                and attempts[-1]['status']==fail_write):
+        matching = (value.get('status') == 'completed' if fail_write == 'terminal' else
+            bool(attempts) and attempts[-1]['index'] == fail_attempt and attempts[-1]['status'] == fail_write)
+        if (filename==path and fail_write and matching
+                and (fail_writes is None or len(failed_write) < fail_writes)):
             failed_write.append(fail_write)
             raise OSError('dispatch_snapshot_write_failed')
         original_write(filename,value)
         if filename==path:
             snapshots.append((native_finished.is_set(),json.loads(path.read_text(encoding='utf-8'))))
     monkeypatch.setattr(module,'write_json_snapshot',write)
+    if worker_errors is not None:
+        original_thread = module.Thread
+        class CapturingThread(original_thread):
+            def run(self):
+                try:
+                    super().run()
+                except Exception as error:
+                    worker_errors.append(error)
+        monkeypatch.setattr(module, 'Thread', CapturingThread)
+    if fail_finish:
+        def finish(*args, **kwargs):
+            raise OSError('grounding_completion_write_failed')
+        monkeypatch.setattr(store, 'finish_execution', finish)
     class Owner:
         def call(self,callback):
             return callback()
@@ -63,6 +79,9 @@ def _exercise(tmp_path, monkeypatch, route, outcomes, *, fail_write=None):
             native_finished.clear()
             before_calls.append(json.loads(path.read_text(encoding='utf-8')))
             value=outcomes[len(before_calls)-1]
+            if kwargs.get('grounding_target') is not None:
+                # 合成调用模拟已领取输入边界，不调用真实原生动作。
+                kwargs['grounding_target']._claimed = value is not False
             if isinstance(value,Exception):
                 native_finished.set()
                 raise value
@@ -94,7 +113,14 @@ def _exercise(tmp_path, monkeypatch, route, outcomes, *, fail_write=None):
             pending=_wait(jobs,'job-1',{'awaiting_grounding'})['pending_grounding']
             store.resolve(pending['request_id'],_found(pending))
             jobs.resume('job-1',pending['request_id'],'attempt-exec')
-        done=_wait(jobs,'job-1',{'completed','failed','cancelled'})
+        if worker_errors is None:
+            done=_wait(jobs,'job-1',{'completed','failed','cancelled'})
+        else:
+            jobs._jobs['job-1'].thread.join(timeout=2)
+            assert not jobs._jobs['job-1'].thread.is_alive()
+            done=jobs.get('job-1')
+        if inspect_done is not None:
+            inspect_done(jobs, done)
         assert jobs.close(timeout=2)
         return before_calls,snapshots,receipts,done
     finally:
@@ -151,10 +177,79 @@ def test_failed_started_write_prevents_native_call(tmp_path,monkeypatch,route):
 
 
 @pytest.mark.parametrize('route',['memory','vision','nonrecognition'])
-def test_failed_return_write_leaves_durable_started_not_no_input(tmp_path,monkeypatch,route):
-    before,writes,receipts,done=_exercise(tmp_path,monkeypatch,route,[True],fail_write='returned')
+@pytest.mark.parametrize('executed',[True, False, None])
+def test_failed_return_write_preserves_receipt_in_failed_terminal_without_replay(tmp_path,monkeypatch,route,executed):
+    before,writes,receipts,done=_exercise(tmp_path,monkeypatch,route,[executed],fail_write='returned')
     assert len(before)==len(receipts)==1
-    assert done['status']=='failed' and done['action_executed'] is None
+    assert done['status']=='failed' and done['action_executed'] is executed
+    assert done['error']=={'code':'dispatch_snapshot_write_failed','type':'OSError'}
+    assert done['dispatch_attempts'][-1]['status']=='returned'
+    assert done['dispatch_attempts'][-1]['action_executed'] is executed
+    assert done['dispatch_in_progress'] is False
+    assert done['last_execution']['receipt']==receipts[0]
+    assert done['observation']==receipts[0]['observation']
+    assert len(done['local_invocations'])==1
+    assert done['automatic_retry_allowed'] is False
+    assert json.loads((tmp_path/'agent-commands/job-1.json').read_text(encoding='utf-8'))==done
+    for native_returned,state in writes:
+        if native_returned and state['dispatch_in_progress'] is False:
+            assert state['last_execution']['receipt']==receipts[0]
+            assert state['action_executed'] is executed
+    if route=='vision':
+        handoff=json.loads(next((tmp_path/'grounding').glob('*.json')).read_text(encoding='utf-8'))
+        assert handoff['execution_result']==receipts[0]
+
+
+@pytest.mark.parametrize('route',['memory','vision','nonrecognition'])
+def test_persistent_return_write_failure_keeps_unsettled_boundary_and_blocks_new_id(tmp_path,monkeypatch,route):
+    errors=[]
+    def blocked(jobs,done):
+        assert jobs.active is True and jobs.is_finished('job-1') is False
+        with pytest.raises(module.AgentCommandError,match='command_active'):
+            jobs.start('new-input',{'kind':'step','operation':'execute_recognition_plan','request':{'goal':'Other'}},
+                {'handle':100,'process_id':200},{'image_transport':'supported','current_vision':'supported'})
+        with pytest.raises(module.AgentCommandError,match='not_awaiting'):
+            jobs.resume('job-1','unused','do-not-replay')
+        assert not (tmp_path/'agent-commands/new-input.json').exists()
+    before,writes,receipts,done=_exercise(tmp_path,monkeypatch,route,[True],fail_write='returned',
+        fail_writes=None,worker_errors=errors,inspect_done=blocked)
+    assert len(before)==len(receipts)==len(errors)==1
+    assert isinstance(errors[0],OSError)
+    assert done['status']=='running' and done['action_executed'] is None
     assert done['dispatch_attempts'][-1]['status']=='started'
     assert done['dispatch_in_progress'] is True and done['last_execution'] is None
+    durable=json.loads((tmp_path/'agent-commands/job-1.json').read_text(encoding='utf-8'))
+    assert durable['dispatch_in_progress'] is True and durable['action_executed'] is None
+    assert durable['automatic_retry_allowed'] is False
+
+
+@pytest.mark.parametrize('route',['memory','vision','nonrecognition'])
+def test_terminal_publication_failure_does_not_erase_already_published_true(tmp_path,monkeypatch,route):
+    before,writes,receipts,done=_exercise(tmp_path,monkeypatch,route,[True],fail_write='terminal')
+    assert len(before)==len(receipts)==1
+    assert done['status']=='failed' and done['action_executed'] is True
+    assert done['dispatch_attempts'][-1]['status']=='returned'
+    assert done['last_execution']['receipt']==receipts[0]
+    assert done['automatic_retry_allowed'] is False
+
+
+@pytest.mark.parametrize('second',[False,None])
+def test_later_receipt_publication_failure_preserves_prior_true_and_both_invocations(tmp_path,monkeypatch,second):
+    before,writes,receipts,done=_exercise(tmp_path,monkeypatch,'nonrecognition',[True,second],
+        fail_write='returned',fail_attempt=2)
+    assert len(before)==len(receipts)==2
+    assert done['status']=='failed' and done['action_executed'] is True
+    assert [row['action_executed'] for row in done['dispatch_attempts']]==[True,second]
+    assert done['last_execution']['receipt']==receipts[-1]
+    assert len(done['local_invocations'])==2
+    assert done['automatic_retry_allowed'] is False
+
+
+def test_handoff_completion_failure_preserves_original_returned_true(tmp_path,monkeypatch):
+    before,writes,receipts,done=_exercise(tmp_path,monkeypatch,'vision',[True],fail_finish=True)
+    assert len(before)==len(receipts)==1
+    assert done['status']=='failed' and done['action_executed'] is True
+    assert done['last_execution']['receipt']==receipts[0]
+    assert done['dispatch_attempts'][-1]['status']=='returned'
+    assert done['error']['code']=='grounding_completion_write_failed'
     assert done['automatic_retry_allowed'] is False

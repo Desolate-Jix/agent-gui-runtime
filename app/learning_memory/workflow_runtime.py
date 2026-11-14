@@ -24,6 +24,8 @@ class WorkflowRuntime:
         self._enabled_run = None
         self._control_id = None
         self._next_tick = 0.0
+        self._pending_execution_id = None
+        self._completion_wake_id = None
         self.runner = WorkflowRunner(self.session, library_root=coordinator._memory_library_root,
             submit_command=self._enqueue, read_result=self._read_result, verify_step=self._verify,
             settle_failed=self._settle_failed)
@@ -114,6 +116,7 @@ class WorkflowRuntime:
             return trials.record_failed_execution(run_id, request_id, execution_id)
 
     def _remember_active(self, snapshot):
+        self._pending_execution_id = snapshot.get("active_command_id")
         settling_cancel = snapshot.get("status") == "cancel_requested" and snapshot.get("pending")
         if snapshot["runner_state"] in _TERMINAL or (not settling_cancel and snapshot.get("wait_reason") not in _AUTO_WAITS):
             self._enabled_run = None
@@ -155,8 +158,21 @@ class WorkflowRuntime:
         finally:
             self._control_id = None
 
+    def _completed_command_ready(self):
+        execution_id = self._pending_execution_id
+        finished = getattr(self.agent_jobs, "is_finished", None)
+        if (execution_id is None or execution_id == self._completion_wake_id
+                or finished is None or not finished(execution_id)):
+            return False
+        # 每个原命令只提前唤醒一次；观察/审核仍待结算时保持原轮询节流。
+        self._completion_wake_id = execution_id
+        return True
+
     def tick(self, *, force=False):
-        if self._enabled_run is None or (not force and monotonic() < self._next_tick):
+        if self._enabled_run is None:
+            return None
+        completed = self._completed_command_ready()
+        if not force and monotonic() < self._next_tick and not completed:
             return None
         if (self.session / "closing.json").exists():
             self.stop()
@@ -198,6 +214,7 @@ class WorkflowRuntime:
     def stop(self):
         # 重开只显示原账本，显式继续之前不得恢复调度。
         self._enabled_run = None
+        self._pending_execution_id = None
 
 
 __all__ = ["WorkflowRuntime"]

@@ -116,6 +116,20 @@ def _record_operational_memory_feedback(
         }
 
 
+def _capture_recognition_input(request):
+    from app.core.memory_grounding_target import current_memory_grounding
+    from app.core.local_input_policy import current_local_operator_identity
+
+    memory = current_memory_grounding()
+    if memory is not None:
+        capture = memory.take_prepared_capture(manager=window_manager, goal=request.goal,
+            identity=current_local_operator_identity(window_manager))
+        if capture is not None:
+            return capture
+    return screenshot_service.capture_window(save_image=True, purpose="recognition_plan_execution",
+        name_hint=request.app_name or "recognition_plan")
+
+
 def _run_recognition_plan_for_execution(request: VisionRecognitionPlanRequestModel) -> APIResponse:
     from app.core.agent_grounding_target import current_agent_grounding
     from app.core.memory_grounding_target import current_memory_grounding
@@ -2019,11 +2033,7 @@ def execute_recognition_plan(request: ExecuteRecognitionPlanRequest) -> APIRespo
                     with timer.step("browser_content_preparation"):
                         content_preparation = prepare_browser_content(window_manager, request.goal)
                 with timer.step("capture_live_window"):
-                    live_capture = screenshot_service.capture_window(
-                        save_image=True,
-                        purpose="recognition_plan_execution",
-                        name_hint=request.app_name or "recognition_plan",
-                    )
+                    live_capture = _capture_recognition_input(request)
                 from app.core.settled_observation_scope import publish_before_capture
                 publish_before_capture(manager=window_manager, request=request.model_dump(),
                     caller=execute_recognition_plan, verifier=verifier, capture=live_capture)
