@@ -6,6 +6,7 @@ full frozen plan. Activation additionally reconstructs and compares the plan.
 """
 from __future__ import annotations
 
+
 from contextlib import contextmanager
 from hashlib import sha256
 import errno
@@ -16,6 +17,14 @@ import re
 from threading import Lock
 import time
 from uuid import uuid4
+
+
+_STUDIO_DEFAULT_COPY = {
+    "title": ("recording_title", "未命名示范", "Untitled recording"),
+    "goal": ("recording_goal", "重复示范中的软件操作。", "Repeat the demonstrated steps."),
+    "agent_prepares": ("prepare_task", "准备本次任务数据并进入该功能的起始界面。", "Prepare the data for this task and open the feature’s starting screen."),
+    "business_checklist": ("check_task", "核对本次任务的实际数据和结果。", "Check the data and results for this task."),
+}
 
 
 _ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,159}\Z")
@@ -131,7 +140,7 @@ def _definition(value):
     fields = {"schema_version", "memory_id", "title", "application", "parameters", "plan"}
     if version == "function_memory.v2":
         fields.add("function_contract")
-    if (type(value) is not dict or set(value) != fields
+    if (type(value) is not dict or set(value) - {"presentation"} != fields
             or type(version) is not str or version not in {"function_memory.v1", "function_memory.v2"}):
         raise ValueError("function_memory_definition_fields_invalid")
     if version == "function_memory.v2":
@@ -161,6 +170,58 @@ def _definition(value):
     if (type(plan) is not dict or set(plan) != {"schema_version", "title", "goal", "steps", "completion"}
             or plan["schema_version"] != "task_plan.v3"):
         raise ValueError("function_memory_plan_template_invalid")
+    if "presentation" in value:
+        presentation = value["presentation"]
+        if (type(presentation) is not dict or "step_labels" not in presentation
+                or set(presentation) - {"step_labels", "step_evidence", "generated_copy"}):
+            raise ValueError("function_memory_presentation_invalid")
+        labels = presentation["step_labels"]
+        if type(labels) is not dict or set(labels) - {step["step_id"] for step in plan["steps"]}:
+            raise ValueError("function_memory_step_labels_invalid")
+        for label in labels.values():
+            _text(label, "step_label", 200)
+        if "generated_copy" in presentation:
+            generated = presentation["generated_copy"]
+            if (type(generated) is not dict or set(generated) != {"fields", "labels"}
+                    or type(generated["fields"]) is not dict or type(generated["labels"]) is not dict
+                    or set(generated["fields"]) - set(_STUDIO_DEFAULT_COPY)
+                    or set(generated["labels"]) - set(labels)):
+                raise ValueError("function_memory_generated_copy_invalid")
+            contract = value.get("function_contract", {})
+            raw_fields = {"title": value["title"], "goal": plan["goal"],
+                "agent_prepares": contract.get("agent_prepares", []),
+                "business_checklist": contract.get("return_to_agent", {}).get("checklist", [])}
+            for field, source in generated["fields"].items():
+                key, *defaults = _STUDIO_DEFAULT_COPY[field]
+                current = raw_fields[field]
+                expected_fields = {"key", "value", "index"} if type(current) is list else {"key", "value"}
+                if type(source) is not dict or set(source) != expected_fields or source.get("key") != key or source.get("value") not in defaults:
+                    raise ValueError("function_memory_generated_copy_invalid")
+                if type(current) is list:
+                    index = source["index"]
+                    if type(index) is not int or not 0 <= index < len(current):
+                        raise ValueError("function_memory_generated_copy_invalid")
+                    current = current[index]
+                if current != source["value"]:
+                    raise ValueError("function_memory_generated_copy_invalid")
+            if any(labels[step_id] != label for step_id, label in generated["labels"].items()):
+                raise ValueError("function_memory_generated_copy_invalid")
+        evidence = presentation.get("step_evidence", {})
+        steps_by_id = {step["step_id"]: step for step in plan["steps"]}
+        if type(evidence) is not dict or set(evidence) - set(steps_by_id):
+            raise ValueError("function_memory_step_evidence_invalid")
+        for step_id, item in evidence.items():
+            from app.learning_memory.image_verification import validate_image_check
+            step = steps_by_id[step_id]
+            rule = step["verification"]
+            if (type(item) is not dict or set(item) != {"after_image_check"}
+                    or step["action"]["kind"] != "click"
+                    or step["action"].get("target_memory") is None or type(rule) is not dict
+                    or set(rule) != {"kind", "decision_condition", "review_policy"}
+                    or rule.get("kind") != "agent_judgment" or rule.get("review_policy") != "always_main"):
+                raise ValueError("function_memory_step_evidence_binding_invalid")
+            _text(rule.get("decision_condition"), "decision_condition")
+            validate_image_check(item["after_image_check"])
     if set(_references(plan)) - set(parameters):
         raise ValueError("function_memory_input_reference_unknown")
     binding = {"schema_version": "function_memory_binding.v1", "memory_id": value["memory_id"],
@@ -336,6 +397,57 @@ class FunctionMemoryCatalog:
     def get(self, memory_id, revision_sha256=None):
         with _exclusive(self.root):
             return self._entry(self._read_state(memory_id), revision_sha256)
+
+    @staticmethod
+    def _revision_order(state):
+        order, seen = [], set()
+        revision = state["latest_revision_sha256"]
+        while revision is not None:
+            if revision in seen:
+                raise ValueError("function_memory_catalog_state_invalid")
+            seen.add(revision)
+            order.append(revision)
+            revision = state["revisions"][revision]["parent_revision_sha256"]
+        if len(seen) != len(state["revisions"]):
+            raise ValueError("function_memory_catalog_state_invalid")
+        return order
+
+    def list_revisions(self, memory_id):
+        """Return full entries, latest first then ancestors in reverse save order.
+
+        Save accepts only the current latest parent. Its persisted parent chain
+        preserves save order even though canonical JSON sorts revision hashes.
+        All entries use one locked state snapshot; this method never saves one.
+        """
+        if not self._state_path(memory_id).is_file():
+            raise ValueError("function_memory_not_found")
+        with _exclusive(self.root):
+            state = self._read_state(memory_id)
+            return [self._entry(state, revision) for revision in self._revision_order(state)]
+
+    def browse_revisions(self):
+        """Read the picker in one snapshot. Omit unreadable entries from selectable results."""
+        groups, unavailable = [], []
+        with _exclusive(self.root):
+            for directory in sorted(self.root.iterdir()):
+                memory_id = directory.name
+                if not _ID.fullmatch(memory_id) or not directory.is_dir():
+                    continue
+                try:
+                    state = self._read_state(memory_id)
+                    order = self._revision_order(state)
+                except (OSError, ValueError, KeyError, TypeError):
+                    unavailable.append({"memory_id": memory_id})
+                    continue
+                entries = []
+                for revision in order:
+                    try:
+                        entries.append(self._entry(state, revision))
+                    except (OSError, ValueError, KeyError, TypeError):
+                        unavailable.append({"memory_id": memory_id, "revision_sha256": revision})
+                if entries:
+                    groups.append(entries)
+        return groups, unavailable
 
     def list(self, application=None):
         if type(application) is str:

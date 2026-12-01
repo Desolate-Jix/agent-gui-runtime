@@ -176,6 +176,86 @@ def check_decision_dependencies():
         "limitation": "Offline dependency and durable authentication check; no provider accuracy or desktop acceptance"}
 
 
+def check_function_studio(root):
+    """Load real ASGI pages from the payload; no listener or Runtime is started."""
+    from html.parser import HTMLParser
+    from fastapi.testclient import TestClient
+    from app.function_memory import studio as studio_module, studio_http
+    root = Path(root).resolve()
+    for module in (studio_module, studio_http):
+        if not Path(module.__file__).resolve().is_relative_to(root):
+            raise ValueError("Studio source leaked outside execution component: " + module.__name__)
+    calls = []
+
+    def no_desktop(*args, **kwargs):
+        calls.append(True)
+        raise AssertionError("offline Studio preflight must not construct a Runtime session")
+
+    class Page(HTMLParser):
+        def __init__(self):
+            super().__init__()
+            self.tags = []
+
+        def handle_starttag(self, tag, attributes):
+            self.tags.append({"tag": tag, **dict(attributes)})
+
+    origin, token = "http://127.0.0.1:17871", "offline-studio-payload-token"
+    with tempfile.TemporaryDirectory(prefix="function-studio-closure-") as temporary:
+        studio = studio_module.FunctionStudio(root, Path(temporary) / "data", session_factory=no_desktop)
+        try:
+            app = studio_http.create_studio_app(studio, origin=origin, token=token)
+            with TestClient(app, base_url=origin) as client:
+                index = client.get("/")
+                if index.status_code != 200 or "__STUDIO_TOKEN__" in index.text:
+                    raise ValueError("Studio payload HTML failed to load")
+                page = Page()
+                page.feed(index.text)
+                authorization = next((row for row in page.tags if row.get("id") == "allow-actions"), {})
+                if (authorization.get("tag") != "input" or authorization.get("type") != "checkbox"
+                        or "checked" in authorization
+                        or not any(row.get("name") == "studio-token" and row.get("content") == token for row in page.tags)
+                        or not any(row.get("tag") == "script" and row.get("src") == "/studio.js" for row in page.tags)
+                        or not any(row.get("rel") == "stylesheet" and row.get("href") == "/studio.css" for row in page.tags)):
+                    raise ValueError("Studio payload HTML defaults or asset bindings are invalid")
+                scripts = [row.get("src") for row in page.tags if row.get("tag") == "script"]
+                if scripts != ["/studio.js"]:
+                    raise ValueError("Studio assets must load through the existing standalone editor routes")
+                static_paths = ["/"]
+                for path, media in [(src, "text/javascript") for src in scripts] + [("/studio.css", "text/css")]:
+                    response = client.get(path)
+                    expected = (root / "app/function_memory/web" / path[1:]).read_bytes()
+                    if (response.status_code != 200 or response.content != expected
+                            or not response.headers.get("content-type", "").startswith(media)):
+                        raise ValueError("Studio payload static asset failed to load: " + path)
+                    static_paths.append(path)
+                headers = {"X-Studio-Token": token}
+                response = client.get("/api/state", headers=headers)
+                state = response.json()
+                if (response.status_code != 200 or state["session"]["allow_actions"] is not False
+                        or state["draft"] is not None or state["run"] is not None
+                        or state["recording"]["state"] != "idle"
+                        or {"start_recording", "trial", "reuse"}.intersection(state["actions"])):
+                    raise ValueError("Studio payload default is not an offline editor")
+                response = client.post("/api/actions", headers=headers, json={"action": "new_draft",
+                    "title": "Offline package draft", "goal": "Prepare a fixed UI function",
+                    "previous_draft": {key: (state["draft"] or {}).get(key)
+                        for key in ("draft_id", "revision_sha256", "draft_edit_token")}})
+                edited = response.json()
+                if (response.status_code != 200 or edited["draft"]["dirty"] is not True
+                        or edited["draft"]["steps"] != [] or edited["session"]["allow_actions"] is not False
+                        or studio.session is not None or calls):
+                    raise ValueError("Studio payload offline editing invoked a Runtime or failed")
+        finally:
+            studio.close()
+    qt = any(name.startswith(("PySide", "PyQt")) for name in sys.modules)
+    if qt:
+        raise ValueError("Studio payload imported the retired Qt workbench")
+    return {"passed": True, "static_paths": static_paths, "default_read_only": True,
+        "offline_edit_completed": True, "desktop_factory_calls": len(calls), "host_started": False,
+        "input_executed": False, "network_used": False, "qt_imported": False,
+        "limitation": "In-process ASGI page and offline editing check; no browser, fresh environment install or desktop acceptance"}
+
+
 def check(root):
     root = Path(root).resolve()
     sys.dont_write_bytecode = True
@@ -192,9 +272,10 @@ def check(root):
     from scripts.check_image_feature_closure import check as check_images
     image_feature = check_images()
     decision_feature = check_decision_dependencies()
+    function_studio = check_function_studio(root)
     entries = {}
     for name in ("start_instant_mcp", "start_instant_mcp_http", "run_local_step_session", "start_instant_mcp_admin",
-                 "instant_admin_worker", "configure_instant_mcp", "execution_client", "update_runtime"):
+                 "instant_admin_worker", "configure_instant_mcp", "execution_client", "update_runtime", "function_learning_studio"):
         module = importlib.import_module("scripts." + name)
         if not callable(module.main):
             raise ValueError("execution entrypoint is unavailable: " + name)
@@ -216,6 +297,7 @@ def check(root):
         "mcp_server_version": mcp_version,
         "image_feature_closure": image_feature,
         "decision_feature_closure": decision_feature,
+        "function_studio": function_studio,
         "isolated_real_input_entrypoints": inputs, "entrypoints": entries,
         "qt_imported": False, "input_executed": False, "host_started": False,
         "interpreter": sys.executable, "python_isolated": bool(sys.flags.isolated),

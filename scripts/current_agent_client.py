@@ -2,7 +2,7 @@
 
 The caller reads original images, supplies grounding, and verifies the outcome.
 This adapter never invokes a model or grants input permission.  The first
-version deliberately admits only ordinary recognition clicks as input.
+adapter admits recognition clicks and explicit drags bound to an original capture.
 """
 from __future__ import annotations
 
@@ -47,7 +47,12 @@ class CurrentAgentState:
 
 
 class CurrentAgentClient(ExecutionClient):
-    """Persistent, serial click/grounding/verification session for its caller."""
+    """Persistent clicks and capture-bound drags with explicit caller review.
+
+    A drag uses agent_prepare after a same-session capture/select image read.
+    It goes directly to its original receipt and agent_verify, with no grounding
+    handoff. The same declared vision and --allow-actions gates still apply.
+    """
 
     def __init__(self, *, root: Path, data_root: Path, client_name="current-agent",
                  client_vision_capabilities: dict | None = None, **options):
@@ -152,7 +157,12 @@ class CurrentAgentClient(ExecutionClient):
                 or set(command) - {"kind", "operation", "request", "vision_capabilities"}
                 or not isinstance(command.get("request"), dict)
                 or set(command["request"]) - {"goal", "click_kind"}):
-            raise ValueError("current_agent_command_unsupported")
+            if (command.get("kind") != "step" or command.get("operation") != "drag"
+                    or set(command) - {"kind", "operation", "request", "vision_capabilities"}
+                    or not isinstance(command.get("request"), dict)):
+                raise ValueError("current_agent_command_unsupported")
+            from app.execution.local_action_contract import LocalDragRequest
+            LocalDragRequest.model_validate(command["request"])
         if "vision_capabilities" in command and command["vision_capabilities"] != self._capabilities:
             # Partial declarations are accepted only when they mean the frozen capabilities.
             from app.vision.recognition_source import ClientVisionCapabilities
@@ -312,6 +322,25 @@ class CurrentAgentClient(ExecutionClient):
             state.resolved_status = result.get("phase")
             state.phase = "grounding_ready" if state.resolved_status == "grounding_ready" else "grounding_rejected"
             return
+        original = self._click_commands.get(state.command_id) or {}
+        if original.get("operation") == "drag":
+            from app.core.receipt_action import _receipt_action
+            expected = self._normalize_drag_request(original["request"])
+            data = ((result or {}).get("response") or {}).get("data") or {}
+            if (not isinstance(result, dict) or result.get("contract_version") != "local_direct_step_v1"
+                    or result.get("operation") != "drag" or data.get("contract_version") != "drag_action.v1"
+                    or any(data.get(key) != expected[key] for key in ("start", "end", "duration_ms"))
+                    or data.get("source_binding") != {key: expected[key] for key in
+                        ("source_request_id", "source_capture_id", "source_sha256")}):
+                raise ValueError("current_agent_drag_receipt_binding_invalid")
+            state.action_executed = _receipt_action(result, "drag")
+            state.runtime_terminal = True
+            state.runtime_status = ("completed" if result.get("phase") in {"returned", "returned_observation_unavailable"}
+                and state.action_executed is True else "failed")
+            state.image_delivery = deepcopy(receipt.get("image_delivery", []))
+            self._bind_verification_image(receipt, result, request_id)
+            state.phase = "result_unknown" if state.action_executed is None else "verification_required"
+            return
         if (not isinstance(result, dict) or result.get("contract_version") != "agent_command.v1"
                 or result.get("command_id") != state.command_id):
             raise ValueError("current_agent_command_identity_mismatch")
@@ -382,9 +411,16 @@ class CurrentAgentClient(ExecutionClient):
             if request_id is not None:
                 self._request_id(request_id, "current-status")
             return self._response()
+        if (self._click_commands.get(state.command_id) or {}).get("operation") == "drag":
+            return self._response(self._last_receipt)
         receipt = await self._send("status", {"kind": "agent_command_status",
             "request": {"command_id": state.command_id}}, request_id, total_timeout=total_timeout)
         return self._response(receipt)
+
+    @staticmethod
+    def _normalize_drag_request(request):
+        from app.execution.local_action_contract import LocalDragRequest
+        return LocalDragRequest.model_validate(request).model_dump()
 
     async def agent_prepare(self, command, request_id=None, *, total_timeout=30):
         async with self._agent_lock:

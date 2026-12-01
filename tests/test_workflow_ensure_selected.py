@@ -5,7 +5,7 @@ import pytest
 from app.api.models.request import ExecuteRecognitionPlanRequest
 from app.learning_memory.target_recipe import action_semantics_sha256, validate_editorial_action
 from app.learning_memory.workflow_trial import _command
-from test_workflow_row_self_target import name_scene
+from tests.helpers.row_evidence import name_scene
 
 
 REF = {'recipe_id': 'target-recipe-' + 'c' * 64, 'interface_key': 'rows', 'state_key': 'normal'}

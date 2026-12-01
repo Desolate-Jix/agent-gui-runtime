@@ -3,13 +3,11 @@ import json
 
 import pytest
 
-from app.learning_memory.workflow_control import workflow_control
+from app.learning_memory.workflow_control import workflow_control, validate_request
 from app.learning_memory.workflow_metrics import load_run_metrics
 from tests.test_workflow_trial import services, response, WORKFLOW
 from tests.test_workflow_runtime import runtime_scene
-from test_learning_synthesis import _stop, _reply
-from test_learning_action_evidence import repeated_state
-from test_learning_observation_source import observation_scene
+from tests.helpers.memory_evidence import _stop, _reply, repeated_state, observation_scene
 
 
 def call_record(**changes):
@@ -119,8 +117,7 @@ def test_synthesis_reports_actual_supplied_usage_separately_from_handoff(repeate
     scope = {"kind": "synthesis", "synthesis_id": original["synthesis_id"],
              "source_sha256": original["source_sha256"], "reply_request_id": "synthesis-reply"}
     request = {"action": "record_model_call", "scope": scope, "model_call": call_record(phase="planning")}
-    from app.instant_mcp import InstantCommand
-    assert InstantCommand.model_validate({"kind": "learning_workflow", "request": request}).command()["request"] == request
+    assert validate_request(request) == request
     store.control("learning_workflow", request, "report-synthesis")
     status = store.control("learning_workflow", {"action": "synthesis_status", "synthesis_id": original["synthesis_id"]}, "read-synthesis")
     assert status["metrics"]["caller_reported"]["model_calls"]["planning"] == 1
@@ -171,8 +168,7 @@ def test_changed_synthesis_completion_invalidates_only_reported_metrics(repeated
     assert status["metrics"]["total_usage"] is None
 
 
-def test_original_runtime_status_and_host_report_expose_caller_usage_without_dispatch(runtime_scene):
-    from scripts.run_local_step_session import record_workflow_control
+def test_original_runtime_status_exposes_caller_usage_without_dispatch(runtime_scene):
     runtime, trials, run, session, _ = runtime_scene
     runtime.control({"action": "run", "run_id": run["run_id"], "mode": "single"}, "start-runtime")
     ticket = trials.status(run["run_id"])["pending"]
@@ -182,10 +178,9 @@ def test_original_runtime_status_and_host_report_expose_caller_usage_without_dis
     scope = {"kind": "workflow", "run_id": run["run_id"], "step_id": ticket["step_id"],
              "execution_request_id": ticket["execution_request_id"]}
     record(trials.programs.library, session, scope, call_record())
-    host_report = {}
-    after = record_workflow_control(host_report, runtime,
+    after = runtime.control(
         {"action": "status", "run_id": run["run_id"]}, "read-report")
-    assert host_report["workflow_run"]["metrics"]["caller_reported"]["usage"]["total_tokens"] == 14
+    assert after["metrics"]["caller_reported"]["usage"]["total_tokens"] == 14
     assert "caller_reported" not in before["metrics"]
     assert after["metrics"]["observed"] == before["metrics"]["observed"]
     assert after["metrics"]["total_model_calls"] is None

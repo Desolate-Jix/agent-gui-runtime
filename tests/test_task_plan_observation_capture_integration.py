@@ -65,7 +65,8 @@ def _integration_scene(tmp_path, monkeypatch, *, complete_geometry=True):
             captures.append({"image_path": str(path), "sha256": sha256(path.read_bytes()).hexdigest(),
                 "window_rect": [0, 0, 80, 60], "image_size": {"width": 80, "height": 60}})
             clock.seconds += .125
-            return {"image_path": str(path), "window_size": {"width": 80, "height": 60}, "roi": None,
+            return {"capture_id": "capture-followup-" + str(len(captures)),
+                "image_path": str(path), "window_size": {"width": 80, "height": 60}, "roi": None,
                 "image_width": 80, "image_height": 60, "image_size": {"width": 80, "height": 60},
                 "window_rect": [0, 0, 80, 60]}
 

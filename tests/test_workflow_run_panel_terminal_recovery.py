@@ -1,133 +1,117 @@
+"""Maintained terminal recovery settles original facts without input or success claims."""
 from copy import deepcopy
+
 import pytest
 
-from test_workflow_run_panel import panel, connect, wait, FakeClient
+from app.core.json_snapshot import write_json_snapshot
+from app.learning_memory.workflow_terminal_recovery import WorkflowTerminalRecovery
+from tests.helpers.run_evidence import recovery_scene, terminal, snapshots
+from tests.test_workflow_trial import services
+from tests.test_workflow_runtime import runtime_scene
 
 
-def dead_scene(tmp_path, monkeypatch):
-    monkeypatch.setattr(FakeClient, 'connect', lambda self: {
-        'session_directory': str(self.session), 'host_alive': False,
-        'pending_ids': ['eid-original'], 'recoverable_controls': [],
-        'workflow_run': deepcopy(self.report or {
-            'run_id': 'run-original', 'current_step_id': 'step-original',
-            'runner_state': 'waiting', 'active_command_id': 'eid-original',
-            'wait_reason': 'result_unknown'})})
-    app, widget, clients = panel(tmp_path)
-    client = connect(app, widget, clients)
-    client.previews = []
-    client.settlements = []
-    preview = {'contract_version': 'workflow_terminal_recovery_preview.v1',
-        'run_id': 'run-original', 'step_id': 'step-original',
-        'execution_request_id': 'eid-original', 'terminal_status': 'completed',
-        'action_executed': True, 'task_effect_verified': None,
-        'original3': {'receipt_sha256': 'a' * 64, 'command_sha256': 'b' * 64,
-                      'terminal_sha256': 'c' * 64}, 'host_epoch': 'original-epoch'}
-    def read(run_id):
-        client.previews.append(run_id)
-        return deepcopy(preview)
-    def settle(value, *, request_id):
-        client.settlements.append((deepcopy(value), request_id))
-        client.report = {'run_id': 'run-original', 'current_step_id': 'step-original',
-            'runner_state': 'recovery_paused', 'recovery_settlement': deepcopy(value)}
-        return client.connect()
-    client.preview_recovery = read
-    client.settle_recovery = settle
-    return app, widget, client, preview
+@pytest.mark.parametrize("action", [True, False, None])
+def test_explicit_preview_then_settlement_preserves_original_input_facts(runtime_scene, monkeypatch, action):
+    scene = recovery_scene(runtime_scene, monkeypatch)
+    terminal(scene, action=action)
+    before = scene.trials.status(scene.run["run_id"])
+    raw = snapshots(scene.session)
+    preview = scene.recovery.preview(scene.run["run_id"])
+    assert preview["execution_request_id"] == scene.ticket["execution_request_id"]
+    assert preview["action_executed"] is action
+    assert preview["task_effect_verified"] is None
+    assert scene.trials.status(scene.run["run_id"]) == before
+    settled = scene.recovery.settle(preview, "original-settlement")
+    record = settled.pop("recovery_settlement")
+    assert settled == before
+    assert record["action_executed"] is action and record["status"] == "recovery_paused"
+    assert record["task_effect_verified"] is None and record["automatic_retry_allowed"] is False
+    assert scene.recovery.status(scene.run["run_id"])["recovery_settlement"] == record
+    assert scene.runtime.runner.status(scene.run["run_id"])["wait_reason"] == "recovery_paused"
+    assert snapshots(scene.session) == raw
 
 
-@pytest.mark.parametrize('action', [True, False, None])
-def test_explicit_preview_then_settlement_never_controls(tmp_path, monkeypatch, action):
-    app, widget, client, preview = dead_scene(tmp_path, monkeypatch)
-    preview['action_executed'] = action
-    try:
-        assert widget.recovery_button.isEnabled()
-        assert not client.previews
-        widget.recovery_button.click()
-        wait(app, lambda: not widget.is_busy)
-        assert client.previews == ['run-original'] and not client.settlements
-        assert widget.recovery_button.text() == '结算已保存结果'
-        assert 'step-original' in widget.recovery_label.text()
-        assert '业务结果仍未核验' in widget.recovery_label.text()
-        assert {True: '已发生', False: '未发生', None: '未知'}[action] in widget.recovery_label.text()
-        widget.recovery_button.click()
-        wait(app, lambda: not widget.is_busy)
-        assert len(client.settlements) == 1 and client.settlements[0][0] == preview
-        assert not client.calls
-        widget.refresh()
-        wait(app, lambda: not widget.is_busy)
-        assert '已结算' in widget.recovery_label.text()
-        assert not widget.recovery_button.isEnabled()
-        for button in (widget.single_button, widget.run_button, widget.continue_button, widget.cancel_button):
-            assert not button.isEnabled()
-    finally:
-        widget.close_client()
+def test_settlement_write_failure_retries_the_same_preview_and_request_id(runtime_scene, monkeypatch):
+    scene = recovery_scene(runtime_scene, monkeypatch)
+    terminal(scene)
+    preview = scene.recovery.preview(scene.run["run_id"])
+    before = scene.trials._path(scene.run["run_id"]).read_bytes()
+    raw = snapshots(scene.session)
+    import app.learning_memory.workflow_terminal_recovery as module
+    write = module._write
+    attempts = []
+    def unavailable(path, value):
+        attempts.append(deepcopy(value["recovery_settlement"]))
+        raise OSError("saved outcome unavailable")
+    monkeypatch.setattr(module, "_write", unavailable)
+    for _ in range(2):
+        with pytest.raises(OSError, match="saved outcome unavailable"):
+            scene.recovery.settle(preview, "original-settlement")
+        assert scene.trials._path(scene.run["run_id"]).read_bytes() == before
+    assert attempts[0] == attempts[1]
+    assert snapshots(scene.session) == raw
+    monkeypatch.setattr(module, "_write", write)
+    settled = scene.recovery.settle(preview, "original-settlement")
+    assert settled["recovery_settlement"]["request_id"] == "original-settlement"
+    assert scene.recovery.settle(preview, "original-settlement") == settled
+    assert snapshots(scene.session) == raw
 
 
-def test_settlement_failure_reuses_preview_and_request_id(tmp_path, monkeypatch):
-    app, widget, client, preview = dead_scene(tmp_path, monkeypatch)
-    try:
-        widget.recovery_button.click()
-        wait(app, lambda: not widget.is_busy)
-        def fail(value, *, request_id):
-            client.settlements.append((deepcopy(value), request_id))
-            raise ValueError('saved outcome unavailable')
-        client.settle_recovery = fail
-        for _ in range(2):
-            widget.recovery_button.click()
-            wait(app, lambda: not widget.is_busy)
-        assert len(client.settlements) == 2
-        assert client.settlements[0] == client.settlements[1]
-        assert client.settlements[0][0] == preview
-        assert not client.calls
-    finally:
-        widget.close_client()
+def test_nonterminal_original_cannot_produce_preview_or_settlement(runtime_scene, monkeypatch):
+    scene = recovery_scene(runtime_scene, monkeypatch)
+    terminal(scene, status="running", action=None)
+    raw = snapshots(scene.session)
+    before = scene.trials._path(scene.run["run_id"]).read_bytes()
+    with pytest.raises(ValueError, match="not_terminal"):
+        scene.recovery.preview(scene.run["run_id"])
+    assert scene.trials._path(scene.run["run_id"]).read_bytes() == before
+    assert "recovery_settlement" not in scene.trials.status(scene.run["run_id"])
+    assert snapshots(scene.session) == raw
 
 
-def test_preview_failure_does_not_offer_settlement(tmp_path, monkeypatch):
-    app, widget, client, _ = dead_scene(tmp_path, monkeypatch)
-    try:
-        def fail(run_id):
-            raise ValueError('original terminal unknown')
-        client.preview_recovery = fail
-        widget.recovery_button.click()
-        wait(app, lambda: not widget.is_busy)
-        assert widget.recovery_button.text() == '核对已保存结果'
-        assert not client.settlements and not client.calls
-    finally:
-        widget.close_client()
-
-
-@pytest.mark.parametrize('key,value', [('run_id', 'other'), ('step_id', 'other'),
-    ('execution_request_id', 'other'), ('terminal_status', 'result_unknown'),
-    ('action_executed', 0), ('task_effect_verified', True)])
-def test_bad_preview_never_becomes_settlement(tmp_path, monkeypatch, key, value):
-    app, widget, client, preview = dead_scene(tmp_path, monkeypatch)
+@pytest.mark.parametrize("key,value", [
+    ("run_id", "trial-" + "b" * 64), ("step_id", "other"),
+    ("execution_request_id", "other"), ("terminal_status", "result_unknown"),
+    ("action_executed", 0), ("task_effect_verified", True)])
+def test_changed_preview_never_becomes_settlement(runtime_scene, monkeypatch, key, value):
+    scene = recovery_scene(runtime_scene, monkeypatch)
+    terminal(scene)
+    preview = scene.recovery.preview(scene.run["run_id"])
     preview[key] = value
-    try:
-        widget.recovery_button.click()
-        wait(app, lambda: not widget.is_busy)
-        assert widget.recovery_button.text() == '核对已保存结果'
-        assert widget._terminal_preview is None
-        assert not client.settlements and not client.calls
-    finally:
-        widget.close_client()
+    raw = snapshots(scene.session)
+    before = scene.trials._path(scene.run["run_id"]).read_bytes()
+    reason = "workflow_trial_file_invalid" if key == "run_id" else "workflow_recovery_preview_changed"
+    with pytest.raises(ValueError, match=reason):
+        scene.recovery.settle(preview, "changed-preview")
+    assert scene.trials._path(scene.run["run_id"]).read_bytes() == before
+    assert "recovery_settlement" not in scene.trials.status(scene.run["run_id"])
+    assert snapshots(scene.session) == raw
 
 
-def test_reopened_settlement_blocks_even_reported_live_host(tmp_path, monkeypatch):
-    app, widget, client, preview = dead_scene(tmp_path, monkeypatch)
-    try:
-        client.report = {'run_id': 'run-original', 'runner_state': 'recovery_paused',
-            'recovery_settlement': {**preview, 'status': 'recovery_paused'}}
-        widget._accept_status({**client.connect(), 'host_alive': True})
-        widget._sync()
-        assert '已结算' in widget.recovery_label.text()
-        widget.start_single()
-        widget.continue_run()
-        widget.cancel_run()
-        widget._control({'action': 'run'}, 'run')
-        assert not client.calls
-        for button in (widget.single_button, widget.run_button, widget.continue_button,
-                       widget.cancel_button, widget.recovery_button):
-            assert not button.isEnabled()
-    finally:
-        widget.close_client()
+def test_reopened_settlement_blocks_input_and_controls_even_with_ready_report(runtime_scene, monkeypatch):
+    scene = recovery_scene(runtime_scene, monkeypatch)
+    terminal(scene)
+    preview = scene.recovery.preview(scene.run["run_id"])
+    settled = scene.recovery.settle(preview, "original-settlement")
+    write_json_snapshot(scene.session / "report.json", {"runner_pid": scene.runner_pid,
+        "phase": "ready", "workflow_run": {"run_id": scene.run["run_id"], "runner_state": "ready"}})
+    reopened = WorkflowTerminalRecovery(scene.trials, host_identity=scene.host, runner_pid=scene.runner_pid)
+    assert reopened.status(scene.run["run_id"]) == settled
+    raw = snapshots(scene.session)
+    original = scene.runtime.control({"action": "run", "run_id": scene.run["run_id"],
+        "mode": "until_wait"}, "run-start")
+    assert original["wait_reason"] == "recovery_paused"
+    actions = [
+        {"action": "continue", "run_id": scene.run["run_id"], "wait_id": "original-wait"},
+        {"action": "cancel", "run_id": scene.run["run_id"]},
+    ]
+    for index, request in enumerate(actions):
+        with pytest.raises(ValueError, match="recovery_paused"):
+            scene.runtime.control(request, "blocked-control-" + str(index))
+    with pytest.raises(ValueError, match="start_conflict"):
+        scene.runtime.control({"action": "run", "run_id": scene.run["run_id"],
+            "mode": "single"}, "different-run")
+    with pytest.raises(ValueError, match="recovery_paused"):
+        scene.runtime.admit(scene.ticket["execution_request_id"], scene.ticket["suggested_command"])
+    assert scene.trials.status(scene.run["run_id"]) == settled
+    assert snapshots(scene.session) == raw

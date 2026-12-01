@@ -156,6 +156,31 @@ def test_value_requires_actual_completed_typing_and_exact_independent_read(scene
     assert TEXT in context_text and '"actual_text"' in context_text and '"source": "uia_value"' in context_text
 
 
+@pytest.mark.parametrize("fault", [None, "raw_hash", "raw_length"])
+def test_native_value_newline_match_keeps_raw_baseline_and_rejects_normalized_summary_forgery(scene, monkeypatch, fault):
+    from dataclasses import replace
+    s = scene
+    expected, actual = "first\n\nlast", "first\r\n\r\nlast"
+    monkeypatch.setitem(FIELD, "expected_text", expected)
+    monkeypatch.setitem(s.typed["request"], "text", expected)
+    s.context["native_field_evidence"] = True
+    snapshot = replace(focus_snapshot(s, text=actual), capture_id=s.typed["observation"]["capture"]["capture_id"])
+    monkeypatch.setattr(s.module, "_read_bounded_text", lambda *args: snapshot)
+    reading = s.module.read_visual_value(frame=s.typed["observation"]["capture"], expected_field=FIELD,
+        context=s.context, manager=object())
+    proof = assess(s, phase="value", reading=reading)
+    reference = proof.to_reference()
+    assert reference["value_sha256"] == sha256(actual.encode()).hexdigest()
+    assert reference["reading"]["evidence"]["value_length"] == len(actual)
+    value = s.module._checked_proof(proof)
+    if fault == "raw_hash":
+        value["request"]["action"]["value_reading"]["evidence"]["value_sha256"] = sha256(expected.encode()).hexdigest()
+    elif fault == "raw_length":
+        value["request"]["action"]["value_reading"]["evidence"]["value_length"] = len(expected)
+    baseline = s.module._native_baseline(proof, value)
+    assert (baseline is not None) is (fault is None)
+
+
 def test_unreadable_or_mismatched_value_requires_review(scene, monkeypatch):
     s = scene
     with pytest.raises(TextFieldReadError, match="unavailable"):
@@ -479,6 +504,7 @@ def sequence_scene(s, monkeypatch, *, type_timeout=False, real_type=False, revie
 def test_sequence_uses_one_focus_and_one_value_decision(scene, monkeypatch):
     result, calls = sequence_scene(scene, monkeypatch)
     assert result["status"] == "completed" and result["input_check"]["status"] == "matched"
+    assert "comparison" not in result["input_check"]  # Native-visual exact readback keeps its existing source contract.
     assert [call["operation"] for call in calls] == ["execute_recognition_plan", "type_text", "press_key"]
     assert len(scene.requests) == 2 and result["completed_steps"] == ["focus", "type", "check_input", "search"]
 

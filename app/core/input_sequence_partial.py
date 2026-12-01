@@ -530,6 +530,45 @@ def _compound_input_status(receipt, command, *, succeeded, action_executed, targ
         return "unknown"
 
 
+def _complete_readback_comparison(result, check, request):
+    from app.agent.text_field_evidence import validate_text_field_snapshot_reference, _same_field_instance_reference
+    from .text_value_comparison import complete_text_comparison_matches
+    try:
+        reads = result.get("field_reads")
+        if not isinstance(reads, list):
+            return None
+        snapshots = {}
+        for name in ("check_focus", "check_input"):
+            matches = [row for row in reads if isinstance(row, dict) and row.get("name") == name]
+            if len(matches) != 1:
+                return None
+            snapshots[name] = validate_text_field_snapshot_reference({key: value for key, value in matches[0].items()
+                if key not in {"name", "pattern_evidence"}})
+        before, actual = snapshots["check_focus"], snapshots["check_input"]
+        binding = result.get("field_binding") or result.get("local_focus_binding") or {}
+        if type(binding) is not dict:
+            return None
+        runtime_id = binding.get("runtime_id")
+        if (not _same_field_instance_reference(before["identity"], actual["identity"])
+                or before["source"] != actual["source"] or before["read_id"] == actual["read_id"]
+                or before["observed_at_ns"] >= actual["observed_at_ns"]
+                or type(runtime_id) not in (list, tuple) or any(type(value) is not int for value in runtime_id)
+                or list(runtime_id) != before["identity"]["runtime_id"]
+                or before["capture_id"] != result["steps"][0]["receipt"]["observation"]["capture"]["sha256"]):
+            return None
+        if (check.get("read_id") != actual["read_id"] or check.get("source") != actual["source"]
+                or check.get("value_sha256") != actual["value_sha256"]
+                or check.get("actual_sha256") != actual["value_sha256"]
+                or check.get("expected_sha256") != sha256(request["text"].encode("utf-8")).hexdigest()
+                or actual["identity"]["target_field_id"] != result["sequence_id"]
+                or not complete_text_comparison_matches(check.get("comparison"), expected=request["text"],
+                    actual_sha256=actual["value_sha256"], actual_length=actual["value_length"])):
+            return None
+        return actual
+    except (ValueError, TypeError, KeyError):
+        return None
+
+
 def search_not_dispatched_verified(receipt, command, *, target_identity=None):
     """只收敛完整已执行前缀加可信零按键后缀；原票据绑定仍由消费者核验。"""
     from app.agent.native_identity import validate_native_identity_fact
@@ -560,8 +599,19 @@ def search_not_dispatched_verified(receipt, command, *, target_identity=None):
     if (result.get("text_sha256") != text_digest or result.get("text_length") != len(request["text"])
             or not isinstance(error, dict) or error.get("type") != "InputSequenceInterrupted"
             or error.get("code") != "search_input_not_confirmed"
-            or not isinstance(check, dict) or check.get("status") != "matched" or check.get("value_sha256") != text_digest
+            or not isinstance(check, dict) or check.get("status") != "matched"
             or not isinstance(rows, list) or len(rows) != 3):
+        return False
+    compared_read = None
+    if "comparison" in check:
+        # Full replacement can differ in newline encoding. Appending/replacing
+        # a selection retains the old exact-prefix rule; never infer context.
+        if not request["clear_existing"] and check.get("value_sha256") != text_digest:
+            return False
+        compared_read = _complete_readback_comparison(result, check, request)
+        if compared_read is None:
+            return False
+    elif check.get("value_sha256") != text_digest:
         return False
     identity, native_identity = None, None
     for row, (name, operation, phase, executed) in zip(rows, [
@@ -609,6 +659,14 @@ def search_not_dispatched_verified(receipt, command, *, target_identity=None):
                     or not isinstance(local.get("request"), dict) or local["request"].get("goal") != request["field_goal"]):
                 return False
     target = result.get("target")
+    if compared_read is not None:
+        field = compared_read["identity"]
+        after = rows[1]["receipt"].get("observation") or {}
+        capture = after.get("capture") or {}
+        if (any(field[key] != identity[key] for key in ("process_id", "process_create_time"))
+                or field["window_handle"] != identity["handle"] or after.get("status") != "captured"
+                or compared_read["capture_id"] != capture.get("sha256")):
+            return False
     return (isinstance(target, dict) and type(target.get("handle")) is int and type(target.get("process_id")) is int
         and target["handle"] == identity["handle"] and target["process_id"] == identity["process_id"]
         and (target_identity is None or target_identity == identity))

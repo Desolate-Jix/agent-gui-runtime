@@ -63,6 +63,8 @@ class MemoryGroundingTarget:
                 # capture path focus first, then collect and match fresh pixels.
                 return None
         if (not isinstance(capture, dict) or capture.get("roi") not in (None, {})
+                or not isinstance(frame.get("capture_id"), str) or not frame["capture_id"].strip()
+                or capture.get("capture_id") != frame["capture_id"]
                 or capture.get("window_rect") != frame.get("window_rect")
                 or capture.get("image_size") != frame["image_size"]
                 or Path(capture.get("image_path", "")).resolve() != Path(frame["image_path"]).resolve()):
@@ -188,7 +190,9 @@ class MemoryGroundingTarget:
                 "memory_evidence": {"reference": deepcopy(self.reference), "context_verified": True,
                     "capture_id": frame["capture_id"], "sha256": digest,
                     "evidence": deepcopy(current.get("evidence", {})), "task_effect_verified": None},
-                "execution_path": {"vision_model_used": False, "local_model_used": False,
+                "execution_path": {"vision_model_used": False,
+                                   "local_model_used": any(res.get("evidence", {}).get("local_ocr_used") is True
+                                                           for res in (self._resolution, current)),
                                    "memory_grounding_used": True, "action_executed": False}}
 
     def before_dispatch(self, point, *, identity):

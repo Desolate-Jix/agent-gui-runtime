@@ -74,6 +74,12 @@ def _needs_uia(recipe):
 
 
 def capture_memory_observation(coordinator, handle, pid, *, image_path=None, recipe=None, capture_out=None):
+    def check_cancelled():
+        signal = getattr(coordinator, "_cancel_wait", None)
+        if signal is not None and signal.is_set():
+            raise ValueError("memory_observation_cancelled")
+
+    check_cancelled()
     if type(handle) is not int or handle <= 0 or type(pid) is not int or pid <= 0:
         raise ValueError("memory_observation_target_invalid")
     manager = coordinator._windows()
@@ -86,12 +92,19 @@ def capture_memory_observation(coordinator, handle, pid, *, image_path=None, rec
         directory = Path(coordinator._runtime_output_root) / "memory-observations" / uuid4().hex
         capture = ScreenshotService(window_manager=manager, capture_dir=directory).capture_window(
             focus_window=False, purpose="memory-current-observation")
+        check_cancelled()
         capture_completed = monotonic()
         image_path = capture.get("image_path")
         if not image_path or capture.get("roi") is not None and capture["roi"] != {}:
             raise ValueError("memory_observation_full_capture_required")
+        capture_id = capture.get("capture_id")
+        if not isinstance(capture_id, str) or not capture_id.strip():
+            raise ValueError("memory_observation_capture_id_missing")
+    else:
+        # Preserve the legacy supplied-image observation handle. It is not a
+        # new native acquisition and is never published as a reusable capture.
+        capture_id = "memory-capture-" + uuid4().hex
     path, digest, size = _image(image_path, geometry)
-    capture_id = "memory-capture-" + uuid4().hex
     frame = {"capture_id": capture_id, "image_path": path, "sha256": digest, "image_size": size,
              "window_identity": identity, "window_rect": list(geometry),
              "application": {"executable_name": executable}}
@@ -117,6 +130,7 @@ def capture_memory_observation(coordinator, handle, pid, *, image_path=None, rec
         raise ValueError("memory_observation_identity_changed")
     if sha256(Path(path).read_bytes()).hexdigest() != digest:
         raise ValueError("memory_observation_capture_changed")
+    check_cancelled()
     if capture_out is not None and capture is not None:
         # Only the host-owned current capture is reusable, never a supplied image.
         capture_out.update(capture=deepcopy(capture), completed_at=capture_completed)

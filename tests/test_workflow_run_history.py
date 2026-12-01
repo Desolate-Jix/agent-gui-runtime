@@ -1,76 +1,89 @@
-"""普通运行页逐步呈现原账本结果，不用派发成功冒充核验通过。"""
-from copy import deepcopy
-
-from tests.test_workflow_run_panel import panel, connect, wait, PROGRAM
+"""Original run evidence remains distinct from dispatch and newer task data."""
+from app.core.json_snapshot import write_json_snapshot
+from tests.helpers.run_evidence import attachment, live_session, snapshots
+from tests.test_task_plan_contract import plan
+from tests.test_task_plan_runner import scene, complete_original
 from tests.test_workflow_trial import services
 from tests.test_workflow_runtime import runtime_scene
 from tests.test_workflow_verification_wait_metrics import waiting_scene, review_and_continue
 
 
-def snapshot():
-    return {"run_id": "run-current", "workflow_id": "workflow-1", "program_id": "program-1",
-        "runner_state": "waiting", "status": "pending", "current_step_id": "verify",
-        "wait_reason": "verification_required", "pending": {"step_id": "verify", "execution_request_id": "exec-verify"},
-        "history": [
-            {"step_id": "read", "execution_request_id": "exec-read", "verdict": "success", "judged_by": "rule"},
-            {"step_id": "fill", "execution_request_id": "exec-fill", "verdict": "uncertain", "judged_by": "agent",
-             "input_route_succeeded": True}],
-        "metrics": {"total_model_calls": None, "total_usage": None,
-            "by_step": {"read": {"event_count": 1, "elapsed_ns": 250000000, "model_calls": {"total": 0}}}}}
+def _publish(session, report, run):
+    write_json_snapshot(session / "report.json", {**report, "task_plan_run": run})
 
 
-def test_normal_refresh_shows_original_step_verdicts_sources_and_partial_metrics(tmp_path):
-    app, widget, clients = panel(tmp_path)
-    widget.set_context({**PROGRAM, "definition": {"steps": [
-        {"step_id": "read", "title": "读取当前详情"}, {"step_id": "fill", "title": "填写详情"},
-        {"step_id": "verify", "title": "核对结果"}]}}, "read")
-    client = connect(app, widget, clients)
-    original = snapshot()
-    client.report = deepcopy(original)
-    widget.refresh()
-    wait(app, lambda: not widget.is_busy)
-    table = widget.history_table
-    assert table.rowCount() == 3
-    assert [table.item(0, col).text() for col in range(5)] == ["读取当前详情", "通过", "规则核验", "0.250 秒", "0 次；总量未知"]
-    assert table.item(1, 1).text() == "不确定"
-    assert table.item(1, 2).text() == "Agent 判断"
-    assert table.item(1, 3).text() == "未知"
-    assert table.item(1, 4).text() == "未知"
-    assert table.item(2, 1).text() == "等待核验"
-    assert table.item(2, 2).text() == "尚未结算"
-    assert widget._run == original
-    assert not client.calls
-    widget.close_client()
+def test_status_preserves_original_verdict_source_and_unsettled_pending(tmp_path, monkeypatch):
+    session, _, pointer, report = live_session(tmp_path)
+    current = scene(session, monkeypatch)
+    first = complete_original(current)
+    current.runtime.tick(force=True)
+    second = complete_original(current, native=False)
+    waiting = current.runtime.tick(force=True)
+    assert waiting["wait_reason"] == "verification_required"
+    assert waiting["history"][0]["execution_request_id"] == first.command_id
+    assert waiting["history"][0]["verdict"] == "success"
+    assert waiting["history"][0]["judged_by"] == "native_condition"
+    assert waiting["pending"]["execution_request_id"] == second.command_id
+    assert len(waiting["history"]) == 1
+    results = current.runtime.backend.status(current.run_id)["verification_results"].values()
+    uncertain = next(row for row in results if row["execution_request_id"] == second.command_id)
+    assert uncertain["action_executed"] is True and uncertain["original_input_status"] == "completed"
+    assert uncertain["verdict"] == "uncertain" and uncertain["judged_by"] == "runtime"
+    assert waiting["metrics"]["measurement_status"] == "not_collected"
+    _publish(session, report, waiting)
+    before = snapshots(session)
+    visible = attachment(tmp_path, session, pointer).status()["task_plan_run"]
+    assert visible == waiting
+    assert visible["metrics"]["settled_steps"] == 1
+    assert visible["status"] != "completed"
+    assert snapshots(session) == before
 
 
-def test_new_run_clears_old_history_and_unavailable_metrics_do_not_show_stale_numbers(tmp_path):
-    app, widget, clients = panel(tmp_path)
-    client = connect(app, widget, clients)
-    client.report = snapshot()
-    client.report["metrics"]["status"] = "unavailable"
-    widget.refresh()
-    wait(app, lambda: not widget.is_busy)
-    assert widget.history_table.item(0, 3).text() == "未知"
-    assert widget.history_table.item(0, 4).text() == "未知"
-    client.report = {"run_id": "new-run", "status": "ready", "history": [], "outputs": {}}
-    widget.refresh()
-    wait(app, lambda: not widget.is_busy)
-    assert widget.history_table.rowCount() == 0
-    widget.close_client()
+def test_new_run_cannot_reuse_previous_history_or_uncollected_metrics(tmp_path, monkeypatch):
+    session, _, pointer, report = live_session(tmp_path)
+    current = scene(session, monkeypatch, source=plan(count=1))
+    complete_original(current)
+    completed = current.runtime.tick(force=True)
+    assert len(completed["history"]) == 1
+    _publish(session, report, completed)
+    instant = attachment(tmp_path, session, pointer)
+    assert instant.status()["task_plan_run"]["metrics"]["settled_steps"] == 1
+    new_plan = plan(count=1)
+    new_plan["title"] = "A different prepared task"
+    new_plan["steps"][0]["action"]["goal"] = "Open a different panel"
+    started = current.runtime.control({"action": "start", "plan": new_plan}, "next-task")
+    _publish(session, report, started)
+    before = snapshots(session)
+    visible = instant.status()["task_plan_run"]
+    assert visible["run_id"] != completed["run_id"]
+    assert visible["history"] == []
+    assert visible["metrics"]["settled_steps"] == 0
+    assert visible["metrics"]["successful_steps"] == 0
+    assert visible["metrics"]["measurement_status"] == "not_collected"
+    assert snapshots(session) == before
 
 
-def test_run_history_does_not_borrow_titles_from_newer_program(tmp_path):
-    app, widget, clients = panel(tmp_path)
-    client = connect(app, widget, clients)
-    widget.set_context({**PROGRAM, "program_id": "new-version", "definition": {"steps": [
-        {"step_id": "read", "title": "新版本的不同动作"}]}}, "read")
-    client.report = snapshot()
-    widget.refresh()
-    wait(app, lambda: not widget.is_busy)
-    assert widget.history_table.item(0, 0).text() == "第 1 步"
-    assert "read" in widget.history_table.item(0, 0).toolTip()
-    assert "新版本" not in widget.history_table.item(0, 0).text()
-    widget.close_client()
+def test_run_history_resolves_only_the_original_pinned_plan(tmp_path, monkeypatch):
+    session, _, pointer, report = live_session(tmp_path)
+    source = plan(count=1)
+    source["title"] = "Original prepared plan"
+    original_goal = source["steps"][0]["action"]["goal"]
+    current = scene(session, monkeypatch, source=source)
+    complete_original(current)
+    completed = current.runtime.tick(force=True)
+    source["title"] = "Newer task title"
+    source["steps"][0]["action"]["goal"] = "A newer and different action"
+    _publish(session, report, completed)
+    before = snapshots(session)
+    visible = attachment(tmp_path, session, pointer).status()["task_plan_run"]
+    row = visible["history"][0]
+    pinned = current.runtime.backend.pinned_step(current.run_id, row["step_id"])
+    frozen = current.runtime.backend._source(current.runtime.backend.status(current.run_id))["plan"]
+    assert pinned["action"]["goal"] == original_goal
+    assert frozen["title"] == "Original prepared plan"
+    assert frozen != source
+    assert visible["plan_sha256"] == current.first["plan_sha256"]
+    assert snapshots(session) == before
 
 
 def test_real_run_wait_metrics_are_grouped_by_original_step(runtime_scene, monkeypatch):

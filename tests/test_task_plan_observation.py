@@ -265,7 +265,7 @@ def test_real_capture_helper_receives_dynamic_budget_and_maintained_screenshot_b
             self.directory.mkdir(parents=True)
             path = self.directory / "fresh.png"
             Image.new("RGB", (80, 60), "red").save(path)
-            return {"image_path": str(path), "roi": None}
+            return {"capture_id": "capture-followup", "image_path": str(path), "roi": None}
     class ForbiddenTree:
         def __init__(self, **kwargs):
             raise AssertionError("followup must not read a UIA tree")

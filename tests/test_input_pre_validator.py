@@ -94,8 +94,9 @@ def test_window_drift_during_validator_still_blocks_input(monkeypatch):
     def validate():
         monkeypatch.setattr(input_module.window_manager, "get_bound_window", lambda: None)
 
-    with pytest.raises(RuntimeError, match="Bound window changed"):
+    with pytest.raises(input_module.TargetPointOccludedError, match="bound_window_changed_before_mouse_down") as caught:
         controller.click_point(10, 20, pre_input_validator=validate)
+    assert caught.value.button_down_attempted is False
     assert not any(event[0] in {"down", "up"} for event in events)
 
 

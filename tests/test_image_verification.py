@@ -128,3 +128,97 @@ def test_overlapping_distinct_matches_are_not_suppressed(tmp_path):
     frame["sha256"] = check["reference_sha256"]
     result = match_image_check(check, raw, frame)
     assert result["ambiguous"] is True and result["matched"] is False
+
+
+def color_state_sample(tmp_path):
+    """A textured status region whose state is encoded by its RGB offset."""
+    check, _, pixels, frame = sample(tmp_path)
+    texture = np.random.default_rng(531).integers(0, 64, (20, 20, 1), dtype=np.uint8)
+    texture = np.repeat(texture, 3, axis=2)
+    pixels[10:30, 10:30] = texture + np.array([0, 128, 0], dtype=np.uint8)
+    stream = BytesIO()
+    Image.fromarray(pixels).save(stream, format="PNG")
+    raw = stream.getvalue()
+    digest = sha256(raw).hexdigest()
+    path = tmp_path / "desktop-review" / "evidence-objects" / (digest + ".png")
+    path.write_bytes(raw)
+    check.update(reference_sha256=digest)
+    frame.update(image_path=str(path), sha256=digest)
+    return check, raw, pixels, frame
+
+
+@pytest.mark.parametrize("change", ["red", "brightness", "contrast"])
+def test_color_or_intensity_state_change_cannot_pass_on_structure_alone(tmp_path, change):
+    from app.learning_memory.image_verification import match_image_check
+    check, raw, pixels, frame = color_state_sample(tmp_path)
+    template = pixels[10:30, 10:30].copy()
+    if change == "red":
+        pixels[10:30, 10:30] = template[:, :, [1, 0, 2]]
+    elif change == "brightness":
+        pixels[10:30, 10:30] = template + 60
+    else:
+        pixels[10:30, 10:30] = template // 2
+    stream = BytesIO()
+    Image.fromarray(pixels).save(stream, format="PNG")
+    current = stream.getvalue()
+    frame["sha256"] = sha256(current).hexdigest()
+    result = match_image_check(check, raw, frame, current_raw=current)
+    assert result["matched"] is False
+    assert result["score"] < check["threshold"]
+
+
+@pytest.mark.parametrize("change", ["identical", "small_noise", "moved", "wrong_color_decoy"])
+def test_color_preserving_result_still_matches_the_right_location(tmp_path, change):
+    from app.learning_memory.image_verification import match_image_check
+    check, raw, pixels, frame = color_state_sample(tmp_path)
+    expected = [10, 10, 20, 20]
+    if change == "small_noise":
+        pixels[10:30, 10:30] = np.clip(pixels[10:30, 10:30].astype(int) +
+            np.random.default_rng(9).integers(-2, 3, (20, 20, 3)), 0, 255).astype(np.uint8)
+    elif change in {"moved", "wrong_color_decoy"}:
+        pixels[35:55, 45:65] = pixels[10:30, 10:30]
+        pixels[10:30, 10:30] = (pixels[10:30, 10:30][:, :, [1, 0, 2]]
+            if change == "wrong_color_decoy" else 0)
+        expected = [45, 35, 20, 20]
+    stream = BytesIO()
+    Image.fromarray(pixels).save(stream, format="PNG")
+    current = stream.getvalue()
+    frame["sha256"] = sha256(current).hexdigest()
+    result = match_image_check(check, raw, frame, current_raw=current)
+    assert result["matched"] is True and result["ambiguous"] is False
+    assert result["bbox"] == expected
+
+
+def test_identical_colored_result_can_meet_an_exact_threshold(tmp_path):
+    from app.learning_memory.image_verification import match_image_check
+    check, raw, _, frame = color_state_sample(tmp_path)
+    check["threshold"] = 1.0
+    result = match_image_check(check, raw, frame)
+    assert result["matched"] is True and result["score"] == 1.0
+
+
+@pytest.mark.parametrize("glyph_offset", [1, 2])
+def test_small_glyph_render_offsets_keep_the_same_colored_ui_state(tmp_path, glyph_offset):
+    import cv2
+    from app.learning_memory.image_verification import match_image_check
+    reference = np.full((63, 124, 3), (25, 92, 59), dtype=np.uint8)
+    reference[35:, :72] = 240
+    current = reference.copy()
+    for pixels, offset in ((reference, 0), (current, glyph_offset)):
+        cv2.putText(pixels, "Chart Tools", (22, 18 + offset), cv2.FONT_HERSHEY_SIMPLEX,
+            .4, (215, 231, 222), 1, cv2.LINE_AA)
+        cv2.putText(pixels, "Design", (4, 53), cv2.FONT_HERSHEY_SIMPLEX,
+            .5, (25, 92, 59), 1, cv2.LINE_AA)
+    encoded = []
+    for pixels in (reference, current):
+        stream = BytesIO()
+        Image.fromarray(pixels).save(stream, format="PNG")
+        encoded.append(stream.getvalue())
+    raw, now = encoded
+    check = {"contract_version": "workflow_image_check.v1", "reference_sha256": sha256(raw).hexdigest(),
+        "reference_size": [124, 63], "template_bbox": [0, 0, 124, 63],
+        "search_roi": [0, 0, 124, 63], "threshold": 0.95}
+    frame = {"capture_id": "render-offset", "sha256": sha256(now).hexdigest(),
+        "image_size": {"width": 124, "height": 63}, "window_rect": [0, 0, 124, 63]}
+    result = match_image_check(check, raw, frame, current_raw=now)
+    assert result["matched"] is True and result["ambiguous"] is False

@@ -5,6 +5,7 @@ from pathlib import Path
 from typing import Any
 
 import cv2
+import numpy as np
 from app.core.image_pixels import decode_pixels, prepared_pixels
 
 
@@ -100,7 +101,7 @@ def match_visual_asset(
                         "h": int(resized_color.shape[0]),
                     },
                     "scale": float(scale),
-                    "method": method,
+                    "method": normalized_method,
                 }
                 ranked.append(candidate)
                 if best is None or candidate["score"] > best["score"]:
@@ -267,51 +268,51 @@ def _prepare_match_image(image: Any, method: str) -> Any:
 
 
 def _top_template_locations(response: Any, *, limit: int) -> list[dict[str, Any]]:
-    work = response.copy()
+    # Keep independent local peaks, even when their template boxes overlap.
+    # Only neighbouring samples of one peak may share a pixel of jitter; a
+    # fixed 12px exclusion also erased separate small controls.
+    peaks = np.isfinite(response) & (response >= cv2.dilate(response, np.ones((3, 3), np.uint8)))
+    work = np.where(peaks, response, -np.inf)
     results: list[dict[str, Any]] = []
     for _ in range(max(1, limit)):
         _, max_score, _, max_location = cv2.minMaxLoc(work)
+        if not np.isfinite(max_score):
+            break
         results.append({"score": float(max_score), "location": (int(max_location[0]), int(max_location[1]))})
         x, y = max_location
-        pad = 12
-        left = max(0, int(x) - pad)
-        top = max(0, int(y) - pad)
-        right = min(work.shape[1], int(x) + pad + 1)
-        bottom = min(work.shape[0], int(y) + pad + 1)
-        work[top:bottom, left:right] = -1.0
+        work[max(0, y - 1):y + 2, max(0, x - 1):x + 2] = -np.inf
     return results
 
 
 def _distinct_ranked_candidates(candidates: list[dict[str, Any]]) -> list[dict[str, Any]]:
     ranked = sorted(candidates, key=lambda item: float(item.get("score") or 0.0), reverse=True)
-    distinct: list[dict[str, Any]] = []
+    groups: list[list[dict[str, Any]]] = []
     for item in ranked:
-        if any(_bbox_iou(item["bbox"], kept["bbox"]) >= 0.4 for kept in distinct):
-            continue
-        distinct.append(item)
-    return distinct
+        for group in groups:
+            # Different methods/scales can locate one target a pixel or two
+            # apart. Two peaks from the SAME match response remain distinct;
+            # another method must not bridge them back into one group.
+            if (_same_peak_position(item["bbox"], group[0]["bbox"])
+                    and all((item["scale"], item["method"]) != (kept["scale"], kept["method"])
+                            or item["bbox"] == kept["bbox"] for kept in group)):
+                group.append(item)
+                break
+        else:
+            groups.append([item])
+    return [group[0] for group in groups]
 
 
 def _second_distinct_candidate(best: dict[str, Any], candidates: list[dict[str, Any]]) -> dict[str, Any] | None:
     for item in _distinct_ranked_candidates(candidates):
         if item is best:
             continue
-        if _bbox_iou(item["bbox"], best["bbox"]) < 0.4:
-            return item
+        return item
     return None
 
 
-def _bbox_iou(a: dict[str, int], b: dict[str, int]) -> float:
-    left = max(int(a["x"]), int(b["x"]))
-    top = max(int(a["y"]), int(b["y"]))
-    right = min(int(a["x"]) + int(a["w"]), int(b["x"]) + int(b["w"]))
-    bottom = min(int(a["y"]) + int(a["h"]), int(b["y"]) + int(b["h"]))
-    if right <= left or bottom <= top:
-        return 0.0
-    inter = (right - left) * (bottom - top)
-    area_a = max(1, int(a["w"]) * int(a["h"]))
-    area_b = max(1, int(b["w"]) * int(b["h"]))
-    return inter / max(1, area_a + area_b - inter)
+def _same_peak_position(a: dict[str, int], b: dict[str, int]) -> bool:
+    return all(abs((a[axis] + a[size] / 2) - (b[axis] + b[size] / 2)) <= 2
+               for axis, size in (("x", "w"), ("y", "h")))
 
 
 def _write_match_artifact(artifact_dir: str | Path | None, filename: str, image: Any) -> str | None:

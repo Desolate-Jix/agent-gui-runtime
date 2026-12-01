@@ -92,3 +92,30 @@ def test_invalid_pair_refuses_before_http(wire, fault):
     with pytest.raises(ValueError, match="decision_native_field_freshness_invalid"):
         provider.judge(payload)
     assert bodies == []
+
+
+@pytest.mark.parametrize("raw_changed", [False, True])
+def test_value_newline_equivalence_never_weakens_raw_freshness_continuity(wire, raw_changed):
+    from tests.test_native_value_evidence import newline_value_payload
+    provider, bodies = wire
+    payload = newline_value_payload()
+    action = payload["action"]
+    before = deepcopy(action["value_reading"]["evidence"])
+    current = {**deepcopy(before), "capture_id": "current", "read_id": "read-two", "observed_at_ns": 200}
+    if raw_changed:
+        current.update(value_sha256=sha256(action["expected_text"].encode()).hexdigest(),
+            value_length=len(action["expected_text"]), selection=None)
+    payload["frames"] = [{**payload["frames"][0], "role": "before"},
+        {**payload["frames"][0], "role": "after", "capture_id": "current"}]
+    payload["condition"] = VISUAL_FIELD_FRESHNESS_CONDITION
+    action.update(focus_stage="before_keyboard_freshness", field_freshness_context={
+        "schema": "visual_field_freshness.v1", "changed_region": {"x": 40, "y": 22, "w": 1, "h": 16},
+        "original_condition": "original", "prior_request_sha256": "b"*64, "prior_assessment_sha256": "c"*64,
+        "native_before_snapshot": before, "native_current_snapshot": current})
+    if raw_changed:
+        with pytest.raises(ValueError, match="decision_native_field_freshness_invalid"):
+            provider.judge(payload)
+        assert bodies == []
+    else:
+        provider.judge(payload)
+        assert len(bodies) == 1

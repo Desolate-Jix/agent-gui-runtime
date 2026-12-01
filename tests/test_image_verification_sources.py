@@ -4,8 +4,7 @@ from pathlib import Path
 import pytest
 
 from app.learning_memory.workspace import MemoryWorkspace
-from test_learning_action_evidence import repeated_state
-from test_learning_observation_source import observation_scene
+from tests.helpers.memory_evidence import repeated_state, observation_scene
 
 
 def test_options_include_each_successful_after_image_not_only_representative(repeated_state):

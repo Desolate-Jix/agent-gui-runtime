@@ -12,6 +12,7 @@ from time import monotonic, perf_counter_ns
 from uuid import uuid4
 
 from app.core.agent_grounding_target import AgentGroundingTarget
+from app.runtime_activity import observe_job_status
 from app.core.json_snapshot import write_json_snapshot
 from app.execution.form_fill import run_form_fill
 from app.execution.input_sequence import run_input_sequence
@@ -632,6 +633,7 @@ class AgentCommandJobs(PreActionReviewWait, FieldReviewWait):
         write_json_snapshot(self._path(job.command_id), state)
         self._snapshots[job.command_id] = state
         job.measurement_changes = {}
+        observe_job_status(state)
         return deepcopy(state)
 
     def _begin_dispatch(self, job, operation):

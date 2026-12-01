@@ -180,3 +180,107 @@ def test_candidate_without_after_box_marks_completion_work_remaining(original):
     candidate = propose_step(session, root, request)
     assert candidate["unresolved_items"] == ["completion_condition_required"]
     assert candidate["step"]["verification"] == {"kind": "agent_judgment"}
+
+
+@pytest.mark.parametrize("box", [[10, 12, 20, 15], [2, 2, 14, 8]])
+def test_identical_target_and_anchor_are_rejected_before_creating_assets(original, box):
+    session, root, receipt, _, _, request = original
+    original_bytes = receipt.read_bytes()
+    request.update(target_bbox=box, anchor_bbox=box)
+    with pytest.raises(ValueError, match="function_memory_context_anchor_is_target"):
+        propose_step(session, root, request)
+    assert not root.exists()
+    assert receipt.read_bytes() == original_bytes
+    assert not (session / "commands").exists()
+
+
+@pytest.mark.parametrize("anchor_box", [[2, 2, 14, 8], [8, 8, 14, 12]])
+def test_distinct_disjoint_or_overlapping_boxes_resolve_as_one_complete_rule(original, anchor_box):
+    from app.learning_memory.target_resolution import resolve_target_recipe
+    session, root, _, _, frames, request = original
+    request["anchor_bbox"] = anchor_box
+    candidate = propose_step(session, root, request)
+    action = candidate["step"]["action"]
+    with MemoryWorkspace(root) as library:
+        resolved = resolve_target_recipe(library, action["target_memory"],
+            frame={**frames["before"], "image_size": frames["before"]["window_size"]},
+            observations={}, bindings={"action": action})
+    assert resolved["status"] == "matched" and resolved["reason"] == "unique_current_target"
+    assert candidate["input_executed"] is False
+    assert not (session / "commands").exists()
+
+
+def _native_double_click_result(monkeypatch, *, interval_ms=100):
+    # Use the real input-controller sequence builder. Only its OS/input edges
+    # are stubbed; the exact timestamps produce the returned interval verdict.
+    from tests.test_mouse_click_sequence import _prepared, input_module
+    controller, _, _ = _prepared(monkeypatch)
+    monkeypatch.setattr(input_module.ctypes.windll.user32, "GetDoubleClickTime", lambda: 500)
+    stamps = iter((1_000_000_000, 1_000_000_000 + interval_ms * 1_000_000))
+    monkeypatch.setattr(controller, "mouse_down", lambda button: {
+        "state": "down", "button": button, "dispatched_monotonic_ns": next(stamps)})
+    monkeypatch.setattr(controller, "mouse_up", lambda button: {"state": "up", "button": button})
+    return controller.click_point(10, 20, click_count=2, settle_ms=0, hold_ms=60)
+
+
+def _double_source(original, raw, *, asynchronous=False):
+    session, _, receipt, response, _, _ = original
+    response["command"]["request"]["click_kind"] = "double"
+    if raw is not None:
+        response["result"]["response"]["data"]["result"]["click_result"] = raw
+    if asynchronous:
+        terminal = deepcopy(response["result"])
+        response["result"] = {"contract_version": "agent_command.v1", "command_id": "input-one", "status": "running"}
+        write_json_snapshot(session / "agent-commands/input-one.json", {
+            "contract_version": "agent_command.v1", "command_id": "input-one", "status": "completed",
+            "result": terminal, "observation": terminal["observation"]})
+    write_json_snapshot(receipt, response)
+
+
+@pytest.mark.parametrize("asynchronous", [False, True])
+def test_runtime_double_import_preserves_confirmed_native_sequence(original, monkeypatch, asynchronous):
+    raw = _native_double_click_result(monkeypatch)
+    assert raw["double_click_within_system_interval"] is True
+    _double_source(original, raw, asynchronous=asynchronous)
+    session, root, receipt, _, _, request = original
+    before = receipt.read_bytes()
+    candidate = propose_step(session, root, request)
+    assert candidate["step"]["action"]["click_kind"] == "double"
+    assert candidate["status"] == "draft" and candidate["review_required"] is True
+    assert candidate["input_executed"] is False
+    assert receipt.read_bytes() == before and not (session / "commands").exists()
+
+
+@pytest.mark.parametrize("change", ["late", "missing", "unknown", "missing_interval", "rejected", "contradictory",
+    "single_count", "one_event", "wrong_interval", "wrong_button", "invalid_system_time"])
+def test_runtime_double_import_rejects_unproven_semantics_without_erasing_input(original, monkeypatch, change):
+    raw = _native_double_click_result(monkeypatch, interval_ms=650 if change in {"late", "contradictory"} else 100)
+    assert raw["clicked"] is True  # Native input happened even if double semantics failed.
+    if change == "missing": raw = None
+    elif change == "unknown": raw["double_click_within_system_interval"] = None
+    elif change == "missing_interval": raw.pop("double_click_dispatch_interval_ms")
+    elif change == "rejected": raw["double_click_within_system_interval"] = False
+    elif change == "contradictory": raw["double_click_within_system_interval"] = True
+    elif change == "single_count": raw["click_count"] = 1
+    elif change == "one_event": raw["click_events"] = raw["click_events"][:1]
+    elif change == "wrong_interval": raw["double_click_dispatch_interval_ms"] += 1
+    elif change == "wrong_button": raw["click_events"][1]["down"]["button"] = "right"
+    elif change == "invalid_system_time": raw["double_click_time_ms"] = 0
+    _double_source(original, raw)
+    session, root, receipt, response, _, request = original
+    before = receipt.read_bytes()
+    with pytest.raises(ValueError, match="function_memory_original_double_click_unverified"):
+        propose_step(session, root, request)
+    assert response["result"]["action_executed"] is True
+    assert receipt.read_bytes() == before and not root.exists() and not (session / "commands").exists()
+
+
+def test_async_runtime_double_import_rejects_original_late_clicks_without_rewriting_terminal(original, monkeypatch):
+    _double_source(original, _native_double_click_result(monkeypatch, interval_ms=650), asynchronous=True)
+    session, root, receipt, _, _, request = original
+    terminal = session / "agent-commands/input-one.json"
+    before = (receipt.read_bytes(), terminal.read_bytes())
+    with pytest.raises(ValueError, match="function_memory_original_double_click_unverified"):
+        propose_step(session, root, request)
+    assert read_json_snapshot(terminal)["result"]["action_executed"] is True
+    assert (receipt.read_bytes(), terminal.read_bytes()) == before and not root.exists()

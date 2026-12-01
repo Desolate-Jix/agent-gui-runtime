@@ -54,7 +54,7 @@ class InstantStartError(ValueError):
 
 class InstantCommand(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
-    kind: Literal["discover", "launch", "select", "maximize", "capture", "read_text", "prepare_models", "release_models", "step", "input_sequence", "form_fill", "close_launched_window", "desktop_capture", "desktop_click", "grounding_prepare", "grounding_resolve", "grounding_status", "grounding_cancel", "grounding_execute", "agent_command_status", "agent_command_continue", "agent_command_cancel", "task_plan"]
+    kind: Literal["discover", "launch", "select", "maximize", "capture", "read_text", "prepare_models", "release_models", "step", "input_sequence", "form_fill", "close_launched_window", "desktop_capture", "desktop_click", "grounding_prepare", "grounding_resolve", "grounding_status", "grounding_cancel", "grounding_execute", "agent_command_status", "agent_command_continue", "agent_command_cancel", "task_plan", "function_recording"]
     app_id: str | None = None
     name: str | None = None
     path: str | None = None
@@ -62,7 +62,8 @@ class InstantCommand(BaseModel):
     url: str | None = None
     handle: int | None = Field(default=None, gt=0)
     process_id: int | None = Field(default=None, gt=0)
-    operation: Literal["execute_recognition_plan", "type_text", "scroll", "press_key"] | None = None
+    expected_window_identity: dict | None = None
+    operation: Literal["execute_recognition_plan", "type_text", "scroll", "press_key", "drag"] | None = None
     request: dict | None = None
     observation_wait_ms: int | None = Field(default=None, ge=0, le=2000)
     observation_condition: dict | None = None
@@ -78,13 +79,14 @@ class InstantCommand(BaseModel):
         value = self.model_dump(exclude_none=True)
         fields = {
             "launch": (set(), {"app_id", "name", "path", "url", "prefer_existing"}),
-            "select": ({"handle", "process_id"}, {"handle", "process_id"}),
+            "select": ({"handle", "process_id"}, {"handle", "process_id", "expected_window_identity"}),
             "close_launched_window": ({"handle", "process_id"}, {"handle", "process_id", "request"}),
             "step": ({"operation", "request"}, {"operation", "request", "observation_wait_ms", "observation_condition", "vision_capabilities", "decision_check", "action_review"}),
             "input_sequence": ({"request"}, {"request", "observation_wait_ms", "observation_condition", "vision_capabilities", "action_review", "field_evidence_mode"}),
             "form_fill": ({"request"}, {"request", "vision_capabilities"}),
             "read_text": (set(), {"max_chars"}),
             "task_plan": ({"request"}, {"request"}),
+            "function_recording": ({"request"}, {"request"}),
             "desktop_click": ({"request"}, {"request", "observation_wait_ms", "observation_condition", "vision_capabilities"}),
         }
         required, allowed = (({"request"}, {"request"}) if self.kind in GROUNDING_COMMANDS or self.kind in AGENT_COMMANDS
@@ -92,6 +94,14 @@ class InstantCommand(BaseModel):
         present = set(value) - {"kind"}
         if not required <= present or present - allowed:
             raise ValueError("command fields do not match kind")
+        if self.kind == "select" and self.expected_window_identity is not None:
+            from app.execution.task_plan_contract import validate_task_plan_target
+            expected = validate_task_plan_target(self.expected_window_identity)
+            if expected["handle"] != self.handle or expected["process_id"] != self.process_id:
+                raise ValueError("function_memory_recording_selected_window_changed")
+        if self.kind == "function_recording":
+            from app.function_memory.recording_runtime import validate_recording_request
+            value["request"] = validate_recording_request(self.request)
         if self.decision_check is not None:
             from app.execution.decision_check import validate_decision_check
             check = validate_decision_check(self.decision_check)
@@ -167,14 +177,15 @@ def write_json(path, value):
 
 class InstantSession(InstantAttachmentTransport):
     def __init__(self, root, data_root, model_directory=None, *, allow_local_input=False,
-                 recognition_source="local", delegate_profile=None, api_profile=None, decision_profile=None):
+                 recognition_source="local", delegate_profile=None, api_profile=None, decision_profile=None,
+                 inherit_decision_profile=True):
         self.root = Path(root).resolve()
         self.data_root = Path(data_root).resolve()
         self.model_directory = Path(model_directory).resolve() if model_directory is not None else None
         self.recognition_source = recognition_source
         self.delegate_profile = delegate_profile
         self.api_profile = str(Path(api_profile).resolve()) if api_profile is not None else None
-        configured_decision = decision_profile or os.environ.get("AGENT_GUI_DECISION_PROFILE")
+        configured_decision = decision_profile or (os.environ.get("AGENT_GUI_DECISION_PROFILE") if inherit_decision_profile else None)
         self.decision_profile = str(Path(configured_decision).resolve()) if configured_decision else None
         self.decision_profile_sha256 = None
         self.allow_local_input = allow_local_input
@@ -290,6 +301,19 @@ class InstantSession(InstantAttachmentTransport):
                     raise InstantStartError("previous_session_not_resolved",
                         "previous session needs verified cleanup and resolved receipts before a new session",
                         "Inspect instant_status and use instant_result for pending IDs; verify cleanup and resolve receipts before requesting a new session. Do not delete session records or replay commands.")
+                try:
+                    has_recording = ((self.session / "function-recordings").exists() or any(
+                        read_json(path).get("kind") == "function_recording"
+                        for path in (self.session / "commands").glob("*.json")))
+                    if has_recording:
+                        from app.core.session_input_terminal import inspect_session_input_terminal
+                        proof = inspect_session_input_terminal(self.session, self.session.parent / "memory-library")
+                        if proof.get("input_terminal_settlement_verified") is not True:
+                            raise ValueError("function_recording_input_unsettled")
+                except (OSError, ValueError, KeyError, TypeError) as error:
+                    raise InstantStartError("previous_recording_not_resolved",
+                        "Previous demonstration input facts or hook cleanup are not settled",
+                        "Inspect the original function_recording state and event receipts; do not create another recording or replay unknown clicks.") from error
                 if self.log_file:
                     self.log_file.close()
                 self.session = None
@@ -480,6 +504,16 @@ class InstantSession(InstantAttachmentTransport):
                     write_json(self._path(request_id, "commands"), {"kind": "close"})
                 return {**self.status(), "stop_requested": True, "interrupts_inflight_input": False}
             return status
+
+    def release_attachment(self):
+        """Release this unlaunched client's handles without controlling its host."""
+        with self.guard:
+            if self.process is not None or self.log_file is not None:
+                raise ValueError("cannot_release_launched_session_attachment")
+            if self.lock_file is not None:
+                self.lock_file.close()
+                self.lock_file = None
+            self._installation_lease.close()
 
     def close(self):
         try:
@@ -734,9 +768,37 @@ def build_server(session):
         "instant_stop": "Request graceful stop after current command. Does not undo or interrupt inflight input. Poll status until cleanup_verified=true. If phase=cleanup_pending, inspect cleanup diagnostics and resolve the blocker before calling stop again: it explicitly retries cleanup only, never input. The owner may remain alive while cleanup is unresolved; do not delete session records. Does not close user apps itself; a Windows MCP client may terminate its launched descendants on disconnect. Explicitly close test-created windows first using close_launched_window and verify window_closed.",
     }
     descriptions["instant_submit"] += " Source v3 plans add goal and completion={step_id:final_step_id,verification:existing_v2_verification}. With external Luna target_description enabled, new v3 actions need no manually prepared identity options. Grounding returns coordinates plus one unverified appearance/container description in the same response. The unchanged original action goal defines the target: input_sequence checks only whether the marker is inside that input field; a click checks the marked graphic/button against the original goal. These are mutually exclusive question routes, not competing identity classes. Each sends one marked image and one fixed Choice question; nonpass gets one ordinary Luna review of the same evidence/question, then returns to the existing Main when unresolved. Explicit legacy target_identity remains diagnostic compatibility; identity_options no longer generates automatic classes. Neither locator hints nor candidate labels redefine the original goal. They default to recovery_policy=intervention_v1 and inject a 60s shared action-review budget. All click/input focus actions use one combined candidate Decision; allowlist and profile caps remain explicit. Optional scene_precheck=parallel remains off by default. start accepts recovery_policy=legacy|intervention_v1. A proven zero-input wait offers recover (packet bindings, recovery_request_id and a fresh gated step command) or resume_pre_dispatch (same bindings plus reason); the old failed attempt is retained and a new execution ID is created. Partial/unknown input never uses zero-input resume. A final different completion condition returns to the existing Main for read-only review, without another action. Standalone step/input_sequence may carry action_review={schema:action_review_context.v1,plan,step_id,run_id,attempt_id,budget_ms}; only input_sequence accepts field_evidence_mode=visual. Visual field proof can add focus/value and one selection assessment; it does not make every keyboard verification a model call."
+    descriptions["instant_memory"] += (
+        " Function handoff (no input): handoff_create requires task_id,source_run_id,allowed_next and freezes a per-run choice list."
+        " Each choice has choice_id,memory_id,revision_sha256,mapping with inputs and prepared_context field maps."
+        " Input maps use {from:'source_inputs'|'agent_values',key}; preparation maps use source_prepared_context or agent_values."
+        " handoff_get accepts exactly one of handoff_id or source_run_id and returns current source evidence, basis_sha256 and choices."
+        " Inspect the original evidence, then handoff_decide requires handoff_id,decision_id,basis_sha256,decision=next|wait|stop,reason;"
+        " next also uses choice_id and any required agent_values. Keep decision_id stable on retry."
+        " Only a settled completed original function can prepare next; unresolved input or pending Main review stays on the original caller_controls."
+        " next returns the unchanged compile start_command and stable next_request_id. Submit that exact command with instant_run using that request ID"
+        " on this same session; next_ready is not execution or business success. Repeated decisions do not replay input."
+        " wait/stop record the Agent's judgment only; they never approve, cancel or settle the original task."
+    )
+    descriptions["instant_memory"] += (
+        " Offline authoring: propose_sequence requires memory_id,title,goal,function_contract and a nonempty ordered steps list."
+        " Each row names an original execution_request_id,target_bbox,anchor_bbox, optional after_bbox,step_id,parameter_name;"
+        " sources must belong to the same application and window identity. Returns an unsaved v2 draft, linear graph and unresolved items;"
+        " it does not record manual mouse events. read_step_edit requires memory_id,revision_sha256,step_id and reads archived image context."
+        " propose_step_edit additionally requires target_bbox,anchor_bbox and accepts after_bbox; target and anchor boxes must differ."
+        " It preserves unedited template pixels/settings and only derives image assets when before boxes change; after-only edits keep original target assets."
+        " It never saves or enables a catalog revision. Save its returned definition explicitly with parent_revision_sha256=base_memory.revision_sha256."
+        " Original image previews do not certify a live match; revised memories still require review and a real trial."
+    )
+    for name in ("instant_submit", "instant_run"):
+        descriptions[name] += " A select with expected_window_identity={handle,process_id,process_create_time} binds only that already foreground window without focusing it. Supply the same identity on function_recording start to keep foreground unchanged and reject switches before recording."
+        descriptions[name] += " Experimental function_recording request={action:'start',recording_id,goal?,click_kind?:'auto'|'single'|'double'}|{action:'resume',click_kind?}|{action:'pause'|'stop'|'status'} records demonstrations in the selected window with the existing input owner and permission. Use auto for one mixed demonstration. Physical clicks, drags, scrolls, typing activity, keys and window boundaries go into an ordered timeline. Text is a parameter placeholder. Observed input has dispatch_attempted=false and action_executed=null. Inspect available frames and gaps; a recorded action is not proof of a successful trial. The legacy default is single; double requires two complete system-valid physical pairs. Resume retains the current mode when omitted. Inspect instant_status.function_recording and require verified hook cleanup before another input owner."
+    descriptions["instant_memory"] += " propose_demonstration_step takes recording_id,event_id,goal,target_bbox,anchor_bbox and optional after_bbox, using a completed original manual demonstration in this session. The goal is an authoring annotation; this does not turn a manual click into a recognition-model receipt."
     for name in ("instant_submit", "instant_run"):
         descriptions[name] += " Target wording contract: action.goal and field_goal describe only the current visible target, with every required qualifier preserved. State filtering and ordering explicitly: first matching result with domain X means filter by X then take the first; first result overall is a different requirement. Keep task-wide objectives in plan.goal, expected outcomes in verification, and retry/recovery policy out of the target description. Use one concise target description for both visual grounding and candidate Decision; never replace it with the model candidate label or silently drop a required constraint."
     descriptions["instant_submit"] += " Also supports kind=input_sequence, request={field_goal,text,clear_existing:true,submit_search:true|false}; observation_wait_ms applies to the final Enter observation. Use instant_run for bounded waiting and inline final image without separate polling/image calls."
+    for name in ("instant_submit", "instant_run"):
+        descriptions[name] += " Visible drag uses step operation='drag', request={start:{x,y},end:{x,y},source_request_id,source_capture_id,source_sha256,duration_ms?:400}. First capture the selected window with kind='capture' and read that original PNG. Copy its original request/capture/hash bindings; endpoints are original window pixels. Only same-session capture/select evidence, under 180 seconds old, is accepted. The host rechecks window identity, geometry, visibility and both endpoint regions before input, then reserves that capture once. Direct MCP requires the existing server --enable-local-input gate and original input owner, like other manual-coordinate steps; it does not invoke recognition or infer visual capability. The CurrentAgentClient JSONL adapter additionally requires --allow-actions, --client-image-transport supported and --client-current-vision supported. Submit this drag through agent_prepare; it returns the original direct receipt for agent_verify without grounding_resolve/continue. Inspect the original result and after image; partial or unknown input cannot be replayed or recovered by changing request IDs. A fresh capture is required for any intentional later drag."
     for name in ("instant_submit", "instant_run"):
         descriptions[name] += " For the configured combined visual/Decision route use task_plan.v3 with explicit goal and completion; v1/v2 retain their original semantics and remain the no-Decision compatibility route. It retains v1 action limits and permits agent_judgment allowed_states and review_policy='always_main' (tightening only). V2 semantic adoption requires decision_profile.v2; new v2 profiles default to auto with proactive_review=true and adaptive review. Exact conditions or template identities still need approval. With no configured profile or explicit off, complete local proof continues without Decision; otherwise return the original wait to the existing Main. Preserve explicit shadow/always_main, v1 profiles and frozen sessions. Success with review_required cannot advance the suffix. With decision_condition, optional wait_policy={loading_condition:explicit_visible_loading_condition,completion_excludes_loading:boolean} allows bounded read-only follow-up in auto mode when the authenticated judgment says observe. Poll task_plan_run while observation_pending=true; do not review, resend input or create a Main session during this wait. The original after image stays unchanged. At most two extra captures and two total assessments per step use a 12-second scheduling/adoption budget, not hard interruption of synchronous calls. At review waits, read the current review_packet.v1 or v2 from task_plan_run; review additionally requires its current review_packet_sha256=packet_sha256, evidence_set_sha256 and assessment_round (copy it, do not assume zero). Review returns to the existing caller; continue remains explicit with the original wait_id. To replan, close the parent and prove terminal/quiescent input, then start a new v2 plan with request.successor={successor_request_id,successor_of,parent_plan_sha256,prefix_sha256,lineage_generation,reason}. Copy hashes/generation from parent status. Keep this logical successor ID across transport retries; matching retries only read the original successor, never switch another active run. Partial/unknown input and identical completed-parent commands block admission, including intentional repeated navigation. Same host/target only. At an existing v2 review wait, action='observe' takes run_id, step_id, execution_request_id, wait_id, observation_request_id and the current review_packet_sha256/evidence_set_sha256/assessment_round. Keep the logical observation_request_id across transport retries. Observe captures read-only evidence, never input, inference, settlement or continuation. It shares the two-capture attempt cap with automatic observation, has a separate 12-second adoption deadline after Main intervention, and never resets the original automatic deadline. Unknown capture is not retried. New review_packet.v3 preserves original after, adds latest_observation and packet revision/ancestry; prior model advice still belongs to assessment_basis. Review must bind the new packet; old reviews are rejected. Use images='after' on the observe receipt to view the explicitly labeled observation. Native_condition may explicitly declare the same v2 semantic options: complete native proof remains local; only a valid maintained native timeout can continue to Decision. Versioned condition_binding templates are connected to execution and learning. Auto adoption requires the exact approved template ID/revision/SHA; edits create a new reviewable revision."
     for name in ("instant_submit", "instant_run"):

@@ -113,7 +113,19 @@ def list_templates(library, request):
 def template_evidence(library, identity):
     value = _load(library, identity)
     content = library.load_interface_content(value["interface_id"], value["version_id"])
-    if (content["content_sha256"] != value["content_sha256"]
+    return _template_evidence(library, identity, value, content)
+
+
+def _template_evidence(library, identity, value, content):
+    """Check a descriptor against this locked read's already validated content.
+
+    A recipe's target and anchors share one pinned interface version. Reusing
+    that same authenticated content within its evidence check avoids loading
+    the complete revision/source chain once more for every template. Nothing
+    persists beyond this read; PNG bytes are still read and hashed each time.
+    """
+    if (content["interface_id"] != value["interface_id"] or content["version_id"] != value["version_id"]
+            or content["content_sha256"] != value["content_sha256"]
             or content["source"]["screenshot_sha256"] != value["source_image_sha256"]):
         raise ValueError("template source version no longer matches its descriptor")
     digest = value["png_sha256"]
@@ -138,7 +150,65 @@ def locate_template(library, events, learning_id, request):
     return match_template_frame(library, request, path, frame)
 
 
-def match_template_frame(library, request, path, frame):
+def _button_label_match(library, value, current_raw, band):
+    """Return current label pixels and the same label's recorded correspondence."""
+    from PIL import Image
+    from .button_text import match_button_text
+
+    ref = library.load_interface_content_evidence(value["interface_id"], value["version_id"])
+    source = library._artifact_file(ref["image_path"], "按钮原图").read_bytes()
+    if hashlib.sha256(source).hexdigest() != value["source_image_sha256"]:
+        raise ValueError("button label source image changed")
+    cx, cy, _, _ = value["crop_bbox"]
+    ox, oy, w, h = value["target_offset"]
+    x, y = cx + ox, cy + oy
+    with Image.open(BytesIO(source)) as original, Image.open(BytesIO(current_raw)) as current:
+        left, top = max(0, x - 7), max(0, y - 7)
+        original_region = (left, top, min(original.width, x+w+7), min(original.height, y+h+7))
+        current_region = (band["x"], band["y"], band["x"]+band["w"], band["y"]+band["h"])
+        before, now = BytesIO(), BytesIO()
+        original.crop(original_region).save(before, format="PNG")
+        current.crop(current_region).save(now, format="PNG")
+    result = match_button_text(before.getvalue(), now.getvalue(), recorded_to_current_y=top-band["y"])
+    if result["status"] != "matched":
+        return result, None
+    ax, ay, aw, ah = result["recorded_label_bbox"]
+    bx, by, bw, bh = result["current_label_bbox"]
+    # The margin helps read clipped glyphs, but a neighbouring label cannot
+    # establish the recorded target's identity.
+    lx, ly = left + ax, top + ay
+    overlap = max(0, min(lx+aw, x+w) - max(lx, x)) * max(0, min(ly+ah, y+h) - max(ly, y))
+    if aw <= 0 or ah <= 0 or overlap < .75 * aw * ah:
+        return {**result, "status": "not_matched", "reason": "recorded_label_outside_target"}, None
+    recorded = {"x": lx, "y": ly, "w": aw, "h": ah}
+    current = {"x": band["x"]+bx, "y": band["y"]+by, "w": bw, "h": bh}
+    if not (bw > 0 and bh > 0 and band["x"] <= current["x"] < current["x"]+bw <= band["x"]+band["w"]
+            and band["y"] <= current["y"] < current["y"]+bh <= band["y"]+band["h"]):
+        return {**result, "status": "not_matched", "reason": "current_label_geometry_invalid"}, None
+    return result, {"bbox": current, "reference_geometry": _correspondence(recorded, current)}
+
+
+def _correspondence(recorded, current):
+    return {"recorded_bbox": dict(recorded), "current_bbox": dict(current),
+        "translation": {"x": round(current["x"]+current["w"]/2-recorded["x"]-recorded["w"]/2),
+                        "y": round(current["y"]+current["h"]/2-recorded["y"]-recorded["h"]/2)}}
+
+
+def _label_agrees_with_image(geometry, recorded_target, current_target):
+    """Two independently located identities must refer to the same current object."""
+    current = geometry["current_bbox"]
+    overlap = max(0, min(current["x"]+current["w"], current_target["x"]+current_target["w"])
+                  - max(current["x"], current_target["x"])) * max(
+        0, min(current["y"]+current["h"], current_target["y"]+current_target["h"])
+        - max(current["y"], current_target["y"]))
+    visual = _correspondence(recorded_target, current_target)["translation"]
+    return (overlap >= .75 * current["w"] * current["h"]
+            and abs(geometry["translation"]["x"]-visual["x"]) <= 8
+            and abs(geometry["translation"]["y"]-visual["y"]) <= 8)
+
+
+def match_template_frame(library, request, path, frame, *, button_row=False, near_button_row=False,
+                         require_recorded_viewport=False):
     from PIL import Image
     from app.core.image_pixels import decode_pixels
     from app.operation.visual_asset_matching import match_visual_asset
@@ -165,8 +235,9 @@ def match_template_frame(library, request, path, frame):
         raise ValueError("template PNG digest mismatch")
     with Image.open(BytesIO(raw)) as image:
         size = {"width": image.width, "height": image.height}
-    base.update(frame_sha256=request["frame_sha256"], event_id=request.get("event_id"), viewport_size=size)
-    if size != value["viewport_size"]:
+    base.update(frame_sha256=request["frame_sha256"], event_id=request.get("event_id"), viewport_size=size,
+                expected_viewport_size=dict(value["viewport_size"]))
+    if require_recorded_viewport and size != value["viewport_size"]:
         return {**base, "status": "viewport_changed_relearn_required", "candidate": None}
     try:
         gray = decode_pixels(png, mode="gray").pixels
@@ -179,27 +250,77 @@ def match_template_frame(library, request, path, frame):
     left, top = max(0, x-radius), max(0, y-radius)
     roi = {"x": left, "y": top, "w": min(size["width"], x+w+radius)-left,
            "h": min(size["height"], y+h+radius)-top}
+    if button_row or near_button_row:
+        top = max(0, y-8)
+        roi.update(y=top, h=min(size["height"], y+h+8)-top)
+        # A resized window can expose a second copy outside the recorded
+        # neighbourhood. Check the current row even for the exact-image pass.
+        if button_row or size != value["viewport_size"]:
+            roi.update(x=0, w=size["width"])
+            base["search_scope"] = "demonstrated_control_row"
+        else:
+            base["search_scope"] = "near_demonstrated_control_row"
+    if roi["w"] <= 0 or roi["h"] <= 0:
+        # An empty intersection must not become an unconstrained visual search.
+        return {**base, "status": "not_found", "candidate": None,
+                "diagnostics": {"failure_reason": "search_region_outside_current_frame"}}
     result = match_visual_asset(asset_id=request["template_id"], template_path=template_path,
         target_image_path=path, label=value["label"], semantic_action="locate_control",
         allowed_region=roi, scales=(1.0,), methods=("gray_template",),
         min_score=value["min_score"], min_score_gap=0.04, viewport_size=size,
         template_raw=png, target_raw=raw)
+    candidates = result.get("top_candidates", [])
+    ambiguous = result.get("ambiguous", False) or sum(row["score"] >= value["min_score"] for row in candidates) > 1
+    box = result["bbox"] if result.get("matched") and not ambiguous else None
+    score = result.get("match_score", 0.0)
+    ox, oy, tw, th = value["target_offset"]
+    recorded_target = {"x": x+ox, "y": y+oy, "w": tw, "h": th}
+    bbox = {"x": box["x"]+ox, "y": box["y"]+oy, "w": tw, "h": th} if box is not None else None
+    if bbox is not None:
+        base["reference_geometry"] = _correspondence(recorded_target, bbox)
+    if near_button_row:
+        base["pixels_exact"] = False
+        if box is not None:
+            with Image.open(BytesIO(raw)) as current, Image.open(BytesIO(png)) as original:
+                crop = current.crop((box["x"], box["y"], box["x"]+box["w"], box["y"]+box["h"]))
+                base["pixels_exact"] = crop.convert("RGB").tobytes() == original.convert("RGB").tobytes()
+    if button_row:
+        base["match_method"] = "row_image"
+        if not ambiguous:
+            reading, label = _button_label_match(library, value, raw, roi)
+            base["local_ocr_used"] = reading.get("local_ocr_used", False)
+            text_status = reading.get("recorded_text_status", "unknown")
+            base["text_identity"] = {"status": reading["status"], "reason": reading.get("reason"),
+                                     "recorded_text_status": text_status}
+            ambiguous = reading["status"] == "ambiguous"
+            if text_status == "present" and label is not None:
+                if bbox is not None and not _label_agrees_with_image(label["reference_geometry"], recorded_target, bbox):
+                    base["text_identity"]["status"] = "not_matched"
+                    base["text_identity"]["reason"] = "image_label_geometry_mismatch"
+                    bbox = None
+                else:
+                    base["match_method"] = "row_image" if bbox is not None else "row_text"
+                    bbox = label["bbox"]
+                    base["reference_geometry"] = label["reference_geometry"]
+                    score = min(score, reading["confidence"]) if box is not None else reading["confidence"]
+                    base["label"] = reading["label"]
+            elif text_status != "absent" or reading["status"] != "not_matched":
+                bbox = None
+            if bbox is None:
+                base.pop("reference_geometry", None)
+            if label is not None:
+                base["label"] = reading["label"]
     # 匹配使用已核验的 bytes 快照；结束后仍检查文件变化，不把过期结果绑定到原事件。
     if hashlib.sha256(path.read_bytes()).hexdigest() != request["frame_sha256"]:
         raise ValueError("frame changed during matching")
     if hashlib.sha256(template_path.read_bytes()).hexdigest() != value["png_sha256"]:
         raise ValueError("template changed during matching")
-    candidates = result.get("top_candidates", [])
-    ambiguous = result.get("ambiguous", False) or sum(row["score"] >= value["min_score"] for row in candidates) > 1
     candidate = None
-    if result.get("matched") and not ambiguous:
-        box = result["bbox"]
-        ox, oy, tw, th = value["target_offset"]
-        bbox = {"x": box["x"]+ox, "y": box["y"]+oy, "w": tw, "h": th}
-        candidate = {"bbox": bbox, "click_point": {"x": bbox["x"]+tw//2, "y": bbox["y"]+th//2},
+    if bbox is not None:
+        candidate = {"bbox": bbox, "click_point": {"x": bbox["x"]+bbox["w"]//2, "y": bbox["y"]+bbox["h"]//2},
             "capture_id": frame.get("capture_id") or frame.get("frame_id") or request["frame_sha256"],
             "viewport_size": size, "source": "memory_control_template_v1",
-            "freshness": "recorded_capture_requires_live_recheck", "score": result["match_score"]}
+            "freshness": "recorded_capture_requires_live_recheck", "score": score}
     return {**base, "status": "matched" if candidate else "ambiguous" if ambiguous else "not_found",
         "candidate": candidate, "diagnostics": {key: result.get(key) for key in
             ("match_score", "score_gap_to_second", "top_candidates", "failure_reason", "elapsed_ms")},

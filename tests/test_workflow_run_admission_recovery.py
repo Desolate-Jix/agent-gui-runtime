@@ -1,46 +1,63 @@
-"""未入队的执行请求保留原任务，恢复后只接受明确的继续操作。"""
+"""Rejected queue admission preserves the prepared task until explicit submission."""
 from copy import deepcopy
 
 import pytest
 
-from tests.test_workflow_run_panel import connect, panel, receipt, wait
+from app.core.instant_attachment_transport import InstantAdmissionError
+from app.core.json_snapshot import read_json_snapshot, write_json_snapshot
+from tests.helpers.run_evidence import attachment, live_session, query_plan, snapshots, task_runtime
 
 
-@pytest.mark.parametrize('mode', ['single', 'until_wait'])
-@pytest.mark.parametrize('reason', ['command_pending', 'host_not_ready'])
-def test_unsubmitted_run_can_explicitly_resume_prepared_trial(tmp_path, mode, reason):
-    app, widget, clients = panel(tmp_path)
-    client = connect(app, widget, clients)
-    widget.inputs_provider = lambda: {'query': '原输入'}
-    try:
-        widget.run_button.click()
-        wait(app, lambda: len(client.calls) == 1 and not widget.is_busy)
-        start_id = client.calls[0][1]
-        ready = {'run_id': 'original-trial', 'status': 'ready',
-                 'workflow_id': 'workflow-1', 'program_id': 'program-1',
-                 'start_step_id': 'step-1', 'inputs': {'query': '原输入'}}
-        client.results[start_id] = receipt(start_id, ready)
-        widget.refresh()
-        wait(app, lambda: len(client.calls) == 2 and not widget.is_busy)
-        run_id = client.calls[1][1]
-        client.results[run_id] = {'request_id': run_id, 'status': 'not_submitted',
-                                  'reason': reason, 'pending_ids': ['other-command']}
-        widget.refresh()
-        wait(app, lambda: not widget.is_busy)
-        assert not widget.single_button.isEnabled()
-        assert not widget.run_button.isEnabled()
-        client.report = deepcopy(ready)
-        client.pending_ids = []
-        widget.refresh()
-        wait(app, lambda: not widget.is_busy)
-        assert len(client.calls) == 2, '队列恢复不能自动重发输入'
-        assert widget.single_button.isEnabled()
-        assert widget.run_button.isEnabled()
-        widget.inputs_provider = lambda: pytest.fail('原任务不得再次索取输入')
-        (widget.single_button if mode == 'single' else widget.run_button).click()
-        wait(app, lambda: len(client.calls) == 3 and not widget.is_busy)
-        assert client.calls[-1][0] == {'action': 'run', 'run_id': 'original-trial', 'mode': mode}
-        assert sum(call[0]['action'] == 'start' for call in client.calls) == 1
-        assert client.calls[-1][1] != run_id
-    finally:
-        widget.close_client()
+@pytest.mark.parametrize("read_only", [False, True])
+@pytest.mark.parametrize("reason", ["command_pending", "host_not_ready"])
+def test_unsubmitted_prepared_plan_requires_explicit_admission_with_original_inputs(tmp_path, read_only, reason):
+    session, _, pointer, report = live_session(tmp_path)
+    instant = attachment(tmp_path, session, pointer)
+    source = query_plan(read_only=read_only)
+    command = {"kind": "task_plan", "request": {"action": "start", "plan": deepcopy(source)}}
+    if reason == "command_pending":
+        write_json_snapshot(session / "commands/other-command.json", {"kind": "capture"})
+    else:
+        report["phase"] = "starting"
+        write_json_snapshot(session / "report.json", report)
+    before = snapshots(session)
+    with pytest.raises(InstantAdmissionError) as rejected:
+        instant.submit("unsubmitted-start", command)
+    assert rejected.value.code == reason
+    assert snapshots(session) == before
+    assert not (session / "commands/unsubmitted-start.json").exists()
+    assert not list(session.glob("task-plans/trial-*.json"))
+    if reason == "command_pending":
+        write_json_snapshot(session / "responses/other-command.json",
+            {"status": "returned", "command": {"kind": "capture"}, "result": {}})
+    else:
+        report["phase"] = "ready"
+        write_json_snapshot(session / "report.json", report)
+    recovered = snapshots(session)
+    for _ in range(2):
+        assert instant.status()["pending_ids"] == []
+    assert snapshots(session) == recovered
+    assert not list(session.glob("task-plans/trial-*.json"))
+    source["inputs"]["query"] = "another task's query"
+    assert instant.submit("explicit-start", command)["status"] == "pending"
+    assert read_json_snapshot(session / "commands/explicit-start.json") == command
+    runtime = task_runtime(session)
+    started = runtime.control(command["request"], "explicit-start")
+    command["request"]["plan"]["inputs"]["query"] = "edited after admission"
+    state = runtime.backend.status(started["run_id"])
+    assert state["inputs"] == {"query": "original query"}
+    if not read_only:
+        assert state["pending"]["suggested_command"]["request"]["text"] == "original query"
+    before_poll = snapshots(session)
+    assert instant.result("explicit-start")["status"] == "pending"
+    assert snapshots(session) == before_poll
+    other = task_runtime(session, owner="another-owner")
+    assert other.control({"action": "status", "run_id": started["run_id"]},
+        "other-owner-status")["inputs"] == {"query": "original query"}
+    with pytest.raises(ValueError, match="owner_mismatch"):
+        other.control({"action": "continue", "run_id": started["run_id"],
+            "wait_id": started["wait"]["wait_id"]}, "other-owner-continue")
+    assert snapshots(session) == before_poll
+    assert len(list(session.glob("task-plans/trial-*.json"))) == 1
+    assert len([path for path in (session / "commands").glob("*.json")
+                if read_json_snapshot(path).get("kind") == "task_plan"]) == 1

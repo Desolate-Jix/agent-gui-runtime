@@ -6,7 +6,8 @@ import json
 import pytest
 
 from app.instant_mcp import InstantSession
-from tests.test_workflow_run_client import _live, _write
+from tests.helpers.run_evidence import live_session as _live
+from app.core.json_snapshot import write_json_snapshot as _write
 
 
 def _dead_session(tmp_path):

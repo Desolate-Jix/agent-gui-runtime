@@ -285,6 +285,7 @@ class TaskPlanRuntime(WorkflowRuntime):
 
     def _review_snapshot(self, snapshot):
         value = deepcopy(snapshot)
+        value.pop("memory_diagnostic", None)
         value["prefix_sha256"] = self.backend.prefix_sha256(value["run_id"])
         from .task_plan_pre_action_review import project_pre_action_review
         pre_action = project_pre_action_review(self, value)
@@ -303,11 +304,18 @@ class TaskPlanRuntime(WorkflowRuntime):
             value.update(observed)
         packet = pending_packet(value)
         if packet is not None and value.get("wait_reason") == "verification_required":
-            validate_packet(packet, value, self.session)
+            execution_id = packet.get("execution_request_id")
+            artifacts = {f"{directory}/{execution_id}.json": None
+                         for directory in ("responses", "commands", "agent-commands")}
+            validate_packet(packet, value, self.session, artifacts=artifacts)
             if packet["wait_id"] != value["wait"]["wait_id"]:
                 raise ValueError("task_plan_review_packet_wait_mismatch")
             value["review_packet"] = packet
             value["review_required"] = True
+            from .task_plan_review import memory_diagnostic
+            diagnostic = memory_diagnostic(packet, value, artifacts)
+            if diagnostic is not None:
+                value["memory_diagnostic"] = diagnostic
         handoffs = [row["main_handoff"] for row in value.get("verification_results", {}).values()
             if row.get("main_handoff")]
         if handoffs:

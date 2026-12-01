@@ -53,15 +53,93 @@ def _frame(value):
                if key in value}}
 
 
-def _step(value):
+SHARED_CAPTURE_PROJECTION = "same_invocation_capture_id.v1"
+
+
+def _shared_before_capture_id(value):
+    """Reuse an ID already recorded for this exact same-invocation PNG.
+
+    A preparation frame, matching pixels alone, or ``frame_id`` cannot supply a
+    capture ID. Keep independent capture IDs authoritative when they exist.
+    This only reads the original receipt; callers still verify the PNG bytes.
+    """
+    from pathlib import PureWindowsPath
+    from app.agent.native_identity import validate_native_identity_fact
+    import re
+
+    capture = value.get("capture") or {}
+    if (type(capture) is not dict or capture.get("capture_id") is not None
+            or value.get("contract_version") != "local_direct_step_v1"
+            or capture.get("source") != "same_invocation_live_capture"):
+        return None
+    resolution = value.get("memory_resolution") or {}
+    frame = resolution.get("frame") if type(resolution) is dict else None
+    if type(frame) is not dict:
+        return None
+    identity = frame.get("capture_id")
+    if type(identity) is not str or not identity.strip():
+        return None
+    path, digest = frame.get("image_path"), frame.get("sha256")
+    if (type(path) is not str or not path or capture.get("source_image_path") != path
+            or type(digest) is not str or re.fullmatch(r"[a-f0-9]{64}", digest) is None
+            or capture.get("sha256") != digest):
+        return None
+    candidate, evidence = resolution.get("candidate"), resolution.get("evidence")
+    for linked in (candidate, evidence):
+        if type(linked) is dict and "capture_id" in linked and linked["capture_id"] != identity:
+            return None
+    if type(evidence) is dict and "sha256" in evidence and evidence["sha256"] != digest:
+        return None
+    size, rect = frame.get("image_size"), frame.get("window_rect")
+    if (type(size) is not dict or set(size) != {"width", "height"}
+            or any(type(v) is not int or v <= 0 for v in size.values())
+            or type(rect) is not list or len(rect) != 4 or any(type(v) is not int for v in rect)
+            or rect[2] - rect[0] != size["width"] or rect[3] - rect[1] != size["height"]
+            or capture.get("window_rect") != rect
+            or not any(capture.get(key) == size for key in ("image_size", "window_size"))
+            or any(key in capture and capture[key] != size for key in ("image_size", "window_size"))
+            or any(key in capture and capture[key] != size[dimension] for key, dimension in
+                (("image_width", "width"), ("image_height", "height")))
+            or type(candidate) is dict and "viewport_size" in candidate and candidate["viewport_size"] != size):
+        return None
+    native, window = value.get("target_identity"), frame.get("window_identity")
+    fact = (validate_native_identity_fact(native, target_window_handle=native.get("target_window_handle"))
+        if type(native) is dict else None)
+    expected = ({"handle": fact["target_window_handle"], "process_id": fact["process_id"],
+        "process_create_time": fact["process_create_time"]} if fact is not None else None)
+    if (expected is None or type(window) is not dict
+            or type(window.get("handle")) is not int or type(window.get("process_id")) is not int
+            or type(window.get("process_create_time")) not in (int, float) or window != expected
+            or "window_identity" in capture and capture["window_identity"] != expected):
+        return None
+    application = frame.get("application")
+    if (type(application) is not dict or not application or "executable_name" not in application
+            or set(application) - {"executable_name", "window_class"}
+            or any(type(v) is not str or not v.strip() for v in application.values())
+            or application["executable_name"].casefold() != PureWindowsPath(fact["executable_path"]).name.casefold()):
+        return None
+    if "application" in capture:
+        declared = capture["application"]
+        if (type(declared) is not dict or not declared
+                or any(type(v) is not str or application.get(k, "").casefold() != v.casefold() for k, v in declared.items())):
+            return None
+    return identity
+
+
+def _step(value, *, recover_shared_capture_id=False):
     api = value.get("response") or {}
     data = api.get("data") or {}
     action = data.get("result", data)
     dispatched = (action.get("execution_path") or {}).get("action_executed",
                   action.get("action_executed", action.get("pressed")))
+    before = _frame(value.get("capture"))
+    recovered = _shared_before_capture_id(value) if recover_shared_capture_id else None
+    if recovered is not None:
+        before["capture_id"] = recovered
     return {"phase": value.get("phase"),
             "action_executed": dispatched if type(dispatched) is bool else None,
-            "before": _frame(value.get("capture")),
+            "before": before,
+            **({"projection_version": SHARED_CAPTURE_PROJECTION} if recovered is not None else {}),
             "after": _frame((value.get("observation") or {}).get("capture"))}
 
 
@@ -82,7 +160,7 @@ def target_observation_from_receipt(response, receipt_path, request_id):
     return _target_observation((effective.get("command") or {}).get("kind"), effective.get("result") or {})
 
 
-def project_receipt(request_id, response, receipt_path, ticket):
+def project_receipt(request_id, response, receipt_path, ticket, *, recover_shared_capture_id=False):
     original_hash = content_hash(response)
     response, terminal = resolve_execution_receipt(response, receipt_path, request_id)
     command = response.get("command") or {}
@@ -111,7 +189,7 @@ def project_receipt(request_id, response, receipt_path, ticket):
     if terminal is not None:
         event["terminal_receipt"] = terminal
     if kind == "step":
-        event.update(_step(result))
+        event.update(_step(result, recover_shared_capture_id=recover_shared_capture_id))
     elif kind == "input_sequence":
         event.update(sequence_status=result.get("status"), interrupted_at=result.get("interrupted_at"),
                      completed_steps=deepcopy(result.get("completed_steps", [])),
@@ -137,6 +215,7 @@ def project_receipt(request_id, response, receipt_path, ticket):
             if not isinstance(frame, dict):
                 raise ValueError("learning_observation_before_capture_invalid")
             # 原执行 API 的定位图才是候选来源；外层准备图仍保留在原回执中。
+            event.pop("projection_version", None)
             event["before"] = _frame({**frame, "window_size": frame.get("image_size"),
                                       "frame_id": "before_input", "observation_stage": "before_input"})
             validated = validate_learning_observation(event, observation)

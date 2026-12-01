@@ -146,7 +146,8 @@ def local_completion_image_proven(plan, result):
             return False
         def current(check, matched):
             return image_proof_current(check, {"source": "image_template", "capture_id": frame.get("capture_id"),
-                "capture_sha256": frame.get("sha256"), "values": {"image_check": matched}})
+                "capture_sha256": frame.get("sha256"), "image_size": frame.get("image_size"),
+                "values": {"image_check": matched}})
         return current(check, proof.get("image_match")) and current(completion_check, goal.get("image_match"))
     except (KeyError, TypeError, ValueError, AttributeError):
         return False
@@ -159,7 +160,19 @@ def validate_local_image_proof(plan, step, frame, result, *, library_root, alway
     an uncertain runtime result; local success requires a complete unique match.
     """
     expected = build_local_image_proof(plan, step, frame, library_root=library_root)
-    if result.get("function_memory_proof") != expected:
+    stored = result.get("function_memory_proof")
+    if (stored != expected and isinstance(stored, dict) and result.get("judged_by") == "runtime"
+            and result.get("verdict") == "uncertain"):
+        # Earlier versions recorded a non-match for every changed viewport.
+        # Replay only that exact negative receipt over the authenticated frame.
+        for role, check in local_image_checks(plan, step).items():
+            old = stored if role == "step" else stored.get("completion")
+            new = expected if role == "step" else expected["completion"]
+            if isinstance(old, dict) and "current_size" in new["image_match"]:
+                previous_miss = _unavailable(check, frame, "workflow_image_current_size_changed")
+                if old.get("image_match") == previous_miss:
+                    new["image_match"] = previous_miss
+    if stored != expected:
         raise ValueError("function_memory_image_proof_changed")
     if result.get("judged_by") == "function_memory":
         if (result.get("verdict") != "success" or expected["image_match"].get("matched") is not True

@@ -7,8 +7,7 @@ from app.learning_memory.target_recipe import load_target_recipe, save_target_re
 from app.learning_memory.target_resolution import resolve_target_recipe
 from app.learning_memory.workflow_target_editor_service import read_target_edit_context, propose_target_edit
 from app.learning_memory.workspace import MemoryWorkspace
-from test_learning_action_evidence import repeated_state
-from test_learning_observation_source import observation_scene
+from tests.helpers.memory_evidence import repeated_state, observation_scene
 
 
 class _FullControls(list):

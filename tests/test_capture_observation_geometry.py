@@ -58,6 +58,39 @@ def test_drifting_capture_cannot_publish_current_or_previous_geometry(captured_s
     assert len(state.grabs) == 1
 
 
+@pytest.mark.parametrize("saved", [False, True])
+def test_separate_successful_acquisitions_have_distinct_ids_even_with_identical_pixels(captured_scene, tmp_path, saved):
+    from pathlib import Path
+    service, state = captured_scene
+    state.bound.title, state.bound.process_name = "Same pixels", "fixture.exe"
+    service._capture_dir = tmp_path
+    first = service.capture_window(save_image=saved, focus_window=False)
+    second = service.capture_window(save_image=saved, focus_window=False)
+    assert first["capture_id"].startswith("capture-") and len(first["capture_id"]) == 40
+    assert first["capture_id"] != second["capture_id"]
+    assert len(state.grabs) == 2
+    if saved:
+        assert Path(first["image_path"]).read_bytes() == Path(second["image_path"]).read_bytes()
+
+
+@pytest.mark.parametrize("failure", ["binding", "visibility", "backend"])
+def test_failed_acquisition_does_not_issue_a_successful_capture_id(captured_scene, monkeypatch, failure):
+    service, state = captured_scene
+    issued = []
+    monkeypatch.setattr(screenshot, "uuid4", lambda: issued.append(True))
+    if failure == "binding":
+        state.drift = True
+    elif failure == "visibility":
+        service._window_manager.validate_bound_capture_visibility = lambda **kwargs: {"allowed": False}
+    else:
+        def unavailable():
+            raise OSError("capture backend unavailable")
+        monkeypatch.setattr(service, "_ensure_capture_backend", unavailable)
+    with pytest.raises((ValueError, OSError)):
+        service.capture_window(save_image=False, focus_window=False)
+    assert issued == []
+
+
 @pytest.mark.parametrize("size", [(1, 1), (3, 2), (7, 5)])
 def test_capture_decodes_bgra_without_intermediate_rgb_copy(captured_scene, monkeypatch, tmp_path, size):
     from io import BytesIO

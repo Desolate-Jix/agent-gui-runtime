@@ -19,6 +19,7 @@ from app.learning_memory.execution_installation import build_execution_installat
 
 ENTRIES = (
     "scripts/start_instant_mcp.py", "scripts/start_instant_mcp_http.py", "scripts/run_local_step_session.py",
+    "scripts/function_learning_studio.py",
     "scripts/start_instant_mcp_admin.py", "scripts/instant_admin_worker.py",
     "scripts/configure_instant_mcp.py", "scripts/check_instant_entrypoints.py",
     "scripts/check_execution_component.py",
@@ -35,6 +36,15 @@ ENTRIES = (
     "app/desktop_review/conditional_observation.py",
 )
 RESOURCES = (
+    "app/function_memory/web/index.html", "app/function_memory/web/studio.js", "app/function_memory/web/studio.css",
+    "docs/development/FUNCTION_LEARNING_STUDIO.md", "docs/development/FUNCTION_MEMORY_API.md",
+    "docs/development/GENERAL_FUNCTION_LEARNING_PLAN_20261116.md",
+    "docs/development/FUNCTION_MEMORY_CAPABILITIES_PLAN_20261112.md",
+    "docs/verification/FUNCTION_MEMORY_CHART_CAPABILITIES_20261112.md",
+    "docs/verification/FUNCTION_MEMORY_EXCEL_LIVE_20261112.md",
+    "docs/verification/FUNCTION_MEMORY_SPEED_LIVE_20261115.md",
+    "docs/releases/AMADEUS_CONNECTOR_009_20261106.md",
+    "docs/assets/downloads/download-trend.en.svg", "docs/data/downloads-by-release.json",
     "scripts/setup_instant.ps1", "scripts/configure_instant.ps1",
     "scripts/runtime_maintenance.ps1", "scripts/update_runtime.ps1",
     "requirements/agent-runtime-win311.txt", "requirements/desktop-runtime-constraints.txt",

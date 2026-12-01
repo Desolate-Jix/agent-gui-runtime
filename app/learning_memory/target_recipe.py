@@ -224,13 +224,15 @@ def _check_evidence(library, recipe):
             validate_editorial_target(recipe, action_source["observation"])
         else:
             validate_captured_rule(recipe, action_source)
-    from .templates import template_evidence
+    from .templates import _load as load_template_descriptor, _template_evidence
     for locator in [*recipe["strategies"], *scope.get("anchors", [])]:
         if locator["kind"] == "template":
-            template = template_evidence(library, locator["template_id"])
-            if (template["interface_id"] != recipe["interface_id"]
-                    or template["version_id"] != recipe["interface_version_id"]):
+            identity = locator["template_id"]
+            descriptor = load_template_descriptor(library, identity)
+            if (descriptor["interface_id"] != recipe["interface_id"]
+                    or descriptor["version_id"] != recipe["interface_version_id"]):
                 raise ValueError("target_recipe_template_evidence_mismatch")
+            _template_evidence(library, identity, descriptor, content)
 
 
 def save_target_recipe(library, recipe: dict) -> dict:
@@ -242,6 +244,9 @@ def save_target_recipe(library, recipe: dict) -> dict:
 
 def load_target_recipe(library, reference: dict) -> dict:
     ref = validate_target_reference(reference)
+    from .target_read import TargetReadSnapshot
+    if isinstance(library, TargetReadSnapshot):
+        return library.load_recipe(ref)
     try:
         value = json.loads((_root(library) / (ref["recipe_id"] + ".json")).read_text(encoding="utf-8-sig"))
     except (OSError, ValueError) as error:

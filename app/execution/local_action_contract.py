@@ -1,5 +1,5 @@
 from copy import deepcopy
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field, StrictInt, field_validator
 
 from app.api.models.request import ROIModel
 from app.core.editing_keys import EditingKey
@@ -12,6 +12,28 @@ class LocalKeyRequest(BaseModel):
     capture_roi: ROIModel | None = None
 
 
+class DragPoint(BaseModel):
+    model_config = ConfigDict(strict=True, extra="forbid")
+    x: StrictInt = Field(ge=0)
+    y: StrictInt = Field(ge=0)
+
+
+class LocalDragRequest(BaseModel):
+    """Two visible endpoints on one original, session-owned window capture."""
+    model_config = ConfigDict(strict=True, extra="forbid")
+    start: DragPoint
+    end: DragPoint
+    source_request_id: str = Field(min_length=1)
+    source_capture_id: str = Field(min_length=1)
+    source_sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
+    duration_ms: StrictInt = Field(default=400, ge=100, le=5000)
+
+    @field_validator("source_request_id", "source_capture_id")
+    @classmethod
+    def validate_reference(cls, value):
+        from app.core.instant_attachment_transport import _validate_request_id
+        _validate_request_id(value)
+        return value
 
 
 class LocalActionFieldsError(ValueError):
@@ -25,7 +47,7 @@ class LocalActionFieldsError(ValueError):
 def _validated_request(operation, request):
     from app.api.models.request import ExecuteRecognitionPlanRequest, ScrollRequest, TypeTextRequest, ROIModel
     models = {"execute_recognition_plan": ExecuteRecognitionPlanRequest, "type_text": TypeTextRequest,
-              "scroll": ScrollRequest, "press_key": LocalKeyRequest}
+              "scroll": ScrollRequest, "press_key": LocalKeyRequest, "drag": LocalDragRequest}
     if operation not in models or type(request) is not dict:
         raise ValueError("unsupported local non-learning action")
     model = models[operation]

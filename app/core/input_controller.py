@@ -16,6 +16,7 @@ from app.core.keyboard_dispatch_diagnostics import (capture_keyboard_dispatch_st
     emit_keyboard_dispatch_event, keyboard_dispatch_reference)
 from app.core.editing_keys import EDITING_KEY_CHORDS, EXTENDED_EDITING_KEYS
 from app.core.window_manager import window_manager
+from app.runtime_activity import feedback
 from modules.click.geometry import resolve_window_and_screen_point
 
 WINDOWS_INPUT_AVAILABLE = False
@@ -140,6 +141,7 @@ class INPUT(ctypes.Structure):
 class InputController:
     """Dispatch input actions to the currently bound window."""
 
+    @feedback("acting", hide=True)
     def move_mouse(self, x: int, y: int) -> dict[str, Any]:
         """Move mouse to a point relative to the bound window."""
         self._ensure_windows_input()
@@ -182,6 +184,7 @@ class InputController:
         pos = win32api.GetCursorPos()  # type: ignore[union-attr]
         return {"button": button, "state": "up", "cursor": {"x": int(pos[0]), "y": int(pos[1])}}
 
+    @feedback("acting", hide=True)
     def click_point(
         self,
         x: int,
@@ -228,6 +231,17 @@ class InputController:
                 raise ValueError("popup guard does not match bound popup")
         point = self._resolve_window_and_screen_point(bound=bound, x=x, y=y)
 
+        def window_snapshot(window):
+            if window is None:
+                return None
+            rect = getattr(window, "rect", None)
+            return {"handle": window.handle, "process_id": getattr(window, "process_id", None),
+                "rect": [getattr(rect, key, None) for key in ("left", "top", "right", "bottom")]}
+
+        # Keep the input boundary's original window even if a manager refresh
+        # mutates its BoundWindow object before rejecting the first press.
+        boundary_window = window_snapshot(bound)
+
         def parent_rejection(evidence, *, attempted=False):
             # 只在本次首次按下前生成证明，绑定输入层实际解析的坐标和窗口。
             details = dict(evidence)
@@ -237,8 +251,7 @@ class InputController:
                     "button_down_attempted": False,
                     "window_point": {"x": point["window_x"], "y": point["window_y"]},
                     "screen_point": {"x": point["screen_x"], "y": point["screen_y"]},
-                    "bound_window": {"handle": bound.handle, "process_id": bound.process_id,
-                        "rect": [bound.rect.left, bound.rect.top, bound.rect.right, bound.rect.bottom]},
+                    "bound_window": {**boundary_window, "rect": list(boundary_window["rect"])},
                     "button": button, "requested_click_count": click_count, "reason_code": details.get("reason")}
             else:
                 details.pop("input_dispatch_boundary", None)
@@ -346,21 +359,39 @@ class InputController:
             popup_guard.expectation.parent_handle if popup_guard is not None
             else (foreground_popup_handle or int(bound.handle))
         )
-        if (
-            current_bound is None
-            or current_bound.handle != bound.handle
-            or current_bound.process_id != bound.process_id
-            or current_bound.rect != bound.rect
-            or (nonmodal_parent_popup is None and int(win32gui.GetForegroundWindow()) != expected_foreground_handle)
-            or (nonmodal_parent_popup is None and foreground_popup_handle is not None
-                and window_manager.get_owned_foreground_popup_handle(current_bound) != foreground_popup_handle)
-        ):
-            raise RuntimeError("Bound window changed immediately before mouse down")
+
+        def state_rejection(reason, evidence, *, stage, attempted):
+            error = parent_rejection({"contract_version": "click_pre_down_state.v1", "allowed": False,
+                "reason": reason, "check_stage": stage, **evidence}, attempted=attempted)
+            if not attempted:
+                error.click_sequence = {"requested_click_count": click_count, "completed_clicks": 0,
+                    "input_attempted": False, "button": button}
+            return error
+
+        def check_window(current, *, stage, attempted):
+            observed = window_snapshot(current)
+            foreground_required = nonmodal_parent_popup is None
+            popup_required = foreground_required and foreground_popup_handle is not None
+            foreground = int(win32gui.GetForegroundWindow()) if observed == boundary_window and foreground_required else None
+            popup = (window_manager.get_owned_foreground_popup_handle(current)
+                if observed == boundary_window and foreground == expected_foreground_handle and popup_required else None)
+            if (observed != boundary_window or foreground_required and foreground != expected_foreground_handle
+                    or popup_required and popup != foreground_popup_handle):
+                raise state_rejection("bound_window_changed_before_mouse_down", {
+                    "observed_bound_window": observed, "foreground_required": foreground_required,
+                    "expected_foreground_handle": expected_foreground_handle, "observed_foreground_handle": foreground,
+                    "popup_required": popup_required, "expected_popup_handle": foreground_popup_handle,
+                    "observed_popup_handle": popup}, stage=stage, attempted=attempted)
+
+        def check_cursor(cursor, *, stage, attempted):
+            if cursor != (point["screen_x"], point["screen_y"]):
+                raise state_rejection("mouse_cursor_changed_before_mouse_down", {
+                    "observed_screen_point": {"x": int(cursor[0]), "y": int(cursor[1])},
+                    "cursor_after_move": move_result.get("cursor_after_move")}, stage=stage, attempted=attempted)
+
+        check_window(current_bound, stage="immediate", attempted=False)
         current_cursor = tuple(win32api.GetCursorPos())
-        if current_cursor != (point["screen_x"], point["screen_y"]):
-            raise RuntimeError("Mouse cursor position changed immediately before mouse down: "
-                f"expected_screen=({point['screen_x']}, {point['screen_y']}), "
-                f"observed_screen={current_cursor}, after_move={move_result.get('cursor_after_move')}")
+        check_cursor(current_cursor, stage="immediate", attempted=False)
 
         double_click_time_ms = self._double_click_time_ms() if click_count == 2 else None
         effective_hold_ms = int(max(0, hold_ms))
@@ -407,18 +438,8 @@ class InputController:
                     current = window_manager.get_bound_window()
                     if popup_guard is not None:
                         popup_guard.verify_current()
-                    if (
-                        current is None
-                        or current.handle != bound.handle
-                        or current.process_id != bound.process_id
-                        or current.rect != bound.rect
-                        or (nonmodal_parent_popup is None and int(win32gui.GetForegroundWindow()) != expected_foreground_handle)
-                        or (nonmodal_parent_popup is None and foreground_popup_handle is not None
-                            and window_manager.get_owned_foreground_popup_handle(current) != foreground_popup_handle)
-                    ):
-                        raise RuntimeError("Bound window changed during pre-input validation")
-                    if tuple(win32api.GetCursorPos()) != (point["screen_x"], point["screen_y"]):
-                        raise RuntimeError("Mouse cursor position changed during pre-input validation")
+                    check_window(current, stage="after_pre_input_validation", attempted=input_attempted)
+                    check_cursor(tuple(win32api.GetCursorPos()), stage="after_pre_input_validation", attempted=input_attempted)
 
                 if nonmodal_parent_popup is not None:
                     # 每次按下前重验；首击后的自然收起只允许回到原父窗。
@@ -530,6 +551,18 @@ class InputController:
         logger.info("Click result: {}", result)
         return result
 
+    def drag_path(self, points: list[tuple[int, int]], *, button: str = "left",
+                  duration_ms: int = 400, settle_ms: int = 100, hold_ms: int = 60,
+                  pre_input_validator: Callable[[], Any] | None = None,
+                  cancelled: Callable[[], bool] | None = None) -> dict[str, Any]:
+        """Drag visibly inside the same bound window with owned-button cleanup."""
+        from app.core.mouse_drag import drag_path
+
+        return drag_path(self, points, button=button, duration_ms=duration_ms,
+                         settle_ms=settle_ms, hold_ms=hold_ms,
+                         pre_input_validator=pre_input_validator, cancelled=cancelled)
+
+    @feedback("acting", hide=True)
     def activate_taskbar_item(self, *, guard: Any) -> dict[str, Any]:
         """点击已严格固定的系统任务栏按钮，不改变普通窗口前台规则。"""
 
@@ -608,6 +641,7 @@ class InputController:
             "up": up_result,
         }
 
+    @feedback("acting", hide=True)
     def type_text(
         self,
         text: str,
@@ -715,6 +749,7 @@ class InputController:
             "clipboard_paste_settle_ms": int(CLIPBOARD_PASTE_SETTLE_SECONDS * 1000),
         }
 
+    @feedback("acting", hide=True)
     def press_key(self, key: str, *, x: int, y: int) -> dict[str, Any]:
         """向当前焦点派发编辑键；不点击坐标、不重填、不改变窗口焦点。"""
         if not isinstance(key, str) or key not in EDITING_KEY_CHORDS:
@@ -779,6 +814,7 @@ class InputController:
             if evidence.get("allowed") is not True:
                 raise TargetPointOccludedError(evidence)
 
+    @feedback("acting", hide=True)
     def paste_image(
         self,
         image_path: str,
@@ -818,6 +854,7 @@ class InputController:
             "clipboard_paste_settle_ms": int(paste_settle * 1000),
         }
 
+    @feedback("acting", hide=True)
     def scroll_window(
         self,
         *,

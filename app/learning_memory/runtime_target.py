@@ -5,6 +5,7 @@ from pathlib import Path
 from app.core.memory_grounding_target import MemoryGroundingTarget
 from .target_recipe import action_semantics_sha256, load_target_recipe, validate_target_reference
 from .target_resolution import resolve_target_recipe
+from .target_read import target_read_scope
 from .workspace import MemoryWorkspace
 
 
@@ -57,11 +58,11 @@ def prepare_memory_grounding(coordinator, *, request, handle, pid, action=None, 
         and all(row["kind"] == "template" for row in [*recipe["scope"].get("anchors", []), *recipe["strategies"]]))
 
     def read_current(image_path=None):
-        # 原生读取期间释放库锁，每次匹配重新校验不可变文件及其证据。
+        # 原生读取、图像匹配及 OCR 均不持有库锁；前后短事务认证固定证据。
         frame, observations = capture_memory_observation(coordinator, handle, pid,
             image_path=image_path, recipe=recipe,
             **({"capture_out": prepared_capture} if reuse_capture and image_path is None else {}))
-        with MemoryWorkspace(root) as library:
+        with target_read_scope(root, reference) as library:
             result = resolve_target_recipe(library, reference, frame=frame,
                 observations=observations, bindings=resolver_bindings)
         if result["status"] not in {"matched", "miss", "ambiguous", "unsupported"}:

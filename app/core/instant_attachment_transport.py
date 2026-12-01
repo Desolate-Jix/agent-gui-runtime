@@ -131,6 +131,7 @@ class InstantAttachmentTransport:
                 "legacy_learning_executor_enabled": False,
                 "learning_recording": learning_state,
                 "learning_recording_error": report.get("learning_recording_error"),
+                "function_recording": report.get("function_recording"),
                 "workflow_run": report.get("workflow_run"),
                 "workflow_runtime_error": report.get("workflow_runtime_error"),
                 "task_plan_run": report.get("task_plan_run"),

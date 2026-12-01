@@ -650,6 +650,11 @@ def run_input_sequence(coordinator, target, request, *, observation_wait_ms=None
             result["input_check"] = ({"status": "matched", "source": value_reference["reading"]["source"],
                 "value_sha256": value_reference["value_sha256"], "evidence_kind": "visual"}
                 if native_evidence else {"status": "verified", "source": value_reference["source"], "evidence_kind": "visual"})
+            if native_evidence and value_reference["reading"]["text"] != spec.text:
+                from app.core.text_value_comparison import compare_complete_text_values
+                comparison = compare_complete_text_values(spec.text, value_reference["reading"]["text"])
+                result["input_check"].update(expected_sha256=comparison["expected"]["sha256"],
+                    actual_sha256=comparison["actual"]["sha256"], comparison=comparison)
             result["completed_steps"].append("check_input")
             if spec.submit_search:
                 result["phase"] = "prepare_search"
@@ -747,13 +752,14 @@ def run_input_sequence(coordinator, target, request, *, observation_wait_ms=None
         from app.agent.text_field_evidence import same_text_field_instance
         if not same_text_field_instance(after.identity, before.identity) or after.source != before.source:
             raise InputSequenceInterrupted("input_field_changed")
-        if after.value != expected:
-            result["input_check"] = {"status": "mismatch", "source": after.source,
-                "expected_sha256": sha256(expected.encode("utf-8")).hexdigest(),
-                "actual_sha256": sha256(after.value.encode("utf-8")).hexdigest()}
+        from app.core.text_value_comparison import compare_complete_text_values
+        comparison = compare_complete_text_values(expected, after.value)
+        result["input_check"] = {"status": "matched" if comparison["matched"] else "mismatch", "source": after.source,
+            "expected_sha256": comparison["expected"]["sha256"], "actual_sha256": comparison["actual"]["sha256"],
+            "comparison": comparison, "read_id": after.read_id}
+        if not comparison["matched"]:
             raise InputSequenceInterrupted("input_value_mismatch")
-        result["input_check"] = {"status": "matched", "source": after.source,
-            "value_sha256": sha256(after.value.encode("utf-8")).hexdigest(), "read_id": after.read_id}
+        result["input_check"]["value_sha256"] = comparison["actual"]["sha256"]
         if after.identity.control_bbox != before.identity.control_bbox:
             # 布局演化仅是执行后读取证据，不修改原定位绑定或任何后续点击坐标。
             result["input_check"]["geometry_change"] = {"before_bbox": list(before.identity.control_bbox),

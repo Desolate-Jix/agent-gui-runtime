@@ -1,4 +1,4 @@
-"""执行独立源码包闭合真实输入入口，拒绝学习界面依赖。"""
+"""执行独立源码包闭合真实输入及网页入口，拒绝旧 Qt 工作台依赖。"""
 from pathlib import Path
 
 
@@ -174,6 +174,10 @@ def test_real_payload_has_execution_identity_installer_manifest_and_isolated_inp
     assert evidence["mcp_server_version"] == evidence["version"] == "0.1.11"
     assert evidence["input_executed"] is False
     assert evidence["qt_imported"] is False
+    assert evidence["function_studio"]["passed"] is True
+    assert evidence["function_studio"]["default_read_only"] is True
+    assert evidence["function_studio"]["offline_edit_completed"] is True
+    assert evidence["entrypoints"]["function_learning_studio"] == {"imported": True, "main_executed": False}
     assert evidence["entrypoints"]["execution_client"] == {"imported": True, "main_executed": False}
     assert evidence["entrypoints"]["current_agent_client"] == {"imported": True, "constructed": False}
     assert evidence["image_feature_closure"]["passed"] is True

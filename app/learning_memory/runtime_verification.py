@@ -194,6 +194,8 @@ def verify_trial_step(coordinator, *, session_dir, request, request_id):
             "window_identity": identity, "scope_id": live["scope_id"], "complete": live["complete"],
             "source": live["source"], "values": deepcopy(live["values"]), "reason": live["reason"],
             "evidence_ref": str(artifact.relative_to(session))}
+        if image_check is not None and "current_size" in live["values"].get("image_check", {}):
+            observation["image_size"] = deepcopy(frame["image_size"])
         envelope = {"contract_version": "workflow_observation.v1", "receipt": normalized, "observation": observation,
                     "frame": deepcopy(frame), "source_receipt_sha256": receipt_hash,
                     "terminal_receipt": terminal, "native_evidence": deepcopy(live["evidence"]),

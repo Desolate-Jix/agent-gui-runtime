@@ -42,6 +42,8 @@ _REGISTERED_HGLOBAL_FORMATS = {
     # Chromium 使用 HGLOBAL 保存来源信息；按原始字节保留，不解析或记录内容。
     "Chromium internal source RFH token",
     "Chromium internal source URL",
+    # Chromium's Windows clipboard stores this opaque binary payload in an HGLOBAL.
+    "Chromium Web Custom MIME Data Format",
 }
 
 

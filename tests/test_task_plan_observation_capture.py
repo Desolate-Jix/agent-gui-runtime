@@ -316,7 +316,11 @@ def test_redirected_observation_directory_is_rejected_before_capture(scene, tmp_
     try:
         link.symlink_to(outside, target_is_directory=True)
     except OSError:
-        pytest.skip("当前环境没有创建符号链接权限")
+        import os
+        if os.name != "nt":
+            raise
+        import _winapi
+        _winapi.CreateJunction(str(outside), str(link))
     _reject(scene, "path_invalid")
     assert scene.owner.calls == scene.captures == 0
     assert list(outside.iterdir()) == []
@@ -359,7 +363,7 @@ def test_maintained_capture_route_has_no_focus_input_or_tree_scan(scene, monkeyp
         def capture_window(self, **kwargs):
             assert scene.owner.active and kwargs == {"focus_window": False, "purpose": "memory-current-observation"}
             operations.append("read_capture")
-            return {"image_path": str(scene.source), "roi": None}
+            return {"capture_id": "capture-followup", "image_path": str(scene.source), "roi": None}
 
     class ForbiddenTree:
         def __init__(self, **kwargs):

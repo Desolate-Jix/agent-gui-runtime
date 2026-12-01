@@ -1,0 +1,135 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="studio-token" content="__STUDIO_TOKEN__">
+  <meta name="studio-preferences" content="__STUDIO_PREFERENCES__">
+  <meta name="color-scheme" content="light">
+  <title data-studio-copy="page.title">操作学习工作台 · Agent GUI Runtime</title>
+  <link rel="stylesheet" href="/studio.css">
+  <script type="module" defer src="/studio.js"></script>
+</head>
+<body>
+  <a class="skip-link" href="#workspace"><span data-studio-copy="page.skip">跳到步骤编辑</span></a>
+  <header class="app-header">
+    <div class="brand"><span class="brand-mark" aria-hidden="true">F</span><div><h1><span data-studio-copy="page.heading">操作学习工作台</span></h1><p><span data-studio-copy="page.tagline">示范一次，下次让助手在新数据上重复这些步骤。</span></p></div></div>
+    <div class="header-status"><label class="language-picker" for="recording-language"><span data-studio-copy="page.language">界面语言</span><select id="recording-language"><option value="zh-CN">简体中文</option><option value="en">English</option></select></label><span id="connection-badge" class="badge"><span data-studio-copy="connection.loading">正在读取状态</span></span><button type="button" data-action="refresh" class="subtle"><span data-studio-copy="common.refresh">刷新</span></button></div>
+  </header>
+
+  <main>
+    <div id="error-banner" class="notice error" role="alert" hidden><span id="error-text"></span><button id="dismiss-error" type="button" aria-label="关闭错误提示" data-studio-copy-aria-label="error.dismiss"><span data-studio-copy="common.close">关闭</span></button></div>
+    <p id="request-status" class="request-status" role="status" aria-live="polite"></p>
+    <section class="session-panel panel" aria-labelledby="session-heading">
+      <div class="section-heading"><div><h2 id="session-heading"><span data-studio-copy="session.heading">要操作哪个窗口？</span></h2><p id="session-message"><span data-studio-copy="session.help">连接后可以用快捷键录制前台窗口，也可以在这里先选定窗口。查看或编辑草稿无需连接。</span></p></div><span id="input-permission" class="badge neutral"><span data-studio-copy="session.noPermission">尚未允许操作</span></span></div>
+      <div class="connection-controls">
+        <label id="input-authorization-choice" class="permission-choice"><input id="allow-actions" type="checkbox"><span data-studio-copy="session.permission">允许助手本次操作所选窗口</span></label>
+        <button id="connect-session" type="button" data-action="connect"><span data-studio-copy="session.connect">连接桌面</span></button>
+        <div class="window-picker"><label for="window-select"><span data-studio-copy="session.window">应用窗口</span></label><select id="window-select"><option value="" data-studio-copy="session.noWindows">尚未读取窗口</option></select></div>
+        <button type="button" data-action="refresh_windows" class="subtle"><span data-studio-copy="session.findWindows">查找窗口</span></button>
+        <button type="button" data-action="select_window"><span data-studio-copy="session.selectWindow">使用此窗口</span></button>
+      </div>
+    </section>
+
+    <div class="studio-layout" id="workspace" tabindex="-1">
+      <aside class="sidebar panel" aria-labelledby="steps-heading">
+        <div class="section-heading compact"><div><h2 id="steps-heading"><span data-studio-copy="library.heading">我的功能</span></h2></div><button type="button" data-action="new_draft" class="small"><span data-studio-copy="library.new">新建功能</span></button></div>
+        <div class="recording-box"><h3 id="recording-heading"><span data-studio-copy="recording.heading">录制示范</span></h3><p id="recording-message"><span data-studio-copy="recording.notStarted">尚未开始示范。</span></p><div class="button-wrap"><button type="button" data-action="start_recording" class="primary"><span data-studio-copy="recording.start">开始录制</span></button><button type="button" data-action="arm_recording_shortcut" aria-describedby="recording-shortcut-help"><span data-studio-copy="recording.arm">准备快捷键</span></button><button type="button" data-action="disarm_recording_shortcut" class="subtle" hidden><span data-studio-copy="recording.disarm">取消快捷键</span></button></div>
+          <p id="recording-shortcut-help" class="muted small-text"><span data-studio-copy="recording.shortcutHelp">准备好后，切到这次要示范的窗口，按 Ctrl+Alt+F8 开始录制，再按一次结束。</span></p><p id="recording-shortcut-status" class="muted small-text" role="status" hidden></p>
+          <span id="event-count" class="muted"><span data-studio-copy="recording.emptyCount">0 个操作</span></span><div class="button-wrap"><button type="button" data-action="pause_recording" class="subtle"><span data-studio-copy="recording.pause">暂停</span></button><button type="button" data-action="resume_recording" class="subtle"><span data-studio-copy="recording.resume">继续录制</span></button><button type="button" data-action="stop_recording" class="subtle"><span data-studio-copy="recording.stop">结束录制</span></button></div><p id="recording-help" class="muted small-text"><span data-studio-copy="recording.help">直接示范点击、拖动、滚动、输入或按键。结束后可查看操作顺序和截图。</span></p></div>
+        <div id="saved-timelines" hidden><label for="timeline-select" id="saved-timeline-label" class="field-label"><span data-studio-copy="recording.drafts">录制草稿</span></label><select id="timeline-select"></select><button type="button" data-action="open_timeline" class="subtle full-width"><span data-studio-copy="recording.openDraft">打开录制草稿</span></button></div>
+        <label for="memory-select" class="field-label"><span data-studio-copy="library.saved">已保存的功能</span></label>
+        <select id="memory-select"><option value="" data-studio-copy="library.choose">选择已有功能</option></select>
+        <p id="catalog-warning" class="muted small-text" role="status" hidden></p>
+        <label for="memory-version" class="field-label"><span data-studio-copy="library.version">版本</span></label>
+        <select id="memory-version" disabled><option value="" data-studio-copy="library.chooseVersion">选择版本</option></select>
+        <button type="button" data-action="open_memory" class="subtle full-width"><span data-studio-copy="library.open">打开所选功能</span></button>
+        <button type="button" data-action="list_runtime_sessions" class="subtle full-width runtime-import-start"><span data-studio-copy="library.import">从操作历史导入</span></button>
+        <div class="divider"></div>
+        <div class="section-heading compact"><h3 id="draft-title"><span data-studio-copy="draft.empty">尚未打开功能</span></h3><span id="dirty-badge" class="badge neutral" hidden><span data-studio-copy="draft.unsaved">未保存</span></span></div>
+        <p id="revision-message" class="muted small-text" role="status" hidden></p>
+        <ol id="step-list" class="step-list"></ol>
+        <div id="steps-empty" class="empty-state"><span class="empty-symbol" aria-hidden="true">＋</span><p id="steps-empty-heading"><span data-studio-copy="steps.emptyHeading">这里会显示示范步骤</span></p><span id="steps-empty-help"><span data-studio-copy="steps.emptyHelp">开始录制，或从操作历史导入。</span></span></div>
+        <div class="step-order" aria-label="调整所选步骤" data-studio-copy-aria-label="steps.orderAria"><button id="step-up" type="button" disabled><span data-studio-copy="steps.up">上移</span></button><button id="step-down" type="button" disabled><span data-studio-copy="steps.down">下移</span></button><button id="step-remove" type="button" class="danger-subtle" disabled><span data-studio-copy="steps.remove">移除</span></button></div>
+        <button type="button" data-action="begin_retake" class="subtle full-width retake-start"><span data-studio-copy="retake.start">重新示范这一步</span></button>
+        <p id="retake-step-help" class="muted small-text"><span data-studio-copy="retake.help">按原来的方式单击或双击。确认替换后，这一步才会更新。</span></p>
+      </aside>
+
+      <section class="editor-column" aria-labelledby="image-heading">
+        <section class="panel teaching-panel" aria-labelledby="teaching-heading">
+          <div class="section-heading compact"><h2 id="teaching-heading"><span data-studio-copy="teaching.heading">系统从示范里学到了什么？</span></h2><span id="teaching-summary" class="badge neutral" role="status"><span data-studio-copy="teaching.empty">尚无步骤</span></span></div>
+          <p><span data-studio-copy="teaching.help">查看每一步识别出的按钮和结果。发现选错了，再到下方截图里改。</span></p>
+          <p class="muted small-text"><span data-studio-copy="teaching.example">例如教助手插入折线图，只需记录打开图表菜单、选择折线图。每次要画哪一组数据，由助手在运行前选好。</span></p>
+          <div id="teaching-current" class="teaching-current" role="status"><span id="teaching-status" class="badge neutral"><span data-studio-copy="teaching.notAnalyzed">尚未分析</span></span><p id="teaching-reason"><span data-studio-copy="teaching.chooseStep">选一个步骤，查看系统识别了什么。</span></p></div>
+          <div id="agent-result-current" class="teaching-current" role="status" hidden><span class="badge warning"><span data-studio-copy="teaching.agentChecks">复用时由 Agent 核对</span></span><div><p id="agent-result-instruction"></p><p class="muted small-text"><span data-studio-copy="teaching.referenceHelp">这里保存的是示范时的截图。再次使用时，助手会按当次选区核对实际结果。</span></p></div></div>
+          <div class="teaching-actions"><button type="button" data-action="prepare_recording" class="subtle" aria-describedby="prepare-recording-help"><span data-studio-copy="teaching.prepare">补齐教学建议</span></button><p id="prepare-recording-help" class="muted small-text"><span data-studio-copy="teaching.prepareHelp">旧示范还没分析过时，可以在这里补做分析。</span></p></div>
+        </section>
+        <section id="retake-panel" class="panel retake-panel" aria-labelledby="retake-heading" hidden>
+          <div class="section-heading compact"><h2 id="retake-heading"><span data-studio-copy="retake.heading">重新示范一步</span></h2><span class="badge neutral"><span data-studio-copy="retake.keepOriginal">确认前保留原步骤</span></span></div>
+          <p id="retake-message" role="status"></p>
+          <p id="retake-skipped" class="field-error"></p>
+          <fieldset id="retake-options"><legend><span data-studio-copy="retake.candidates">本轮成功记录（请选择一项）</span></legend><div id="retake-candidates"></div></fieldset>
+          <div id="retake-comparison" class="retake-comparison" hidden><figure><figcaption><span data-studio-copy="retake.before">候选操作前图</span></figcaption><img id="retake-before" alt="所选重新示范候选的操作前图" data-studio-copy-alt="retake.beforeAlt"></figure><figure><figcaption><span data-studio-copy="retake.after">候选操作后图</span></figcaption><img id="retake-after" alt="所选重新示范候选的操作后图" data-studio-copy-alt="retake.afterAlt"></figure></div>
+          <p id="retake-image-status" class="muted small-text" role="status"></p>
+          <div class="button-wrap"><button type="button" data-action="confirm_retake" class="primary"><span data-studio-copy="retake.confirm">确认替换这一步</span></button><button type="button" data-action="cancel_retake" class="subtle"><span data-studio-copy="retake.cancel">放弃本轮，保留原步骤</span></button></div>
+        </section>
+        <div class="panel image-panel">
+          <div class="section-heading"><div><h2 id="image-heading"><span data-studio-copy="image.heading">检查步骤截图</span></h2></div><span id="image-size" class="image-size"></span></div>
+          <div class="image-toolbar"><div class="segmented" role="group" aria-label="框选区域" data-studio-copy-aria-label="image.regionsAria"><button type="button" data-box="target_bbox" aria-pressed="true"><span class="dot target"></span><span data-studio-copy="image.target">点击目标</span></button><button type="button" data-box="anchor_bbox" aria-pressed="false"><span class="dot anchor"></span><span data-studio-copy="image.anchor">定位参照</span></button><button type="button" data-box="after_bbox" aria-pressed="false"><span class="dot after"></span><span data-studio-copy="image.after">完成区域</span></button></div><div class="zoom-controls"><button id="zoom-fit" type="button" class="subtle small"><span data-studio-copy="image.fit">适应</span></button><button id="zoom-actual" type="button" class="subtle small">100%</button><button id="zoom-out" type="button" class="subtle small" aria-label="缩小原图" data-studio-copy-aria-label="image.zoomOut">−</button><button id="zoom-in" type="button" class="subtle small" aria-label="放大原图" data-studio-copy-aria-label="image.zoomIn">＋</button></div></div>
+          <p id="image-help" class="image-help"><span data-studio-copy="image.help">选框不准时，在截图上重新拖一个框，或调整下方坐标。</span></p>
+          <div id="canvas-scroll" class="canvas-scroll"><canvas id="image-canvas" tabindex="0" aria-label="步骤原图框选画布。方向键移动所选框，按住 Shift 每次移动十像素。" aria-describedby="image-help" hidden data-studio-copy-aria-label="image.canvasAria"></canvas><div id="image-empty" class="image-empty"><span aria-hidden="true">▧</span><h3><span data-studio-copy="image.emptyHeading">还没有选中步骤</span></h3><p><span data-studio-copy="image.emptyHelp">选择左侧任一步骤，查看点击前后的画面。</span></p></div></div>
+          <div class="box-editor"><fieldset id="box-fields"><legend id="box-legend"><span data-studio-copy="image.boxLegend">点击目标 · 原图像素</span></legend><div class="coordinate-fields"><label>X<input id="box-x" type="number" min="0" step="1" inputmode="numeric"></label><label>Y<input id="box-y" type="number" min="0" step="1" inputmode="numeric"></label><label><span data-studio-copy="image.width">宽</span><input id="box-w" type="number" min="1" step="1" inputmode="numeric"></label><label><span data-studio-copy="image.height">高</span><input id="box-h" type="number" min="1" step="1" inputmode="numeric"></label></div></fieldset><button type="button" data-action="preview_step"><span data-studio-copy="image.preview">在截图中找一次</span></button></div>
+          <p id="box-error" class="field-error" role="status"></p>
+          <div id="preview-result" class="preview-result"><span class="badge neutral"><span data-studio-copy="image.notPreviewed">尚未预览</span></span><p><span data-studio-copy="image.previewHelp">预览只检查示范截图。选“试运行”才会操作当前窗口。</span></p></div>
+        </div>
+        <section class="panel flow-panel" aria-labelledby="flow-heading"><div class="section-heading compact"><div><h2 id="flow-heading"><span data-studio-copy="flow.heading">执行顺序</span></h2><p><span data-studio-copy="flow.help">按列表顺序执行，遇到未确认的情况会暂停。</span></p></div></div><ol id="flow-list" class="flow-list"></ol><p id="flow-empty" class="muted"><span data-studio-copy="flow.empty">添加步骤后自动生成流程图。</span></p></section>
+        <section id="function-result-panel" class="panel function-result-panel" aria-labelledby="function-result-title" hidden>
+          <div class="section-heading"><div><span class="eyebrow"><span data-studio-copy="result.heading">本次运行结果</span></span><h2 id="function-result-title"></h2></div><span id="function-result-badge" class="badge neutral"></span></div>
+          <p id="function-result-context" class="muted small-text"></p>
+          <p id="function-result-identity" class="muted small-text"></p>
+          <p id="function-result-message" role="status"></p>
+          <ol id="function-handoff-flow" class="flow-list function-outcome-flow" aria-label="固定功能与原 Agent 交接" data-studio-copy-aria-label="result.flowAria"></ol>
+          <h3><span data-studio-copy="result.screenshot">操作后的截图</span></h3>
+          <p id="function-evidence-status" class="muted small-text" role="status"></p>
+          <figure id="function-after-figure" hidden><img id="function-after-image" alt="本轮固定功能执行后的原始画面" data-studio-copy-alt="result.screenshotAlt"><figcaption><span data-studio-copy="result.screenshotCaption">本次运行结束时的画面</span></figcaption></figure>
+          <h3><span data-studio-copy="result.checklist">需要助手核对的内容</span></h3><ol id="function-result-checklist" class="function-checklist"></ol>
+          <details id="function-prepared-details"><summary><span data-studio-copy="result.prepared">本次运行前的准备</span></summary><dl id="function-result-prepared"></dl></details>
+          <div class="divider"></div><h3><span data-studio-copy="result.judgment">助手的判断</span></h3>
+          <p id="function-agent-message" role="status"></p><p id="function-handoff-error" class="field-error" role="alert" hidden></p>
+          <p id="function-allowed-decisions" class="muted small-text"></p>
+          <h4 id="function-choices-heading" hidden><span data-studio-copy="result.next">接下来可用的功能</span></h4><ul id="function-next-choices" class="function-next-choices"></ul>
+          <ol id="function-decision-history" class="function-decision-history"></ol>
+          <p class="muted small-text"><span data-studio-copy="result.help">这里可以查看助手的决定。看到“下一步已准备”时，该步骤还没有开始。</span></p>
+        </section>
+      </section>
+
+      <aside class="details-column">
+        <section class="panel details-panel" aria-labelledby="details-heading"><h2 id="details-heading"><span data-studio-copy="details.heading">功能说明</span></h2><form id="draft-form"><label for="function-title"><span data-studio-copy="details.title">功能名称</span></label><input id="function-title" maxlength="4000" placeholder="例如：插入标准折线图" data-studio-copy-placeholder="details.titlePlaceholder"><label for="function-goal"><span data-studio-copy="details.goal">完成后能看到什么？</span></label><textarea id="function-goal" rows="3" placeholder="例如：工作表中出现一张折线图" data-studio-copy-placeholder="details.goalPlaceholder"></textarea><label for="agent-prepares"><span data-studio-copy="details.prepares">每次运行前要准备什么？</span></label><textarea id="agent-prepares" rows="3" placeholder="每行一项，例如：先选择本次数据" data-studio-copy-placeholder="details.preparesPlaceholder"></textarea><label for="business-checklist"><span data-studio-copy="details.checklist">完成后还要核对什么？</span></label><textarea id="business-checklist" rows="3" placeholder="每行一项，例如：核对图表的数据来源" data-studio-copy-placeholder="details.checklistPlaceholder"></textarea><div class="divider"></div><h3><span data-studio-copy="details.selectedStep">所选步骤</span></h3><label for="step-label"><span data-studio-copy="details.stepName">步骤名称</span></label><input id="step-label" maxlength="200" placeholder="先选择一个步骤" data-studio-copy-placeholder="details.stepPlaceholder"><label for="parameter-name"><span data-studio-copy="details.parameter">本次文字的参数名</span></label><input id="parameter-name" placeholder="此步骤不填写文字" pattern="[A-Za-z0-9][A-Za-z0-9_-]{0,159}" data-studio-copy-placeholder="details.parameterPlaceholder"><p id="parameter-help" class="muted small-text"><span data-studio-copy="details.parameterHelp">填写步骤使用本次参数，示范文字不会作为默认值。</span></p></form></section>
+        <section id="completion-choice" class="panel details-panel" hidden><h3><span data-studio-copy="completion.heading">原功能完成条件</span></h3><label class="completion-label" for="replace-completion"><input id="replace-completion" type="checkbox"><span data-studio-copy="completion.replace">用最后一步的完成区域替换原完成条件</span></label><p class="muted small-text"><span data-studio-copy="completion.help">默认保留原完成条件。只有重排或移除末步，或确实需要更换完成条件时才勾选。</span></p></section>
+        <section class="panel run-panel" aria-labelledby="run-heading"><div class="section-heading compact"><h2 id="run-heading"><span data-studio-copy="run.heading">试运行和再次使用</span></h2><span id="run-badge" class="badge neutral"><span data-studio-copy="run.empty">尚未运行</span></span></div><p id="run-message"><span data-studio-copy="run.help">保存草稿，确认步骤，然后在所选窗口试运行。</span></p><form id="run-form"><div id="run-fields"></div></form><p id="run-values-help" class="muted small-text" role="status"><span data-studio-copy="run.valuesHelp">每次运行前，填写这一次要用的数据和准备情况。</span></p><div class="button-wrap"><button type="button" data-action="trial"><span data-studio-copy="run.trial">试运行</span></button><button type="button" data-action="reuse" class="subtle"><span data-studio-copy="run.reuse">运行这个功能</span></button><button type="button" data-action="cancel" class="danger-subtle"><span data-studio-copy="run.cancel">取消当前运行</span></button><button type="button" data-action="continue" class="subtle"><span data-studio-copy="run.continue">继续本次运行</span></button></div><ol id="run-history" class="run-history"></ol><button type="button" data-action="enable" class="full-width"><span data-studio-copy="run.enable">启用此版本</span></button><p class="muted small-text"><span data-studio-copy="run.enableHelp">试运行成功后即可启用。每次换数据运行，助手还会核对当次结果。</span></p></section>
+      </aside>
+    </div>
+    <footer class="save-bar"><div><strong id="save-status"><span data-studio-copy="draft.empty">尚未打开功能</span></strong><span id="save-help"><span data-studio-copy="save.help">确认步骤并试运行。通过后就能启用这个版本。</span></span></div><div class="button-wrap"><button id="discard-edits" type="button" class="subtle" disabled><span data-studio-copy="save.discardLocal">放弃本地修改</span></button><button type="button" data-action="update_draft" class="subtle"><span data-studio-copy="save.apply">应用修改</span></button><button type="button" data-action="save_draft" class="primary"><span data-studio-copy="save.draft">保存草稿</span></button><button type="button" data-action="review_draft"><span data-studio-copy="save.review">确认步骤</span></button></div></footer>
+  </main>
+
+  <dialog id="new-draft-dialog"><form id="new-draft-form"><div class="section-heading"><h2><span data-studio-copy="library.new">新建功能</span></h2><button id="close-new-draft" type="button" class="subtle" aria-label="关闭新建功能" data-studio-copy-aria-label="new.closeAria"><span data-studio-copy="common.close">关闭</span></button></div><p class="muted"><span data-studio-copy="new.help">给一组可重复的操作起个名字，例如「为所选数据插入折线图」。</span></p><label for="new-title"><span data-studio-copy="details.title">功能名称</span></label><input id="new-title" required maxlength="4000" placeholder="给这个功能起一个容易找到的名字" data-studio-copy-placeholder="new.titlePlaceholder"><label for="new-goal"><span data-studio-copy="new.goal">完成状态</span></label><textarea id="new-goal" rows="3" required maxlength="4000" placeholder="例如：所选数据旁边出现一张折线图" data-studio-copy-placeholder="new.goalPlaceholder"></textarea><button type="submit" class="primary full-width"><span data-studio-copy="new.create">创建并开始编辑</span></button></form></dialog>
+  <dialog id="discard-confirm-dialog" class="confirmation-dialog" aria-labelledby="discard-confirm-title" aria-describedby="discard-confirm-message">
+    <form id="discard-confirm-form">
+      <h2 id="discard-confirm-title"><span data-studio-copy="discard.heading">放弃未保存的修改？</span></h2>
+      <p id="discard-confirm-message"></p>
+      <div class="confirmation-actions"><button id="discard-confirm-cancel" type="button" class="subtle" autofocus><span data-studio-copy="discard.keep">保留修改</span></button><button id="discard-confirm-accept" type="submit" class="danger-subtle"><span data-studio-copy="discard.accept">放弃修改</span></button></div>
+    </form>
+  </dialog>
+  <dialog id="runtime-import-dialog" class="runtime-import-dialog" aria-labelledby="runtime-import-heading" aria-describedby="runtime-import-help">
+    <div class="section-heading"><div><h2 id="runtime-import-heading"><span data-studio-copy="import.heading">从操作历史学习</span></h2><p><span data-studio-copy="import.intro">选出助手已经做过的步骤，加入当前草稿。</span></p></div><button id="close-runtime-import" type="button" class="subtle" aria-label="关闭导入，保留原草稿" data-studio-copy-aria-label="import.closeAria"><span data-studio-copy="common.close">关闭</span></button></div>
+    <p id="runtime-import-help"><span data-studio-copy="import.help">先选一次历史运行，再勾选要保留的步骤。导入后还可以调整顺序。</span></p>
+    <label for="runtime-session-select"><span data-studio-copy="import.session">选择一次历史运行</span></label><select id="runtime-session-select"><option value="" data-studio-copy="import.chooseSession">请选择会话</option></select>
+    <div class="runtime-import-toolbar"><p id="runtime-source-summary" role="status"><span data-studio-copy="import.sourceEmpty">选择会话后读取已完成操作。</span></p><button type="button" data-action="list_runtime_sources" class="subtle"><span data-studio-copy="import.refresh">刷新记录</span></button></div>
+    <fieldset id="runtime-source-options"><legend><span data-studio-copy="import.steps">可用步骤（勾选要导入的操作）</span></legend><div id="runtime-source-list"></div></fieldset>
+    <details id="runtime-unavailable" hidden><summary id="runtime-unavailable-summary"><span data-studio-copy="import.unavailable">查看不可用记录</span></summary><div id="runtime-unavailable-list"></div></details>
+    <p id="runtime-selection-count" class="muted small-text" role="status"><span data-studio-copy="import.selectionEmpty">尚未勾选步骤。</span></p>
+    <div class="confirmation-actions"><button id="cancel-runtime-import" type="button" class="subtle"><span data-studio-copy="import.cancel">取消，保留原草稿</span></button><button type="button" data-action="import_runtime_steps" class="primary"><span data-studio-copy="import.confirm">导入所选步骤</span></button></div>
+  </dialog>
+  <noscript><p class="notice error">需要启用 JavaScript 才能读取状态和编辑功能；当前没有发出任何操作。 / Enable JavaScript to load status and edit functions. No actions have been sent.</p></noscript>
+</body>
+</html>

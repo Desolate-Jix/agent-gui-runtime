@@ -241,6 +241,54 @@ def test_unknown_insert_selection_stops_before_typing(monkeypatch):
     assert result["input_check"]["phase"] == "check_focus" and len(co.calls) == 1
 
 
+@pytest.mark.parametrize("expected,actual,matched", [
+    ("Shipping summary B\nOrders: 23\n\nReady for review.", "Shipping summary B\r\nOrders: 23\r\n\r\nReady for review.", True),
+    ("first\r\n\r\nlast\r\n", "first\n\nlast\n", True),
+    ("a\nb\r\n\nc", "a\r\nb\n\r\nc", True),
+    ("single line", "single line", True),
+    ("a\nb", "a\r\nwrong", False),
+    ("a\nb", "a\r\nb ", False),
+    ("a\n\nb", "a\r\nb", False),
+    ("a\nb", "a\r\n\r\nb", False),
+    ("a\nb", "a\rb", False),
+    ("a\r\nb", "a\rb", False),
+    ("a\nb", "a\r\r\nb", False),
+    (" a\nb ", "a\r\nb", False),
+    ("a\nb\n", "a\r\nb", False),
+])
+def test_complete_field_comparison_only_equates_crlf_and_lf(monkeypatch, expected, actual, matched):
+    from hashlib import sha256
+    co = Coordinator()
+    snapshots(monkeypatch, ["old", actual])
+    result = run(co, text=expected, submit_search=False)
+    assert result["status"] == ("completed" if matched else "interrupted")
+    assert result["action_executed"] is True and len(co.calls) == 2
+    assert co.calls[1]["request"]["text"] == expected
+    check = result["input_check"]
+    assert check["status"] == ("matched" if matched else "mismatch")
+    assert check["expected_sha256"] == sha256(expected.encode("utf-8")).hexdigest()
+    assert check["actual_sha256"] == sha256(actual.encode("utf-8")).hexdigest()
+    assert check["comparison"]["policy"] == "crlf_lf_equivalent_v1"
+    assert check["comparison"]["matched"] is matched
+    assert result["field_reads"][-1]["value_length"] == len(actual)
+    assert result["field_reads"][-1]["value_sha256"] == check["actual_sha256"]
+
+
+def test_newline_comparison_does_not_normalize_before_applying_original_selection_offsets(monkeypatch):
+    from hashlib import sha256
+    before, selected, inserted = "a\r\nb\r\nc", (3, 4), "X\nY"
+    expected = before[:selected[0]] + inserted + before[selected[1]:]
+    actual = "a\r\nX\r\nY\r\nc"
+    co = Coordinator()
+    snapshots(monkeypatch, [before, actual], selection=selected)
+    result = run(co, text=inserted, clear_existing=False, submit_search=False)
+    assert result["status"] == "completed" and result["action_executed"] is True
+    assert result["field_reads"][0]["selection"] == list(selected)
+    assert result["field_reads"][0]["value_length"] == len(before)
+    assert result["input_check"]["expected_sha256"] == sha256(expected.encode()).hexdigest()
+    assert co.calls[1]["request"]["text"] == inserted and co.calls[1]["request"]["clear_existing"] is False
+
+
 def test_dispatch_exception_keeps_progress_and_never_reuses_previous_after(monkeypatch):
     co = Coordinator(failure="type_text")
     snapshots(monkeypatch, [""])

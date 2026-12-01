@@ -15,7 +15,15 @@ from .catalog import FunctionMemoryCatalog
 
 _HASH = re.compile(r"[0-9a-f]{64}\Z")
 _FIELDS = {
+    "handoff_create": ({"action", "task_id", "source_run_id", "allowed_next"}, set()),
+    "handoff_get": ({"action"}, {"handoff_id", "source_run_id"}),
+    "handoff_decide": ({"action", "handoff_id", "decision_id", "basis_sha256", "decision", "reason"},
+                       {"choice_id", "agent_values"}),
+    "propose_demonstration_step": ({"action", "recording_id", "event_id", "goal", "target_bbox", "anchor_bbox"}, {"after_bbox"}),
     "propose_step": ({"action", "execution_request_id", "target_bbox", "anchor_bbox"}, {"after_bbox", "application"}),
+    "propose_sequence": ({"action", "memory_id", "title", "goal", "function_contract", "steps"}, set()),
+    "read_step_edit": ({"action", "memory_id", "revision_sha256", "step_id"}, set()),
+    "propose_step_edit": ({"action", "memory_id", "revision_sha256", "step_id", "target_bbox", "anchor_bbox"}, {"after_bbox"}),
     "save": ({"action", "definition"}, {"parent_revision_sha256"}),
     "get": ({"action", "memory_id"}, {"revision_sha256"}),
     "list": ({"action"}, {"application"}),
@@ -40,10 +48,34 @@ class FunctionMemoryService:
         required, optional = _FIELDS[action]
         if not required <= set(request) or set(request) - required - optional:
             raise ValueError("function_memory_request_fields_invalid")
+        if action.startswith("handoff_"):
+            from .handoff import handle_handoff
+            return handle_handoff(self, request)
+        if action == "propose_demonstration_step":
+            from .demonstration import propose_demonstration_step
+            return propose_demonstration_step(self._session_directory(), self.library_root,
+                {key: value for key, value in request.items() if key != "action"})
         if action == "propose_step":
             from .authoring import propose_step
             return propose_step(self._session_directory(), self.library_root,
                 {key: value for key, value in request.items() if key != "action"})
+        if action == "propose_sequence":
+            from .draft import propose_sequence
+            return propose_sequence(self._session_directory(), self.library_root,
+                {key: value for key, value in request.items() if key != "action"})
+        if action in {"read_step_edit", "propose_step_edit"}:
+            from .image_editor import read_step_edit_context, propose_step_edit
+            if (type(request["revision_sha256"]) is not str or not _HASH.fullmatch(request["revision_sha256"])
+                    or "after_bbox" in request and request["after_bbox"] is None):
+                raise ValueError("function_memory_edit_binding_invalid")
+            entry = self.catalog.get(request["memory_id"], request["revision_sha256"])
+            if action == "read_step_edit":
+                result = read_step_edit_context(self.library_root, entry["definition"], request["step_id"])
+            else:
+                result = propose_step_edit(self.library_root, entry["definition"], request["step_id"],
+                    **{key: value for key, value in request.items() if key in {"target_bbox", "anchor_bbox", "after_bbox"}})
+            return {**result, "base_memory": {"memory_id": entry["memory_id"],
+                                             "revision_sha256": entry["revision_sha256"]}}
         if action == "save":
             entry = self.catalog.save(request["definition"],
                 parent_revision_sha256=request.get("parent_revision_sha256"))

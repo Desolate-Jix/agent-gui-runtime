@@ -12,7 +12,7 @@ from app.desktop_review.external_mapping import canonical_json_bytes
 from app.learning_memory.target_recipe import action_semantics_sha256, save_target_recipe
 from app.learning_memory.templates import save_template
 from app.learning_memory.workspace import MemoryWorkspace
-from tests.test_learning_memory_v1 import learned
+from tests.helpers.memory_evidence import learned
 
 
 @pytest.fixture

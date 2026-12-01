@@ -4,9 +4,13 @@ from copy import deepcopy
 import pytest
 
 from app.learning_memory.uia_rows import resolve_uia_row, validate_visible_row_strategy
+from app.learning_memory.target_recipe import load_target_recipe, save_target_recipe
+from app.learning_memory.target_resolution import resolve_target_recipe
+from app.learning_memory.workflow_target_editor_service import read_target_edit_context, propose_target_edit
+from app.learning_memory.workspace import MemoryWorkspace
+from tests.helpers.memory_evidence import _compile
 from tests.test_workflow_uia_rows import scene
-from tests.test_workflow_target_editor import _editor, STEP, DEFINITION
-from tests.test_workflow_steps_ui import qt_app
+from tests.test_workflow_target_editor_service import _draft, row_state
 
 
 def unnamed_scene():
@@ -50,118 +54,87 @@ def test_unnamed_container_still_requires_nonempty_identity(selector):
         validate_visible_row_strategy(strategy)
 
 
-def test_editor_explicit_child_identity_choice_survives_reload(tmp_path):
-    app, facade, editor = _editor(tmp_path)
-    context = deepcopy(facade.context)
-    context['controls'][0]['name'] = None
-    for cid, suffix in [('text', 'recordId'), ('open', 'openDetail')]:
-        control = next(row for row in context['controls'] if row['control_id'] == cid)
-        control['automation_id'] = 'row-a.' + suffix
-    context['recipe']['strategies'][0]['automation_id'] = 'row-a.openDetail'
-    row_b = deepcopy(context['controls'][1])
-    row_b['control_id'] = 'row-b'
-    context['controls'].append(row_b)
-    for cid in ['text', 'open']:
-        child = deepcopy(next(row for row in context['controls'] if row['control_id'] == cid))
-        child.update(control_id=cid + '-b', ancestor_control_ids=['row-b', 'list'],
-                     automation_id=child['automation_id'].replace('row-a.', 'row-b.'))
-        if cid == 'text':
-            child['name'] = 'B-2'
-        context['controls'].append(child)
-    try:
-        editor.set_step(STEP, DEFINITION)
-        editor._install_context(context)
-        assert editor.container.count() == 1
-        editor.mode.setCurrentIndex(editor.mode.findData('visible_row'))
-        editor.row_type.setCurrentIndex(editor.row_type.findData('ListItem'))
-        editor.value_source.setCurrentIndex(editor.value_source.findData('input'))
-        editor.sample.setText('B-2')
-        original = editor._strategy()
-        assert original['properties'][0]['automation_id'].startswith('row-')
-        assert original['action']['automation_id'].startswith('row-')
-        editor.property_id_required.setChecked(False)
-        editor.action_id_required.setChecked(False)
-        modified = editor._strategy()
-        assert modified['container'] == {'control_type': 'List', 'automation_id': 'results'}
-        assert 'automation_id' not in modified['properties'][0]
-        assert modified['action'] == {'control_type': 'Button', 'name': 'Open'}
-        assert modified['constraints'][0]['value'] == {'source': 'input', 'name': 'wanted'}
-        context['recipe']['strategies'] = [modified]
-        editor.set_step(STEP, DEFINITION)
-        editor._install_context(context)
-        assert not editor.property_id_required.isChecked()
-        assert not editor.action_id_required.isChecked()
-        editor.sample.setText('A-1')
-        assert editor._strategy() == modified
-        assert editor.preview_button.isEnabled()
-        assert not facade.proposals
-    finally:
-        editor.close()
+def _unnamed_rule():
+    return {'kind': 'visible_row', 'container': {'control_type': 'List', 'automation_id': 'results'},
+            'row': {'control_type': 'ListItem'},
+            'properties': [{'property': 'title', 'control_type': 'Text', 'read': 'name'}],
+            'constraints': [{'property': 'title', 'operator': 'eq',
+                             'value': {'source': 'input', 'name': 'wanted'}}],
+            'action': {'control_type': 'Button', 'name': 'Open'}}
 
 
-def test_main_saves_unnamed_container_and_reopens_current_row_binding(monkeypatch, qt_app, tmp_path):
-    from PySide6.QtWidgets import QTableWidgetItem
-    from tests.test_workflow_target_editor_service import row_state
-    from tests.test_workflow_target_journey import _ready, _target_tab, _wait, _run_main
+def test_service_explicit_child_identity_choice_survives_reload(tmp_path):
     state = row_state(tmp_path, unnamed_dynamic=True)
-    store, root = state[:2]
-    _ready(store)
-    saved = {}
+    root, original = _draft(state)
+    action = {'kind': 'click', 'goal': 'Open'}
+    modified = _unnamed_rule()
+    with MemoryWorkspace(root) as library:
+        context = read_target_edit_context(library, original['reference'], proposed_recipe=original['recipe'])
+        containers = [control for control in context['controls'] if control['control_type'] == 'List']
+        assert len(containers) == 1
+        assert containers[0]['name'] is None and containers[0]['automation_id'] == 'results'
+        required = deepcopy(modified)
+        required['properties'][0]['automation_id'] = 'row-a.recordLabel'
+        required['action']['automation_id'] = 'row-a.openDetail'
+        # A record-specific ID must not masquerade as a reusable selector for every row.
+        with pytest.raises(ValueError, match='property_missing'):
+            propose_target_edit(library, original['reference'], action, [required],
+                                proposed_recipe=original['recipe'], preview_inputs={'wanted': 'Beta'})
+        result = propose_target_edit(library, original['reference'], action, [modified],
+                                     proposed_recipe=original['recipe'], preview_inputs={'wanted': 'Beta'})
+        assert result['preview']['status'] == 'matched'
+        assert result['preview']['candidate']['bbox']['y'] == 75
+        assert result['recipe']['strategies'] == [modified]
+        assert not list((root / 'desktop-review/target-recipes').glob('*.json'))
+        save_target_recipe(library, result['recipe'])
+    with MemoryWorkspace(root) as library:
+        reopened = load_target_recipe(library, result['reference'])
+        assert reopened == result['recipe']
+        assert 'automation_id' not in reopened['strategies'][0]['properties'][0]
+        assert reopened['strategies'][0]['action'] == {'control_type': 'Button', 'name': 'Open'}
+        assert reopened['strategies'][0]['constraints'][0]['value'] == {'source': 'input', 'name': 'wanted'}
+        missing = propose_target_edit(library, result['reference'], action, reopened['strategies'])
+        assert missing['preview']['status'] == 'invalid' and missing['preview']['reason'] == 'missing_input'
+        alpha = propose_target_edit(library, result['reference'], action, reopened['strategies'],
+                                    preview_inputs={'wanted': 'Alpha'})
+        assert alpha['preview']['candidate']['bbox']['y'] == 50
+        assert alpha['recipe'] == reopened
+    assert not list((state[0].session / 'commands').glob('*.json'))
 
-    def edit(window):
-        pane = window.steps
-        pane.open_learning_button.click()
-        pane.save_button.click()
-        original = pane.snapshot
-        pane.add_input.click()
-        pane.inputs.setItem(0, 0, QTableWidgetItem('wanted'))
-        _target_tab(pane)
-        editor = pane.target_editor
-        editor.load_button.click()
-        _wait(qt_app, lambda: not pane.is_busy)
-        editor.mode.setCurrentIndex(editor.mode.findData('visible_row'))
-        editor.row_type.setCurrentIndex(editor.row_type.findData('ListItem'))
-        editor.value_source.setCurrentIndex(editor.value_source.findData('input'))
-        editor.sample.setText('Beta')
-        editor.property_id_required.setChecked(False)
-        editor.action_id_required.setChecked(False)
-        editor.preview_button.click()
-        _wait(qt_app, lambda: not pane.is_busy)
-        preview = editor._preview_result
-        assert preview['preview']['status'] == 'matched', editor.status.text()
-        assert preview['preview']['candidate']['bbox']['y'] == 75
-        editor.apply_button.click()
-        pane.save_button.click()
-        assert not pane.dirty, pane.status.text()
-        assert pane.snapshot['program_id'] != original['program_id']
-        saved.update(snapshot=deepcopy(pane.snapshot), rule=deepcopy(preview['recipe']['strategies'][0]))
-        assert not list((store.session / 'commands').glob('*.json'))
 
-    _run_main(monkeypatch, qt_app, root.parent, edit, session=store.session)
-
-    def reopen(window):
-        pane = window.steps
-        assert pane.snapshot == saved['snapshot']
-        _target_tab(pane)
-        editor = pane.target_editor
-        editor.load_button.click()
-        _wait(qt_app, lambda: not pane.is_busy)
-        assert not editor.property_id_required.isChecked() and not editor.action_id_required.isChecked()
-        assert not editor._selector_missing
-        assert editor.sample.text() == ''
-        editor.sample.setText('Alpha')
-        editor.preview_button.click()
-        _wait(qt_app, lambda: not pane.is_busy)
-        assert editor._preview_result['preview']['status'] == 'matched', editor.status.text()
-        assert editor._preview_result['preview']['candidate']['bbox']['y'] == 50
-        assert editor._strategy() == saved['rule']
-        assert not list((store.session / 'commands').glob('*.json'))
-        import os
-        capture_path = os.environ.get('WORKFLOW_UNNAMED_CAPTURE')
-        if capture_path:
-            window.resize(1200, 950)
-            pane.editor_tabs.currentWidget().ensureWidgetVisible(editor.action_id_required)
-            qt_app.processEvents()
-            assert window.grab().save(capture_path)
-
-    _run_main(monkeypatch, qt_app, root.parent, reopen, session=store.session)
+def test_program_saves_unnamed_container_and_reopens_current_row_binding(tmp_path):
+    state = row_state(tmp_path, unnamed_dynamic=True)
+    store, root, started, _, observations = state
+    draft = _compile(store, started)
+    original, other = draft['proposed_target_recipes']
+    action = {'kind': 'click', 'goal': 'Open'}
+    with MemoryWorkspace(root) as library:
+        current = library.load_workflow_program(draft['workflow_id'])
+        baseline = library.save_workflow_program(draft['workflow_id'], current['content_sha256'],
+            draft['definition'], 'save-original', target_recipes=[original['recipe'], other['recipe']])
+        result = propose_target_edit(library, original['reference'], action, [_unnamed_rule()],
+                                     preview_inputs={'wanted': 'Beta'})
+        assert result['preview']['status'] == 'matched'
+        assert result['preview']['candidate']['bbox']['y'] == 75
+        definition = deepcopy(baseline['definition'])
+        definition['inputs'] = [{'name': 'wanted', 'type': 'text', 'required': True}]
+        definition['steps'][0]['action'] = {**action, 'target_memory': result['reference']}
+        saved = library.save_workflow_program(draft['workflow_id'], baseline['content_sha256'],
+            definition, 'save-unnamed-row', target_recipes=[result['recipe']])
+        assert saved['program_id'] != baseline['program_id']
+        assert library.load_workflow_program(draft['workflow_id'], baseline['program_id']) == baseline
+    with MemoryWorkspace(root) as library:
+        reopened = library.load_workflow_program(draft['workflow_id'])
+        assert reopened == saved
+        reopened_action = reopened['definition']['steps'][0]['action']
+        recipe = load_target_recipe(library, reopened_action['target_memory'])
+        assert recipe['strategies'] == [_unnamed_rule()]
+        # Preview samples are not durable inputs; execution requires this run's binding.
+        for value, y in [('Alpha', 50), ('Beta', 75)]:
+            resolution = resolve_target_recipe(library, reopened_action['target_memory'],
+                frame=observations[0]['frame'], observations={'uia': observations[0]['uia']},
+                bindings={'action': reopened_action, 'run_id': 'current-' + value,
+                          'inputs': {'wanted': value}, 'outputs': {}})
+            assert resolution['status'] == 'matched'
+            assert resolution['candidate']['bbox']['y'] == y
+    assert not list((store.session / 'commands').glob('*.json'))

@@ -341,10 +341,13 @@ class InstantHttpMcpApp:
                     self._deleting = False
 
 
-def create_instant_http_app(session: Any, *, token_env: str = DEFAULT_TOKEN_ENV) -> InstantHttpMcpApp:
+def create_instant_http_app(session: Any, *, token_env: str = DEFAULT_TOKEN_ENV, learning_studio=None) -> InstantHttpMcpApp:
     """Build native HTTP MCP with environment-only authentication and one owner."""
     digest = load_token_digest(token_env)
     server = build_server(session)
+    if learning_studio is not None:
+        from app.function_memory.teaching_mcp import register_teaching_tool
+        register_teaching_tool(server, learning_studio)
     native_app = server.streamable_http_app(
         streamable_http_path="/mcp", json_response=True, stateless_http=False,
         max_request_body_size=MAX_REQUEST_BYTES, host="127.0.0.1",

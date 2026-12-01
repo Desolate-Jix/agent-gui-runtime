@@ -206,6 +206,107 @@ def test_list_filters_application_and_returns_full_independent_snapshots(tmp_pat
     assert catalog.list()[0]["definition"]["title"] == "Find a record"
 
 
+def _disk_snapshot(root):
+    return {path.relative_to(root).as_posix(): (path.read_bytes(), path.stat().st_mtime_ns)
+            for path in root.rglob("*") if path.is_file()}
+
+
+def test_revision_list_finds_still_enabled_old_version_without_changing_latest_defaults(tmp_path):
+    catalog = FunctionMemoryCatalog(tmp_path)
+    first, _ = activate(catalog, reviewed(catalog))
+    edited = definition()
+    edited["title"] = "Revision B draft"
+    second = catalog.save(edited, parent_revision_sha256=first["revision_sha256"])
+    before = _disk_snapshot(tmp_path)
+    rows = catalog.list_revisions("record-search")
+    assert rows == [second, catalog.get("record-search", first["revision_sha256"])]
+    assert [row["status"] for row in rows] == ["draft", "enabled"]
+    assert rows[1]["review"] == first["review"] and rows[1]["validation_run_id"] == "trial-1"
+    assert all(row["latest_revision_sha256"] == second["revision_sha256"]
+               and row["enabled_revision_sha256"] == first["revision_sha256"] for row in rows)
+    assert catalog.list() == [second] and catalog.get("record-search") == second
+    assert catalog.list(application="records.EXE") == [second]
+    assert catalog.compile("record-search", first["revision_sha256"], {"query": "REC-008"}, mode="reuse")
+    assert _disk_snapshot(tmp_path) == before
+    rows[0]["definition"]["title"] = "Changed outside catalog"
+    rows[1]["review"]["reason"] = "External edit"
+    assert catalog.list_revisions("record-search")[0] == second
+    assert catalog.get("record-search", first["revision_sha256"])["review"] == first["review"]
+
+
+def test_revision_list_uses_saved_parent_order_after_reopen_and_idempotent_old_save(tmp_path):
+    catalog = FunctionMemoryCatalog(tmp_path)
+    originals, entries = [], []
+    parent = None
+    for index in range(4):
+        value = definition()
+        value["title"] = "Saved version " + str(index)
+        entry = catalog.save(value, parent_revision_sha256=parent)
+        originals.append(value)
+        entries.append(entry)
+        parent = entry["revision_sha256"]
+    # Saving identical old bytes neither creates a revision nor advances latest.
+    catalog.save(originals[0])
+    before = _disk_snapshot(tmp_path)
+    reopened = FunctionMemoryCatalog(tmp_path)
+    rows = reopened.list_revisions("record-search")
+    assert [row["revision_sha256"] for row in rows] == [row["revision_sha256"] for row in reversed(entries)]
+    assert [row["definition"] for row in rows] == list(reversed(originals))
+    assert reopened.list() == [entries[-1]]
+    assert _disk_snapshot(tmp_path) == before
+
+
+def test_unknown_revision_list_does_not_create_catalog_or_modify_existing_one(tmp_path):
+    missing = tmp_path / "missing-catalog"
+    with pytest.raises(ValueError, match="function_memory_not_found"):
+        FunctionMemoryCatalog(missing).list_revisions("unknown")
+    assert not missing.exists()
+    catalog = FunctionMemoryCatalog(tmp_path)
+    catalog.save(definition())
+    before = _disk_snapshot(tmp_path)
+    with pytest.raises(ValueError, match="function_memory_not_found"):
+        catalog.list_revisions("unknown")
+    assert _disk_snapshot(tmp_path) == before
+
+
+@pytest.mark.parametrize("memory_id", ["../outside", "a/b", "a\\b", ".", "", "x" * 161])
+def test_revision_list_invalid_identifiers_do_not_create_catalog(tmp_path, memory_id):
+    root = tmp_path / "not-created"
+    with pytest.raises(ValueError, match="function_memory_id_invalid"):
+        FunctionMemoryCatalog(root).list_revisions(memory_id)
+    assert not root.exists()
+
+
+def test_revision_list_checks_old_immutable_definition_as_well_as_latest(tmp_path):
+    catalog = FunctionMemoryCatalog(tmp_path)
+    first = catalog.save(definition())
+    edited = definition()
+    edited["title"] = "Second version"
+    second = catalog.save(edited, parent_revision_sha256=first["revision_sha256"])
+    path = tmp_path / "record-search" / "revisions" / (first["revision_sha256"] + ".json")
+    changed = definition()
+    changed["title"] = "Corrupt old bytes"
+    path.write_text(json.dumps(changed), encoding="utf-8")
+    before = _disk_snapshot(tmp_path)
+    with pytest.raises(ValueError, match="revision_digest_invalid"):
+        catalog.list_revisions("record-search")
+    assert catalog.get("record-search") == second
+    assert _disk_snapshot(tmp_path) == before
+
+
+def test_revision_list_rejects_cycle_in_persisted_parent_chain(tmp_path):
+    catalog = FunctionMemoryCatalog(tmp_path)
+    entry = catalog.save(definition())
+    path = tmp_path / "record-search" / "state.json"
+    state = json.loads(path.read_bytes())
+    state["revisions"][entry["revision_sha256"]]["parent_revision_sha256"] = entry["revision_sha256"]
+    path.write_text(json.dumps(state), encoding="utf-8")
+    before = _disk_snapshot(tmp_path)
+    with pytest.raises(ValueError, match="catalog_state_invalid"):
+        catalog.list_revisions("record-search")
+    assert _disk_snapshot(tmp_path) == before
+
+
 def test_condition_references_validate_without_inventing_runtime_values(tmp_path):
     from app.judgment.condition_templates import make_record_id_template
     value = definition()

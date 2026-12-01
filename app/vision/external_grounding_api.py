@@ -18,6 +18,7 @@ from PIL import Image
 from pydantic import BaseModel, ConfigDict, Field, model_serializer, model_validator
 
 from app.judgment.http_deadline import DeadlineHTTPTransport
+from app.runtime_activity import feedback
 
 from .grounding_contract import GroundingResult, validate_grounding_result
 from .recognition_source import _unique_object, _invalid_constant
@@ -318,6 +319,7 @@ class ChatCompletionsGrounder:
     def close(self):
         self._client.close()
 
+    @feedback("locating")
     def ground(self, *, request_id, capture, goal, timeout_seconds=None):
         if timeout_seconds is not None and (type(timeout_seconds) not in (int, float)
                 or not math.isfinite(timeout_seconds) or timeout_seconds <= 0):

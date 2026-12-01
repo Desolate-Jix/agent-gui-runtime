@@ -111,7 +111,8 @@ def reject_memory_grounding(report, capability, resolution):
         response={"success": False,
             "error": {"code": "function_memory_grounding_required", "details": resolution.get("reason")},
             "data": {"execution_path": {"action_executed": False, "vision_model_used": False,
-                "local_model_used": False}, "dispatch_status": "not_dispatched", "input_started": False}})
+                "local_model_used": resolution.get("evidence", {}).get("local_ocr_used") is True},
+                "dispatch_status": "not_dispatched", "input_started": False}})
     return report
 
 
@@ -167,7 +168,7 @@ def memory_grounding_rejection_verified(receipt, operation=None, *, command=None
             and response.get("success") is False
             and response.get("error", {}).get("code") == "function_memory_grounding_required"
             and response.get("data") == {"execution_path": {"action_executed": False,
-                "vision_model_used": False, "local_model_used": False},
+                "vision_model_used": False, "local_model_used": resolution.get("evidence", {}).get("local_ocr_used") is True},
                 "dispatch_status": "not_dispatched", "input_started": False})
     except (ValueError, TypeError, KeyError, AttributeError, OverflowError, OSError):
         return False

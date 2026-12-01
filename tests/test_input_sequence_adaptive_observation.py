@@ -63,6 +63,9 @@ def submitted_sequence(visual_sequence, timed_scene, monkeypatch, tmp_path):
             raise OSError("synthetic capture unavailable")
         return deepcopy(after)
     monkeypatch.setattr(direct, "_capture_observation", capture_after)
+    # Match the visual fixture identity even when this module was imported before its mocks.
+    monkeypatch.setattr("app.core.settled_observation_scope.current_local_operator_identity",
+        lambda manager: deepcopy(NATIVE))
     # 替身路由独立提供前图，不承接真实 API 的发布前图回调。
     monkeypatch.setattr("app.core.settled_observation_scope.before_capture_sharing_eligible", lambda *args, **kwargs: False)
     waits = []

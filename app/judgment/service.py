@@ -9,6 +9,7 @@ import sqlite3
 import re
 from threading import RLock
 from time import perf_counter_ns
+from app.runtime_activity import feedback, decision_display_stage
 
 from .evidence import prepare_request
 from .openai_decisions import (DecisionNotConnected, OpenAIDecisionsProvider, _probability, _usage_counts,
@@ -409,6 +410,7 @@ class DecisionService:
         except (OSError, ValueError, UnicodeError, TypeError, KeyError):
             return self._diagnostic(base, "decision_saved_result_invalid", status="error")
 
+    @feedback(decision_display_stage)
     def evaluate(self, *, request_id, execution_request_id, condition, frames, mode="execution", phase="after_action",
                  run_id=None, step_id=None, action=None, review_context=None, assessment_context=None, condition_snapshot=None,
                  temporal_context=None, request_budget_seconds=None):
@@ -691,6 +693,7 @@ class DecisionService:
                 require_review(base, "decision_provider_timeout")
         return True
 
+    @feedback("reviewing")
     def _review_nonpass(self, base, payload, provider, started, budgets, *, content_requested):
         """第二层只复核有效的模型非通过；协议错误不靠再次调用掩盖。"""
         digest, request_id = base["request_sha256"], base["request_id"]

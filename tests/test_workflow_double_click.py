@@ -4,7 +4,9 @@ import pytest
 
 from test_workflow_learning_compiler import recorded, LEARNING
 from test_workflow_program import program_service, WORKFLOW
-from test_workflow_steps_ui import generated, qt_app, _pane
+from tests.helpers.memory_evidence import repeated_state, observation_scene
+from tests.helpers.learning_draft import ready_learning, save_learning_draft
+from app.learning_memory.workspace import MemoryWorkspace
 from app.learning_memory.workflow_compiler import compile_workflow_draft
 from app.learning_memory.workflow_trial import _command
 from app.learning_memory.workflow_program import validate_definition, _draft
@@ -75,21 +77,26 @@ def test_double_draft_does_not_inherit_old_single_target_memory():
             'target_memory': {'recipe_id': 'target-recipe-' + 'c' * 64, 'interface_key': 'home', 'state_key': 'home'}}}]}}
     assert 'target_memory' not in _draft(memory)['steps'][0]['action']
 
-def test_ordinary_editor_shows_double_and_invalidates_changed_review(qt_app, generated):
-    pane = _pane(qt_app, generated)
-    try:
-        pane.action_kind.setCurrentIndex(pane.action_kind.findData('click'))
-        pane.goal.setText('打开当前选中的目录')
-        assert pane.click_kind.findData('double') >= 0
-        pane.click_kind.setCurrentIndex(pane.click_kind.findData('double'))
-        pane.save_button.click()
-        assert pane.snapshot['definition']['steps'][0]['action']['click_kind'] == 'double'
-        pane.review.setCurrentIndex(pane.review.findData('reviewed'))
-        pane.save_button.click()
-        assert pane.snapshot['definition']['steps'][0]['review_status'] == 'reviewed'
-        pane.click_kind.setCurrentIndex(pane.click_kind.findData('single'))
-        pane.save_button.click()
-        assert pane.snapshot['definition']['steps'][0]['review_status'] == 'pending'
-        assert pane.click_kind.currentData() == 'single'
-    finally:
-        pane.close()
+def test_generated_draft_double_edit_persists_and_invalidates_changed_review(repeated_state):
+    store, root, _, _, _ = repeated_state
+    state = ready_learning(store, root)
+    definition = deepcopy(state['synthesis']['draft']['definition'])
+    first = definition['steps'][0]
+    first['action'] = {'kind': 'click', 'goal': '打开当前选中的目录', 'click_kind': 'double'}
+    saved = save_learning_draft(root, state, 'save-double-draft', definition=definition)
+    assert saved['definition']['steps'][0]['action'] == first['action']
+    assert saved['definition']['steps'][0]['review_status'] == 'pending'
+    with MemoryWorkspace(root) as library:
+        reviewed = deepcopy(saved['definition'])
+        reviewed['steps'][0]['review_status'] = 'reviewed'
+        approved = library.save_workflow_program(saved['workflow_id'], saved['content_sha256'], reviewed, 'review-double-draft')
+        assert approved['definition']['steps'][0]['review_status'] == 'reviewed'
+        edited = deepcopy(approved['definition'])
+        edited['steps'][0]['action']['click_kind'] = 'single'
+        changed = library.save_workflow_program(saved['workflow_id'], approved['content_sha256'], edited, 'edit-single-draft')
+        assert changed['definition']['steps'][0]['review_status'] == 'pending'
+        assert changed['definition']['steps'][0]['action']['click_kind'] == 'single'
+        assert library.load_workflow_program(saved['workflow_id'], approved['program_id']) == approved
+        assert _command(approved['definition']['steps'][0], {}, {})['request']['click_kind'] == 'double'
+        assert _command(changed['definition']['steps'][0], {}, {})['request']['click_kind'] == 'single'
+    assert not list((store.session / 'commands').glob('*.json'))

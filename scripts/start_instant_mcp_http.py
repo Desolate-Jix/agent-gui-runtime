@@ -24,6 +24,8 @@ def main(argv: list[str] | None = None) -> None:
     parser.add_argument("--decision-profile", type=Path)
     parser.add_argument("--allow-local-input", action="store_true",
                         help="Operator explicitly enables existing non-learning direct input, automatic risk interception OFF")
+    parser.add_argument("--learning-studio", action="store_true",
+                        help="Serve the local learning UI on this HTTP port, sharing the original MCP session")
     args = parser.parse_args(argv)
     from app.instant_mcp_http import create_instant_http_app, load_token_digest, validate_bind
     try:
@@ -48,19 +50,43 @@ def main(argv: list[str] | None = None) -> None:
                              delegate_profile=args.delegate_profile,
                              api_profile=args.api_profile, decision_profile=args.decision_profile)
     app = None
+    listener = None
     try:
         import uvicorn
-        app = create_instant_http_app(session, token_env=args.token_env)
-        config = uvicorn.Config(app, host=args.host, port=args.port, workers=1,
+        port = args.port
+        if args.learning_studio:
+            import socket
+            from app.function_memory.studio_mcp import create_studio_mcp_app
+            # Bind once, including port 0, so the UI's strict origin is the
+            # actual listener rather than a guessed or separately reserved port.
+            listener = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+            listener.bind((args.host, args.port))
+            listener.listen(128)
+            port = listener.getsockname()[1]
+            origin = f"http://{args.host}:{port}"
+            app = create_studio_mcp_app(session, root=ROOT, data_root=args.data_dir,
+                                        origin=origin, token_env=args.token_env)
+            print(f"Learning Studio: {origin}/", flush=True)
+        else:
+            app = create_instant_http_app(session, token_env=args.token_env)
+        config = uvicorn.Config(app, host=args.host, port=port, workers=1,
                                 access_log=False, log_level="warning", use_colors=False,
                                 proxy_headers=False, forwarded_allow_ips="", lifespan="on",
                                 timeout_graceful_shutdown=None)
-        uvicorn.Server(config).run()
-    finally:
-        if app is None:
-            session.close()
+        server = uvicorn.Server(config)
+        if listener is None:
+            server.run()
         else:
-            app.close()
+            server.run(sockets=[listener])
+    finally:
+        try:
+            if app is None:
+                session.close()
+            else:
+                app.close()
+        finally:
+            if listener is not None:
+                listener.close()
 
 
 if __name__ == "__main__":

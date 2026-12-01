@@ -106,6 +106,53 @@ def point_visibility_sequence_has_no_input(sequence):
         and sequence.get('button') in ('left', 'right', 'middle'))
 
 
+def _pre_down_state_changed(evidence, proof):
+    """The original input layer's sampled state must explain the refusal."""
+    if (evidence.get('contract_version') != 'click_pre_down_state.v1'
+            or evidence.get('check_stage') not in {'immediate', 'after_pre_input_validation'}):
+        return False
+    common = {'contract_version', 'allowed', 'reason', 'check_stage', 'input_dispatch_boundary'}
+    if evidence['reason'] == 'mouse_cursor_changed_before_mouse_down':
+        observed, moved = evidence.get('observed_screen_point'), evidence.get('cursor_after_move')
+        return (set(evidence) == common | {'observed_screen_point', 'cursor_after_move'}
+            and isinstance(observed, dict) and set(observed) == {'x', 'y'}
+            and all(type(v) is int for v in observed.values()) and observed != proof.get('screen_point')
+            and (moved is None or isinstance(moved, dict) and set(moved) == {'x', 'y'}
+                 and all(type(v) is int for v in moved.values())))
+    if evidence['reason'] != 'bound_window_changed_before_mouse_down':
+        return False
+    keys = {'observed_bound_window', 'foreground_required', 'expected_foreground_handle',
+            'observed_foreground_handle', 'popup_required', 'expected_popup_handle', 'observed_popup_handle'}
+    if (set(evidence) != common | keys
+            or any(type(evidence[key]) is not bool for key in ('foreground_required', 'popup_required'))
+            or type(evidence['expected_foreground_handle']) is not int or evidence['expected_foreground_handle'] <= 0
+            or any(value is not None and (type(value) is not int or value < 0) for value in
+                (evidence['observed_foreground_handle'], evidence['expected_popup_handle'], evidence['observed_popup_handle']))
+            or evidence['popup_required'] != (evidence['foreground_required'] and evidence['expected_popup_handle'] is not None)):
+        return False
+    observed = evidence['observed_bound_window']
+    if observed is not None and (not isinstance(observed, dict) or set(observed) != {'handle', 'process_id', 'rect'}
+            or any(type(observed[key]) is not int or observed[key] <= 0 for key in ('handle', 'process_id'))
+            or type(observed['rect']) is not list or len(observed['rect']) != 4
+            or any(type(v) is not int for v in observed['rect'])):
+        return False
+    bound = proof.get('bound_window')
+    # The frozen API input request contains no popup/parent relationship. Only
+    # the ordinary bound-window expectation can be authenticated by this proof.
+    if (not isinstance(bound, dict) or evidence['foreground_required'] is not True
+            or evidence['popup_required'] is not False or evidence['expected_popup_handle'] is not None
+            or evidence['observed_popup_handle'] is not None
+            or evidence['expected_foreground_handle'] != bound.get('handle')):
+        return False
+    same_bound = observed == bound
+    foreground = evidence['observed_foreground_handle']
+    # The producer reads foreground only after the original bound window still
+    # matches. A missing read is not evidence of drift; actual native zero is.
+    if same_bound and type(foreground) is not int or not same_bound and foreground is not None:
+        return False
+    return not same_bound or foreground != evidence['expected_foreground_handle']
+
+
 def point_visibility_rejection_matches(evidence, *, point, reason, input_request=None, sequence=None):
     """点或完整区域拒绝都必须与原选择坐标、原错误相互印证。"""
     if (not isinstance(evidence, dict) or evidence.get('allowed') is not False
@@ -126,6 +173,7 @@ def point_visibility_rejection_matches(evidence, *, point, reason, input_request
                 or not isinstance(proof.get('window_point'), dict)
                 or any(type(value) is not int for value in proof['window_point'].values())
                 or not (evidence.get('contract_version') == 'nonmodal_parent_click_v1'
+                    or isinstance(sequence, dict) and _pre_down_state_changed(evidence, proof)
                     or (reason == 'popup_continuation_guard_invalid'
                         and evidence.get('stage') in ('command', 'before_mouse_down')
                         and isinstance(evidence.get('error_type'), str) and evidence['error_type']))):

@@ -8,7 +8,8 @@ from app.core.receipt_action import _receipt_action
 
 _FOLDERS = ("commands", "responses", "agent-commands", "grounding", "sequence-progress", "workflow-trials", "workflow-runners", "workflow-observations", "workflow-decisions",
             "task-plans", "task-plan-runners", "task-plan-reviews", "task-plan-verifications", "task-plan-decisions",
-            "task-plan-observations", "task-plan-manual-observations", "task-plan-video-playback", "task-plan-controls")
+            "task-plan-observations", "task-plan-manual-observations", "task-plan-video-playback", "task-plan-controls",
+            "function-recordings")
 _CONTROLS = {"agent_command_status", "agent_command_continue", "agent_command_cancel"}
 _READ_ONLY = {"discover", "launch", "select", "maximize", "capture", "read_text", "prepare_models", "release_models", "close_launched_window", "desktop_capture", "grounding_prepare", "grounding_resolve", "grounding_status", "grounding_cancel", "close", "learning_start", "learning_status", "learning_stop", "learning_recover", "learning_event", "learning_review", "learning_projection", "learning_import", "learning_library", "learning_memory", "learning_save_interface", "learning_commit", "learning_project", "learning_reuse", "learning_adopt_source", "learning_template", "learning_feedback", "learning_workflow"}
 
@@ -101,6 +102,8 @@ def _catalog(root):
             continue
         value = _json(raw)
         if relative.startswith(("task-plans/", "task-plan-")):
+            plan_evidence(value)
+        if relative.startswith("function-recordings/"):
             plan_evidence(value)
         if (relative.startswith("grounding/") and isinstance(value.get("execution_id"), str)
                 and value["execution_id"].startswith("api-")):
@@ -278,6 +281,14 @@ def inspect_session_input_terminal(session_dir, library_root, *, admission_recor
             if kind == "task_plan":
                 # 控制响应可早于原输入终态；统一在冻结来源和运行器闭合后结算。
                 return None
+            if kind == "function_recording":
+                from app.function_memory.recording_runtime import validate_recording_request
+                _require(set(command) == {"kind", "request"}, "recording_control_invalid")
+                validate_recording_request(command["request"])
+                # The control may already have returned while the independent
+                # manual click stream is active. Never call this zero input.
+                results[eid] = {"kind": kind, "terminal_status": "control_only", "action_executed": None}
+                return results[eid]
 
             if result.get("contract_version") == "vision_admission_rejection.v1":
                 from app.execution.session_resources import decode_session_resources
@@ -399,6 +410,15 @@ def inspect_session_input_terminal(session_dir, library_root, *, admission_recor
                     status, action = "not_dispatched", False
                     results[eid] = {"kind": kind, "terminal_status": status, "action_executed": action}
                     return results[eid]
+                if operation == "drag":
+                    from app.execution.local_drag_action import drag_rejected_before_dispatch
+                    if (result.get("operation") == "drag"
+                            and result.get("contract_version") == "local_direct_step_v1"
+                            and result.get("phase") == "not_dispatched"
+                            and result.get("action_executed") is False
+                            and drag_rejected_before_dispatch(result.get("response") or {})):
+                        results[eid] = {"kind": kind, "terminal_status": "not_dispatched", "action_executed": False}
+                        return results[eid]
                 _require(result.get("phase") == "returned" and type(action) is bool, "synchronous_unknown")
                 status = "completed" if response["status"] == "returned" else "failed"
             elif kind in {"input_sequence", "form_fill"}:
@@ -546,11 +566,14 @@ def inspect_session_input_terminal(session_dir, library_root, *, admission_recor
                 "action_executed": None, "response_returned": False, "run_id": run,
                 "execution_request_id": settlement["execution_request_id"], "control_command_sha256": command_hash,
                 "runner_state_sha256": settlement["runner_state_sha256"], "settlement_sha256": settlements[run]}
+        from .function_recording_terminal import settle_function_recordings
+        recordings = settle_function_recordings(values, commands)
         _require(_catalog(root) == raw, "catalog_changed")
         files = {path: hashlib.sha256(data).hexdigest() for path, data in sorted(raw.items())}
         digest = hashlib.sha256(json.dumps(files, sort_keys=True, separators=(",", ":")).encode("utf-8")).hexdigest()
         return {"contract_version": "session_input_terminal.v1", "catalog_sha256": digest, "files": files,
-                "commands": results, "workflow_settlements": settlements, "input_terminal_settlement_verified": True}
+                "commands": results, "workflow_settlements": settlements, "input_terminal_settlement_verified": True,
+                **({"function_recordings": recordings} if recordings else {})}
     except (OSError, UnicodeError, ValueError, TypeError, KeyError) as error:
         if isinstance(error, ValueError) and str(error).startswith("session_input_"):
             raise

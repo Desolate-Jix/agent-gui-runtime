@@ -335,7 +335,7 @@ def test_memory_uses_common_action_route_and_rechecks_before_input(memory_scene,
               "executable_path": "c:\\fixture\\fixture.exe"}
     monkeypatch.setattr(action, "window_manager", manager)
     captures = []
-    capture = {"image_path": frame["image_path"], "image_size": frame["image_size"],
+    capture = {"capture_id": frame["capture_id"], "image_path": frame["image_path"], "image_size": frame["image_size"],
         "window_size": frame["image_size"], "window_rect": frame["window_rect"], "roi": None}
     monkeypatch.setattr(action.screenshot_service, "capture_window", lambda **kw:
                         captures.append(kw["purpose"]) or deepcopy(capture))
@@ -453,6 +453,7 @@ def test_dynamic_recipe_uses_frozen_trial_bindings_and_rejects_missing_bindings(
             pass
 
     monkeypatch.setattr(runtime_target, "MemoryWorkspace", Library)
+    monkeypatch.setattr(runtime_target, "target_read_scope", lambda root, reference: Library(root))
     monkeypatch.setattr(runtime_target, "load_target_recipe", lambda *args: recipe)
     monkeypatch.setattr("app.learning_memory.memory_observation.capture_memory_observation",
                         lambda *args, **kwargs: ({"capture_id": "current"}, {"uia": {}}))

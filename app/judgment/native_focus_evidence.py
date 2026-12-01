@@ -6,6 +6,7 @@ import math
 import re
 
 from PIL import Image, UnidentifiedImageError
+from app.core.text_value_comparison import compare_complete_text_values
 
 
 FOCUS_CONDITION = ("The specified ordinary readable text field visibly has keyboard focus, is enabled and editable, "
@@ -132,7 +133,14 @@ def bound_native_field_freshness(payload):
             raise ValueError
         if action["field_phase"] == "value" and (current["value_length"] != len(field["expected_text"])
                 or current["value_sha256"] != sha256(field["expected_text"].encode("utf-8")).hexdigest()):
-            raise ValueError
+            # Before/current identity, raw value and selection stay EXACT above.
+            # A prior complete value proof can retain a CRLF-encoded readback.
+            reading = action.get("value_reading")
+            evidence = reading.get("evidence") if type(reading) is dict else None
+            if (type(evidence) is not dict or not _bound_complete_value(action, current)
+                    or any(evidence.get(key) != before[key]
+                           for key in ("identity", "source", "value_sha256", "value_length", "selection"))):
+                raise ValueError
         region, box = context["changed_region"], field["bbox"]
         if (type(region) is not dict or set(region) != {"x", "y", "w", "h"}
                 or any(type(n) is not int for n in region.values()) or region["w"] <= 0 or region["h"] <= 0
@@ -159,6 +167,27 @@ NATIVE_VALUE_QUESTION = (
     "Reject a wrong target, focus redirection, visible text mismatch, obstruction, hidden or clipped characters, "
     "masking or ambiguity. Native value equality alone does not establish safe continuation. "
     "The original condition remains binding: ")
+
+
+def native_value_intro(payload):
+    action = payload["action"]
+    if action["actual_text"] == action["expected_text"]:
+        return NATIVE_VALUE_INTRO
+    return NATIVE_VALUE_INTRO.replace(
+        "Its complete text exactly equals field.expected_text, expected_text and actual_text; the native value hash "
+        "and length match that text,",
+        "Its complete logical text matches field.expected_text and expected_text with only CRLF/LF encoding differences. "
+        "actual_text and value_reading.text retain the original readback; the native value hash and length match that raw readback,")
+
+
+def _bound_complete_value(action, snapshot):
+    expected = action["field"]["expected_text"]
+    actual, reading = action.get("actual_text"), action.get("value_reading")
+    return (type(actual) is str and type(reading) is dict and reading.get("text") == actual
+        and action.get("expected_text") == expected
+        and snapshot["value_sha256"] == sha256(actual.encode("utf-8")).hexdigest()
+        and snapshot["value_length"] == len(actual)
+        and compare_complete_text_values(expected, actual)["matched"])
 
 
 def _native_value_frame_digest(frame, field):
@@ -205,8 +234,7 @@ def bound_native_value(payload):
             "action": {"operation": "visual_field_check", "field_phase": "focus", "focus_stage": "after_click",
                 "field": field, "focus_value_snapshot": snapshot}})
         expected = field["expected_text"]
-        if (any(type(text) is not str or text != expected
-                for text in (action["expected_text"], action["actual_text"], reading["text"]))
+        if (not _bound_complete_value(action, snapshot)
                 or reading["source"] not in {"uia_value", "uia_text"} or snapshot["source"] != reading["source"]
                 or reading["capture_id"] != frames[0]["capture_id"]
                 or type(reading["bbox"]) is not dict or set(reading["bbox"]) != {"x", "y", "w", "h"}
@@ -215,8 +243,7 @@ def bound_native_value(payload):
                 or reading["elapsed_ms"] < 0
                 or type(reading["frame_sha256"]) is not str or re.fullmatch(r"[0-9a-f]{64}", reading["frame_sha256"]) is None
                 or reading["frame_sha256"] != _native_value_frame_digest(frames[0], field)
-                or snapshot["value_sha256"] != sha256(expected.encode("utf-8")).hexdigest()
-                or snapshot["value_length"] != len(expected)):
+                ):
             raise ValueError
     except (KeyError, TypeError, ValueError, OverflowError, UnidentifiedImageError, Image.DecompressionBombError, OSError, SyntaxError):
         raise ValueError("decision_native_value_evidence_invalid") from None

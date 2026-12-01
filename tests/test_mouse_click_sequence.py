@@ -82,3 +82,18 @@ def test_double_click_reports_dispatch_interval_not_requested_sleep(monkeypatch)
     assert result["double_click_within_system_interval"] is False
 
 
+def test_first_mouse_down_failure_remains_attempted_unknown_and_releases(monkeypatch):
+    controller, _, events = _prepared(monkeypatch)
+    def down(button):
+        events.append(("down", button))
+        raise RuntimeError("SendInput outcome unknown")
+    monkeypatch.setattr(controller, "mouse_down", down)
+    with pytest.raises(RuntimeError, match="outcome unknown") as caught:
+        controller.click_point(10, 20, settle_ms=0, hold_ms=0)
+    assert caught.value.click_sequence == {"requested_click_count": 1, "completed_clicks": 0,
+        "input_attempted": True, "button": "left"}
+    assert not hasattr(caught.value, 'button_down_attempted')
+    assert [event[0] for event in events].count('move') == 1
+    assert [event[0] for event in events].count('down') == [event[0] for event in events].count('up') == 1
+
+

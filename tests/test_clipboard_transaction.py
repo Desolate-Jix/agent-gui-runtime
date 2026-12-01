@@ -206,11 +206,13 @@ def test_invalid_text_is_rejected_before_capture() -> None:
 class FakeWin32Api:
     """只在 Python 内存模拟 Win32 所有权；绝不调用真实剪贴板或窗口。"""
 
-    def __init__(self, formats, *, sequence=100, owner=900):
+    def __init__(self, formats, *, sequence=100, owner=900, format_names=None):
         self.user32 = self.kernel32 = self.gdi32 = self
         self.sequence, self.owner = sequence, owner
         self.events = []
         self.formats = {}
+        self.format_names = {0xC001: "Rich Text Format", 0xC002: "HTML Format", 0xC003: "PNG"}
+        self.format_names.update(format_names or {})
         self.buffers = {}
         self.bitmap_data = {}
         self.live_hglobals = set()
@@ -378,7 +380,7 @@ class FakeWin32Api:
         self.last_error = value
 
     def GetClipboardFormatNameW(self, format_id, buffer, capacity):
-        name = {0xC001: "Rich Text Format", 0xC002: "HTML Format", 0xC003: "PNG"}.get(format_id, "unknown")
+        name = self.format_names.get(format_id, "unknown")
         buffer.value = name
         return len(name)
 
@@ -465,27 +467,37 @@ def test_windows_text_verification_ignores_allocator_padding_and_closes_owner():
     assert api.live_hglobals == set(api.formats.values())
 
 
-@pytest.mark.parametrize("name", ["Chromium internal source RFH token", "Chromium internal source URL"])
-def test_windows_chromium_provenance_is_restored_as_opaque_bytes(name):
-    class ProvenanceApi(FakeWin32Api):
-        def GetClipboardFormatNameW(self, format_id, buffer, capacity):
-            if format_id == 0xC100:
-                buffer.value = name
-                return len(name)
-            return super().GetClipboardFormatNameW(format_id, buffer, capacity)
-
-    api = ProvenanceApi({CF_UNICODETEXT: b"o\x00\x00\x00", 0xC002: b"html", 0xC100: b"\x00\xffopaque\x00metadata"})
+def test_windows_chromium_custom_mime_and_provenance_restore_together_as_opaque_bytes():
+    api = FakeWin32Api(
+        {
+            CF_UNICODETEXT: b"o\x00\x00\x00",
+            0xC002: b"html",
+            0xC100: b"\x00\xffopaque\x00metadata",
+            0xC101: b"https://example.test/\x00",
+            0xC102: b"\x14\x00\x00\x00\xff\x00\x80\x00",
+        },
+        format_names={
+            0xC100: "Chromium internal source RFH token",
+            0xC101: "Chromium internal source URL",
+            0xC102: "Chromium Web Custom MIME Data Format",
+        },
+    )
     original = {key: api.current_bytes(key) for key in api.formats}
     with ClipboardTextTransaction("temporary", backend=build_windows_backend(api)) as transaction:
         assert transaction.verify_current_text() == 1
+        assert set(api.formats) == {CF_UNICODETEXT}
     assert transaction.status == "restored"
     assert {key: api.current_bytes(key) for key in api.formats} == original
     assert not api.created_windows
     assert api.live_hglobals == set(api.formats.values())
 
 
-def test_windows_unknown_registered_format_still_blocks_without_modifying_clipboard():
-    api = FakeWin32Api({CF_UNICODETEXT: b"o\x00\x00\x00", 0xC100: b"unknown"})
+@pytest.mark.parametrize("unknown_name", ["unknown", "Chromium Web Custom MIME Data Format v2"])
+def test_windows_unknown_registered_format_still_blocks_without_modifying_clipboard(unknown_name):
+    api = FakeWin32Api(
+        {CF_UNICODETEXT: b"o\x00\x00\x00", 0xC102: b"unknown"},
+        format_names={0xC102: unknown_name},
+    )
     original = {key: api.current_bytes(key) for key in api.formats}
     with pytest.raises(ClipboardTransactionError, match="unsupported_format"):
         with ClipboardTextTransaction("temporary", backend=build_windows_backend(api)):

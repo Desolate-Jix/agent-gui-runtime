@@ -4,6 +4,7 @@ import json
 import time
 from pathlib import Path
 from typing import Any, Optional, Protocol
+from uuid import uuid4
 
 from loguru import logger
 
@@ -22,6 +23,7 @@ except Exception as exc:  # pragma: no cover - depends on runtime platform/envir
 
 from app.core.window_manager import window_manager
 from app.core.runtime_artifacts import SCREENSHOTS_DIR, build_screenshot_path
+from app.runtime_activity import feedback
 
 
 class ROIValue(Protocol):
@@ -97,6 +99,7 @@ class ScreenshotService:
         self._capture_keep_limit = 40
         self._focus_settle_seconds = 0.5
 
+    @feedback("capturing", hide=True)
     def capture_window(
         self,
         roi: Optional[ROIValue] = None,
@@ -105,6 +108,7 @@ class ScreenshotService:
         purpose: str = "capture",
         name_hint: Optional[str] = None,
         focus_window: bool = True,
+        _on_pixels=None,
     ) -> dict[str, Any]:
         """Capture a screenshot for the bound window or a sub-region."""
         started = last_mark = time.perf_counter()
@@ -206,6 +210,9 @@ class ScreenshotService:
             mark("retention_cleanup")
 
         result = {
+            # Identify this successful acquisition, independently of pixels,
+            # filenames or the stage at which its bytes will later be reused.
+            "capture_id": "capture-" + uuid4().hex,
             "image_path": image_path,
             "image_width": image.width,
             "image_height": image.height,
@@ -226,6 +233,8 @@ class ScreenshotService:
         # 完全可见和局部遮罩均携带原始证明，供启动与后续绑定核验。
         result["capture_visibility"] = {**visibility,
             "masked": bool(visibility.get("occluded_regions")), "coordinate_space": "window"}
+        if _on_pixels is not None:
+            _on_pixels(image)
         return result
 
     @staticmethod

@@ -1,7 +1,7 @@
 """学习目标标注只使用同一张已验证原图。"""
 from copy import deepcopy
 import pytest
-from tests.test_learning_observation_source import observation_scene, record_learning_click
+from tests.helpers.memory_evidence import observation_scene, record_learning_click
 from app.learning_memory.workspace import MemoryWorkspace
 
 

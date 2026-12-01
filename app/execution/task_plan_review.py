@@ -2,6 +2,7 @@
 from copy import deepcopy
 from hashlib import sha256
 import json
+from pathlib import Path
 
 from .task_plan_conditions import semantic_binding, validate_packet_condition
 
@@ -329,7 +330,7 @@ def caller_controls(state):
     return {}
 
 
-def validate_packet(packet, state, session):
+def validate_packet(packet, state, session, *, artifacts=None):
     body = {key: value for key, value in packet.items() if key != "packet_sha256"}
     v2 = packet.get("schema") in {"review_packet.v2", "review_packet.v3", "review_packet.v4"}
     if (packet.get("schema") not in {"review_packet.v1", "review_packet.v2", "review_packet.v3", "review_packet.v4"} or packet.get("packet_sha256") != digest(body)
@@ -343,10 +344,16 @@ def validate_packet(packet, state, session):
     if packet.get("schema") == "review_packet.v3":
         from .task_plan_observation_evidence import validate_manual_packet
         validate_manual_packet(packet, state, session)
+    verified_artifacts = {}
     for item in [packet["source_ref"], *packet["evidence_refs"]]:
         path = (session / item["path"]).resolve(strict=True)
-        if not path.is_relative_to(session) or sha256(path.read_bytes()).hexdigest() != item["sha256"]:
+        if not path.is_relative_to(session):
             raise ValueError("task_plan_review_packet_evidence_changed")
+        raw = path.read_bytes()
+        if sha256(raw).hexdigest() != item["sha256"]:
+            raise ValueError("task_plan_review_packet_evidence_changed")
+        if artifacts is not None and item["path"] in artifacts:
+            verified_artifacts[item["path"]] = raw
     if state.get("plan_schema_version") == "task_plan.v3":
         from app.core.json_snapshot import read_json_snapshot
         from .task_plan_contract import completion_snapshot
@@ -372,6 +379,92 @@ def validate_packet(packet, state, session):
         from app.core.json_snapshot import read_json_snapshot
         source = read_json_snapshot(session / packet["source_ref"]["path"])
         validate_packet_condition(packet, source, state)
+    if artifacts is not None:
+        artifacts.update(verified_artifacts)
+
+
+def memory_diagnostic(packet, state, artifacts):
+    """Read-only view of this wait's already authenticated original JSON bytes.
+
+    The packet and runner retain all authority; this view is never persisted.
+    Missing old details or uncertain input do not become a specific diagnosis.
+    """
+    from app.learning_memory.receipt_adapter import resolve_execution_receipt
+    from app.learning_memory.workflow_trial import _execution_identity
+    from .task_plan_backend import _unique
+    try:
+        pending, wait = state["pending"], state["wait"]
+        execution_id = pending["execution_request_id"]
+        if (state["status"] != "pending" or state["runner_state"] != "waiting"
+                or state["wait_reason"] != "verification_required"
+                or state.get("active_command_id") != execution_id
+                or packet["action_executed"] is not False or packet["original_input_status"] != "failed"
+                or any(packet[key] != value for key, value in {
+                    "run_id": state["run_id"], "step_id": state["current_step_id"],
+                    "execution_request_id": execution_id, "wait_id": wait["wait_id"]}.items())
+                or pending["step_id"] != state["current_step_id"]
+                or wait.get("command_id") != execution_id or wait.get("run_id") != state["run_id"]):
+            return None
+        command = pending["suggested_command"]
+        if command.get("kind") != "step" or command.get("operation") != "execute_recognition_plan":
+            return None
+        def parsed(path):
+            return json.loads(artifacts[path].decode("utf-8"), object_pairs_hook=_unique)
+        original = parsed("responses/" + execution_id + ".json")
+        if original.get("command") != command or parsed("commands/" + execution_id + ".json") != command:
+            return None
+        terminal = None
+        if (original.get("result") or {}).get("contract_version") == "agent_command.v1":
+            terminal = parsed("agent-commands/" + execution_id + ".json")
+            if terminal.get("status") != "failed" or terminal.get("action_executed") is not False:
+                return None
+        effective, _ = resolve_execution_receipt(original,
+            Path(state["session_directory"]) / "responses" / (execution_id + ".json"),
+            execution_id, terminal_snapshot=terminal)
+        receipt, context = effective["result"], command["action_review"]
+        proof, resolution = receipt["function_memory_grounding_rejection"], receipt["memory_resolution"]
+        if (effective.get("status") not in {"returned", "failed"}
+                or receipt.get("contract_version") != "local_direct_step_v1"
+                or receipt.get("phase") != "not_dispatched" or receipt.get("status") != "failed"
+                or receipt.get("action_executed") is not False or receipt.get("local_input_scope_closed") is not True
+                or _execution_identity(effective) != state["target_identity"]
+                or resolution.get("reference") != command["request"]["target_memory"]
+                or resolution.get("status") not in {"miss", "ambiguous", "unsupported"}
+                or not isinstance(resolution.get("reason"), str)
+                or any(context.get(key) != value for key, value in {
+                    "run_id": state["run_id"], "step_id": state["current_step_id"], "attempt_id": execution_id}.items())
+                or proof.get("schema_version") != "function_memory_grounding_rejection.v1"
+                or proof.get("input_dispatch_started") is not False or proof.get("execution_request_id") != execution_id
+                or proof.get("source_command_sha256") != digest(command)
+                or proof.get("resolution_sha256") != digest(resolution)):
+            return None
+        frame = resolution["frame"]
+        actual = [frame["image_size"]["width"], frame["image_size"]["height"]]
+        details = resolution.get("evidence", {}).get("matcher_diagnostics")
+        if frame.get("window_identity") != state["target_identity"] or not isinstance(details, list) or not details:
+            return None
+        pair_geometry_changed = resolution["reason"] == "button_pair_geometry_changed"
+        if pair_geometry_changed and (resolution["status"] != "miss" or len(details) != 1):
+            return None
+        for item in details:
+            if (not isinstance(item, dict) or set(item) != {"role", "matcher_status", "template_id", "expected_viewport", "actual_viewport"}
+                    or item["role"] not in {"context_anchor", "target"}
+                    or item["matcher_status"] not in {"not_found", "viewport_changed_relearn_required", "template_has_insufficient_detail", "ambiguous", "button_pair_geometry_changed"}
+                    or (item["matcher_status"] == "button_pair_geometry_changed") != pair_geometry_changed
+                    or pair_geometry_changed and item["role"] != "target"
+                    or not isinstance(item["template_id"], str) or not item["template_id"].startswith("template-")
+                    or len(item["template_id"]) != 73 or any(char not in "0123456789abcdef" for char in item["template_id"][9:])
+                    or any(type(size) is not list or len(size) != 2 or any(type(value) is not int or value <= 0 for value in size)
+                           for size in (item["expected_viewport"], item["actual_viewport"]))
+                    or item["actual_viewport"] != actual
+                    or (item["matcher_status"] == "viewport_changed_relearn_required"
+                        and item["expected_viewport"] == actual)):
+                return None
+        return {"run_id": state["run_id"], "step_id": state["current_step_id"],
+            "execution_request_id": execution_id, "action_executed": False,
+            "reason": resolution["reason"], "details": deepcopy(details)}
+    except (KeyError, TypeError, ValueError, AttributeError):
+        return None
 
 
 def validate_review(review, state, session):

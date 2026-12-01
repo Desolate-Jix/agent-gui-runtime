@@ -183,7 +183,7 @@ class LocalDirectStepMixin:
                            memory_bindings=None, learning_context=None, selection_dispatch_boundary=None,
                             decision_check=None, execution_request_id=None, action_review=None,
                              action_review_deadline_ns=None, input_cancelled=None,
-                             function_memory_grounding=None) -> dict:
+                             function_memory_grounding=None, drag_target=None) -> dict:
         """仅本地协调器入口；不经 Agent JSON 关闭策略，也不要求一次性执行凭据。"""
         timer = RuntimeTimer(contract_version="local_step_invocation_timing_v1")
         timing_context = {"invocation_id": "local-invocation-" + uuid4().hex,
@@ -283,6 +283,14 @@ class LocalDirectStepMixin:
                 if type(target_window_handle) is not int or target_window_handle <= 0 or type(target_process_id) is not int or target_process_id <= 0:
                     raise ValueError("local step requires a valid HWND and PID")
                 request = _validated_request(operation, request)
+                if operation == "drag" or drag_target is not None:
+                    from app.execution.local_drag_action import SessionDragTarget
+                    if (operation != "drag" or type(drag_target) is not SessionDragTarget
+                            or drag_target.request != request
+                            or drag_target.target.get("handle") != target_window_handle
+                            or drag_target.target.get("process_id") != target_process_id):
+                        raise ValueError("drag_session_target_required")
+                    timing_context["drag_target"] = drag_target
                 if keyboard_target is not None:
                     from app.core.local_keyboard_target import LocalKeyboardTarget, VisualKeyboardTarget
                     if type(keyboard_target) not in {LocalKeyboardTarget, VisualKeyboardTarget}:
@@ -541,7 +549,12 @@ class LocalDirectStepMixin:
                             caller=action.execute_recognition_plan, verifier=action.verifier,
                             before_capture=publish_before if shared_before else None,
                             function_memory_grounding=timing_context.get('function_memory_grounding') if shared_before else None)
-                    with _typing_route_scope(operation, report) as typing_scope, \
+                    drag_scope = nullcontext()
+                    if operation == "drag":
+                        from app.execution.local_drag_action import session_drag_scope
+                        drag_scope = session_drag_scope(timing_context["drag_target"], manager, identity,
+                            window_rect, report["capture"], cancelled)
+                    with drag_scope, _typing_route_scope(operation, report) as typing_scope, \
                             execution_decision_scope(getattr(self, "_decision_service", None),
                             decision_check=checked, execution_request_id=execution_id,
                             request_id="decision-before-" + execution_id if execution_id else None,
@@ -593,6 +606,10 @@ class LocalDirectStepMixin:
                 report.update(phase="not_dispatched", action_executed=False)
             elif operation in {'type_text', 'press_key'}:
                 _adopt_type_text_no_dispatch(report, request, window_rect, typing_scope)
+            elif operation == "drag":
+                from app.execution.local_drag_action import drag_rejected_before_dispatch
+                if drag_rejected_before_dispatch(report["response"]):
+                    report.update(phase="not_dispatched", action_executed=False)
             elif (report["response"].get("success") is False and isinstance(response_data, dict)
                     and response_data.get("dispatch_status") == "not_dispatched"
                     and response_data.get("decision_judgment") is not None
@@ -794,7 +811,7 @@ def _persist_invocation(root, context, timer, operation, failure):
         # 最后一笔只同步已结束的计时，不递归测量自身的序列化与写入。
         _write_report(context["output"], context["report"])
     else:
-        allowed = {"execute_recognition_plan", "type_text", "scroll", "press_key"}
+        allowed = {"execute_recognition_plan", "type_text", "scroll", "press_key", "drag"}
         report = {"contract_version": "local_step_invocation_v1", **fields,
             "operation": operation if type(operation) is str and operation in allowed else "unsupported"}
         output = root / "local-direct-invocations" / context["invocation_id"]
@@ -811,6 +828,9 @@ def _validate_coordinates(request, capture):
         if point is not None and (type(point) is not int or not 0 <= point < size[extent]
                 or not roi[key] <= point < roi[key] + roi[extent]):
             raise ValueError("local action point is outside the current screenshot")
+    for endpoint in ("start", "end"):
+        if isinstance(request.get(endpoint), dict):
+            _validate_coordinates(request[endpoint], capture)
 
 
 def _post_action(operation, request, manager):
@@ -820,11 +840,14 @@ def _post_action(operation, request, manager):
     from app.api.models.request import ExecuteRecognitionPlanRequest, ScrollRequest, TypeTextRequest
     from app.execution.local_action_contract import LocalKeyRequest
     from app.execution.local_keyboard_action import press_local_key
+    from app.execution.local_action_contract import LocalDragRequest
+    from app.execution.local_drag_action import drag_local_action
     if action.window_manager is not manager:
         raise ValueError("local route and coordinator must share the bound window manager")
     model, handler = {"type_text": (TypeTextRequest, action.type_text),
                       "press_key": (LocalKeyRequest, press_local_key),
                       "scroll": (ScrollRequest, action.scroll),
+                      "drag": (LocalDragRequest, drag_local_action),
                       "execute_recognition_plan": (ExecuteRecognitionPlanRequest, action.execute_recognition_plan)}[operation]
     app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
     typing_route = {}

@@ -6,8 +6,7 @@ import pytest
 from app.learning_memory import workflow_target_editor_service as service
 from app.learning_memory.target_recipe import save_target_recipe, load_target_recipe
 from app.learning_memory.workspace import MemoryWorkspace
-from test_learning_action_evidence import repeated_state
-from test_learning_observation_source import observation_scene
+from tests.helpers.memory_evidence import repeated_state, observation_scene
 from test_workflow_target_editor_service import _draft, row_state, _FullControls
 from app.learning_memory.target_box_projection import project_target_boxes
 

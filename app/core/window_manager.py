@@ -4,11 +4,12 @@ import time
 import math
 import unicodedata
 from dataclasses import dataclass
-from typing import Optional
+from typing import Callable, Optional
 
 from loguru import logger
 
 from app.core.runtime_input_authority import runtime_backend_input_is_active
+from app.runtime_activity import feedback
 
 WINDOWS_BACKEND_AVAILABLE = False
 WINDOWS_BACKEND_IMPORT_ERROR: Optional[str] = None
@@ -80,8 +81,8 @@ class WindowManager:
         self._bound_window = bound
         return bound
 
-    def bind_window_by_handle(self, handle: int) -> BoundWindow:
-        """Bind a specific visible top-level window handle."""
+    def bind_window_by_handle(self, handle: int, *, before_bind: Callable[[BoundWindow], None] | None = None) -> BoundWindow:
+        """Bind a specific visible window after any caller identity check succeeds."""
         self._ensure_windows_backend()
         if not self._is_bound_handle_valid(handle):
             raise ValueError(f"Window handle is not valid: {handle}")
@@ -89,6 +90,8 @@ class WindowManager:
         if not self._is_candidate_window(wrapper):
             raise ValueError(f"Window handle is not a supported visible top-level window: {handle}")
         bound = self._build_bound_window(wrapper)
+        if before_bind is not None:
+            before_bind(bound)
         self._bound_window = bound
         return bound
 
@@ -227,6 +230,7 @@ class WindowManager:
         with _window_preparation_scope(permit, self, operation="maximize"):
             return self.maximize_bound_window(focus=True)
 
+    @feedback(hide=True)
     def validate_bound_capture_visibility(self, *, bound: BoundWindow, rect: dict[str, int],
                                           allow_partial: bool = False) -> dict[str, object]:
         """截图可排除局部遮挡；目标区域核验默认仍要求完全可见。"""
@@ -299,6 +303,10 @@ class WindowManager:
         """只读识别录屏白名单；保留真实合成像素供模型判断目标遮挡。"""
         try:
             window_class = win32gui.GetClassName(handle)
+            if window_class.startswith("AgentGuiStatus_"):
+                from app.runtime_status_overlay import is_own_capture_excluded_window
+                if is_own_capture_excluded_window(handle, window_class):
+                    return {"handle": handle, "window_class": window_class, "reason": "own_status_overlay_excluded_from_capture"}
             if not any(window_class == entry[1] for entry in _CAPTURE_OVERLAY_ALLOWLIST):
                 return None
             style = win32gui.GetWindowLong(handle, win32con.GWL_EXSTYLE)
@@ -435,6 +443,7 @@ class WindowManager:
             area += (right - left) * height
         return area
 
+    @feedback(hide=True)
     def validate_bound_point_visibility(
         self,
         *,
@@ -572,6 +581,7 @@ class WindowManager:
         except Exception:
             return base
 
+    @feedback(hide=True)
     def validate_bound_region_visibility(self, *, bound: BoundWindow,
                                          bbox: tuple[float, float, float, float]) -> dict[str, object]:
         """目标框按窗口坐标向外取整，不能用未遮挡的中心点替代完整目标。"""

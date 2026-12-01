@@ -91,21 +91,42 @@ def _candidate(frame, bbox, source, label, role, score):
             "role": role, "freshness": "current_capture"}
 
 
-def _template(library, locator, reference, frame):
+def _template_match(library, locator, reference, frame, **options):
     request = {"template_id": locator["template_id"], "interface_key": reference["interface_key"],
                "state_key": reference["state_key"], "frame_sha256": frame["sha256"]}
     evidence = {"sha256": frame["sha256"], "image_path": frame["image_path"],
                 "capture_id": frame["capture_id"]}
-    match = match_template_frame(library, request, Path(frame["image_path"]), evidence)
+    return match_template_frame(library, request, Path(frame["image_path"]), evidence, **options)
+
+
+def _template_diagnostic(match, locator, role):
     status = match.get("status")
+    diagnostic = None
+    expected, actual = match.get("expected_viewport_size"), match.get("viewport_size")
+    if (status in {"not_found", "viewport_changed_relearn_required", "template_has_insufficient_detail", "ambiguous"}
+            and all(type(size) is dict and set(size) == {"width", "height"}
+                    and all(type(value) is int and value > 0 for value in size.values())
+                    for size in (expected, actual))):
+        diagnostic = {"role": role, "matcher_status": status, "template_id": locator["template_id"],
+            "expected_viewport": [expected["width"], expected["height"]],
+            "actual_viewport": [actual["width"], actual["height"]]}
+    return diagnostic
+
+
+def _template(library, locator, reference, frame, *, role):
+    # Mixed/legacy strategies have no contract for binding the relative
+    # geometry of a changed viewport. Keep their original restriction.
+    match = _template_match(library, locator, reference, frame, require_recorded_viewport=True)
+    status = match.get("status")
+    diagnostic = _template_diagnostic(match, locator, role)
     if status == "matched":
         return _candidate(frame, match["candidate"]["bbox"], "memory_template",
-                          match.get("label", ""), "control", match["candidate"].get("score", 0.0)), "matched"
+                          match.get("label", ""), "control", match["candidate"].get("score", 0.0)), "matched", None
     if status in {"not_found", "viewport_changed_relearn_required", "template_has_insufficient_detail"}:
-        return None, "miss"
+        return None, "miss", diagnostic
     if status == "ambiguous":
-        return None, "ambiguous"
-    return None, "invalid"
+        return None, "ambiguous", diagnostic
+    return None, "invalid", None
 
 
 def _row_bindings(bindings, frame):
@@ -138,6 +159,97 @@ def resolve_target_recipe(library, reference: dict, *, frame: dict, observations
     return _resolve_loaded_recipe(library, reference, recipe, frame=frame, observations=observations, bindings=bindings)
 
 
+def _recorded_button_bounds(library, locator):
+    from .templates import _load
+    descriptor = _load(library, locator["template_id"])
+    x, y, _, _ = descriptor["crop_bbox"]
+    dx, dy, w, h = descriptor["target_offset"]
+    return {"x": x+dx, "y": y+dy, "w": w, "h": h}, descriptor["viewport_size"]
+
+
+def _fixed_button_pair(library, recipe, action, viewport):
+    scope = recipe["scope"]
+    anchors, strategies = scope["anchors"], recipe["strategies"]
+    if (action["kind"] != "click" or recipe.get("contract_version") != "target_recipe.v1"
+            or scope.get("task_id") != "memory-local" or not scope.get("interface_key", "").startswith("function-")
+            or len(anchors) != 1 or len(strategies) != 1 or anchors[0]["kind"] != "template"
+            or strategies[0]["kind"] != "template" or anchors[0] == strategies[0]):
+        return None
+    pair = [(role, loc, *_recorded_button_bounds(library, loc))
+            for role, loc in (("context_anchor", anchors[0]), ("target", strategies[0]))]
+    a, b = pair[0][2], pair[1][2]
+    if a == b:
+        return None
+    if any(recorded_size != viewport for _, _, _, recorded_size in pair):
+        # Re-establish both identities and their relative positions on resize,
+        # including pairs with the anchor on another row (e.g. a chart gallery).
+        return pair
+    overlap_y = min(a["y"]+a["h"], b["y"]+b["h"]) - max(a["y"], b["y"])
+    if overlap_y >= min(a["h"], b["h"])/2 and (a["x"]+a["w"] <= b["x"] or b["x"]+b["w"] <= a["x"]):
+        return pair
+    return None
+
+
+def _resolve_button_pair(library, reference, frame, goal, pair):
+    # A width change can reveal same-name buttons with different styling.
+    # Start with row-image and label checks when the visible row has changed.
+    changed_width = any(size["width"] != frame["image_size"]["width"] for _, _, _, size in pair)
+    for expanded in ((True,) if changed_width else (False, True)):
+        options = {"button_row": True} if expanded else {"near_button_row": True}
+        evidence, hits = {}, []
+        for role, locator, original_box, _ in pair:
+            match = _template_match(library, locator, reference, frame, **options)
+            status = match["status"]
+            if not expanded and (status == "not_found" or status == "matched" and
+                    (not match.get("pixels_exact") or match["candidate"]["bbox"] != original_box)):
+                # Moving or restyling one member requires checking both on the
+                # full original row, including differently styled duplicates.
+                break
+            if match.get("local_ocr_used"):
+                evidence["local_ocr_used"] = True
+            if expanded:
+                evidence.setdefault("button_row_methods", {})[role] = match.get("match_method")
+            if status != "matched":
+                diagnostic = _template_diagnostic(match, locator, role)
+                if diagnostic is None:
+                    return _result("invalid", "target_template_invalid", reference, frame, goal)
+                evidence["matcher_diagnostics"] = [diagnostic]
+                if status == "ambiguous":
+                    return _result("ambiguous", role+"_ambiguous", reference, frame, goal, evidence=evidence)
+                reason = "context_anchor_miss" if role == "context_anchor" else "target_not_found"
+                return _result("miss", reason, reference, frame, goal, evidence=evidence)
+            hits.append(match)
+            if role == "context_anchor":
+                evidence["anchors"] = [{**locator, "bbox": match["candidate"]["bbox"]}]
+        else:
+            anchor, target = hits
+            if expanded:
+                shifts = [hit["reference_geometry"]["translation"] for hit in hits]
+                recorded = [member[2] for member in pair]
+                current = [hit["candidate"]["bbox"] for hit in hits]
+                crossed = any(
+                    recorded[i][axis] + recorded[i][extent] <= recorded[j][axis]
+                    and current[i][axis] + current[i][extent] > current[j][axis]
+                    for i, j in ((0, 1), (1, 0)) for axis, extent in (("x", "w"), ("y", "h"))
+                )
+                if (any(abs(shifts[0][axis] - shifts[1][axis]) > 8 for axis in ("x", "y"))
+                        or crossed or current[0] == current[1]):
+                    size = [frame["image_size"][axis] for axis in ("width", "height")]
+                    evidence["matcher_diagnostics"] = [{"role": "target",
+                        "matcher_status": "button_pair_geometry_changed", "template_id": pair[1][1]["template_id"],
+                        "expected_viewport": [pair[1][3][axis] for axis in ("width", "height")],
+                        "actual_viewport": size}]
+                    return _result("miss", "button_pair_geometry_changed", reference, frame, goal, evidence=evidence)
+            source = "memory_" + target["match_method"] if expanded else "memory_template"
+            candidate = _candidate(frame, target["candidate"]["bbox"], source, target["label"],
+                                   "control", target["candidate"]["score"])
+            if candidate is None:
+                return _result("invalid", "target_template_invalid", reference, frame, goal)
+            evidence.update(strategy=deepcopy(pair[1][1]), capture_id=frame["capture_id"], sha256=frame["sha256"])
+            return _result("matched", "unique_current_target", reference, frame, goal,
+                           candidate=candidate, verified=True, evidence=evidence)
+
+
 def _resolve_loaded_recipe(library, reference: dict, recipe: dict, *, frame: dict,
                            observations: dict, bindings: dict) -> dict:
     action = bindings.get("action") if isinstance(bindings, dict) else None
@@ -166,6 +278,9 @@ def _resolve_loaded_recipe(library, reference: dict, recipe: dict, *, frame: dic
     live_app = frame.get("application")
     if not isinstance(live_app, dict) or any(live_app.get(key) != value for key, value in application.items()):
         return _result("invalid", "application_identity_mismatch", reference, frame, goal)
+    pair = _fixed_button_pair(library, recipe, action, frame["image_size"])
+    if pair is not None:
+        return _resolve_button_pair(library, reference, frame, goal, pair)
     needs_uia = any(row["kind"] in {"uia", "visible_row"} for row in [*anchors, *recipe["strategies"]])
     snapshot, uia_error = _uia_snapshot(observations, frame) if needs_uia else (None, None)
     if uia_error == "uia_binding_changed":
@@ -184,11 +299,13 @@ def _resolve_loaded_recipe(library, reference: dict, recipe: dict, *, frame: dic
             if any(row["kind"] == "template" and row["template_id"] == anchor["template_id"]
                    for row in recipe["strategies"]):
                 return _result("invalid", "context_anchor_is_target", reference, frame, goal)
-            candidate, status = _template(library, anchor, reference, frame)
+            candidate, status, diagnostic = _template(library, anchor, reference, frame, role="context_anchor")
             if status != "matched":
-                return _result(status, "context_anchor_" + status, reference, frame, goal)
+                return _result(status, "context_anchor_" + status, reference, frame, goal,
+                    evidence={"matcher_diagnostics": [diagnostic]} if diagnostic is not None else None)
             anchor_evidence.append({"kind": "template", "template_id": anchor["template_id"],
                                     "bbox": candidate["bbox"]})
+    diagnostics = []
     for strategy in recipe["strategies"]:
         if strategy["kind"] == "uia":
             control, status = _unique_control(snapshot, strategy)
@@ -223,10 +340,13 @@ def _resolve_loaded_recipe(library, reference: dict, recipe: dict, *, frame: dic
                                      "row": row_result["evidence"], "capture_id": frame["capture_id"],
                                      "sha256": frame["sha256"], "run_id": row_bindings["run_id"]})
         else:
-            candidate, status = _template(library, strategy, reference, frame)
+            candidate, status, diagnostic = _template(library, strategy, reference, frame, role="target")
+            if diagnostic is not None:
+                diagnostics.append(diagnostic)
             if status == "ambiguous":
                 return _result(status, "target_ambiguous", reference, frame, goal,
-                               evidence={"anchors": anchor_evidence})
+                               evidence={"anchors": anchor_evidence,
+                                         **({"matcher_diagnostics": diagnostics} if diagnostics else {})})
             if status == "invalid":
                 return _result(status, "target_template_invalid", reference, frame, goal)
             if candidate is not None and any(row["bbox"] == candidate["bbox"] for row in anchor_evidence):
@@ -238,7 +358,8 @@ def _resolve_loaded_recipe(library, reference: dict, recipe: dict, *, frame: dic
                        evidence={"anchors": anchor_evidence, "strategy": deepcopy(strategy),
                                  "capture_id": frame["capture_id"], "sha256": frame["sha256"]})
     return _result("miss", "target_not_found", reference, frame, goal,
-                   evidence={"anchors": anchor_evidence})
+                   evidence={"anchors": anchor_evidence,
+                             **({"matcher_diagnostics": diagnostics} if diagnostics else {})})
 
 
 __all__ = ["resolve_target_recipe"]

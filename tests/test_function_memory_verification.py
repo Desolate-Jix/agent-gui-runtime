@@ -1,9 +1,11 @@
 """Function-memory local effects bind original pixels and never add input."""
 from copy import deepcopy
 from hashlib import sha256
+from io import BytesIO
 from pathlib import Path
 
-from PIL import Image
+from PIL import Image, ImageDraw
+import numpy as np
 import pytest
 
 from app.function_memory.verification import build_local_image_proof, validate_local_image_proof
@@ -125,12 +127,12 @@ def test_proof_cannot_be_used_outside_the_pinned_memory_rule(tmp_path, mutation)
 
 
 def runtime_scene(tmp_path, monkeypatch, *, count=2, review_policy=None, service=None,
-                  independent_completion=False, completion_review_policy=None):
+                  independent_completion=False, completion_review_policy=None, plan_factory=None):
     """Real catalog admission and task runner; only execution receipts are synthetic."""
     from app.function_memory.catalog import FunctionMemoryCatalog
     library_root = tmp_path / "absent-learning"
     check, raw, _, _ = sample(library_root)
-    template = memory_plan(check, count=count, review_policy=review_policy)
+    template = (plan_factory or memory_plan)(check, count=count, review_policy=review_policy)
     if independent_completion:
         goal_check = deepcopy(check)
         goal_check.update(template_bbox=[45, 35, 20, 15], search_roi=[45, 35, 20, 15])
@@ -206,6 +208,118 @@ def test_image_mismatch_keeps_original_ticket_for_main_review_and_continue(tmp_p
     complete_memory_original(s)
     assert s.runtime.tick(force=True)["runner_state"] == "completed"
     assert service.calls == [] and len(list(tmp_path.glob("commands/*.json"))) == 2
+
+
+@pytest.mark.parametrize("header_y", [8, 34])
+@pytest.mark.parametrize("count", [1, 2])
+def test_moving_header_effect_requires_original_main_image_review_before_completion_or_next_step(
+        tmp_path, monkeypatch, header_y, count):
+    condition = "Filter arrows are visible on this invocation's selected headers, wherever the headers are shown."
+    base_memory_plan = memory_plan
+
+    def semantic_memory_plan(check, **options):
+        value = base_memory_plan(check, **options)
+        value["steps"][0]["action"]["goal"] = "Enable filters on the Agent-prepared selection"
+        value["steps"][0]["verification"] = {
+            "kind": "agent_judgment", "decision_condition": condition, "review_policy": "always_main"}
+        if len(value["steps"]) == 1:
+            value["goal"] = condition
+            value["completion"]["verification"] = deepcopy(value["steps"][0]["verification"])
+        return value
+
+    # Exercise real catalog save/review/compile and the shared task-plan runner.
+    # Only its original desktop receipt is supplied by the offline boundary.
+    service = OfflineAssessment(disposition="continue")
+    s = runtime_scene(tmp_path, monkeypatch, count=count, service=service, plan_factory=semantic_memory_plan)
+    original = complete_memory_original(s, matched=False)
+    image = Image.new("RGB", (80, 60), "white")
+    drawing = ImageDraw.Draw(image)
+    drawing.rectangle((5, header_y, 74, header_y+15), fill=(210, 220, 230))
+    drawing.text((8, header_y+1), "Month", fill="black")
+    drawing.polygon(((64, header_y+5), (70, header_y+5), (67, header_y+9)), fill="black")
+    image.save(original.after)
+    original.capture["sha256"] = sha256(original.after.read_bytes()).hexdigest()
+    original.result["observation"]["capture"] = deepcopy(original.capture)
+    receipt_path = s.session / "responses" / (original.command_id + ".json")
+    write_json_snapshot(receipt_path, original.receipt)
+    original_receipt_bytes, original_image_bytes = receipt_path.read_bytes(), original.after.read_bytes()
+
+    waiting = s.runtime.tick(force=True)
+    packet = waiting["review_packet"]
+    assert waiting["wait_reason"] == "verification_required" and waiting["history"] == []
+    assert waiting["pending"]["execution_request_id"] == original.command_id
+    assert packet["reason"] == "function_memory_image_check_required"
+    assert packet["expected_condition"] == condition
+    assert packet["after"]["image_path"] == str(original.after)
+    assert packet["after"]["sha256"] == original.capture["sha256"]
+    assert "continue" not in waiting["caller_controls"]
+    assert len(list(s.session.glob("commands/*.json"))) == 1 and service.calls == []
+
+    unapproved = s.runtime.control({"action": "continue", "run_id": s.run_id,
+        "wait_id": waiting["wait"]["wait_id"]}, "continue-without-main-approval")
+    assert unapproved["wait_reason"] == "verification_required" and unapproved["history"] == []
+    assert unapproved["pending"]["execution_request_id"] == original.command_id
+    assert len(list(s.session.glob("commands/*.json"))) == 1
+    assert s.runtime.tick(force=True) is None
+
+    # The simulated Main reads this run's actual original PNG. The variable
+    # header position is never part of the memory rule or queued click command.
+    with Image.open(packet["after"]["image_path"]) as current:
+        assert current.getpixel((67, header_y+7)) == (0, 0, 0)
+    request = waiting["caller_controls"]["review"]["request"]
+    reviewed = s.runtime.control({**request, "verdict": "success",
+        "reason": "Main inspected the current original image and found arrows on the selected headers"}, "moving-header-main-review")
+    assert reviewed["history"][0]["judged_by"] == "agent"
+    assert reviewed["history"][0]["execution_request_id"] == original.command_id
+    assert len(list(s.session.glob("commands/*.json"))) == 1
+    assert s.runtime.tick(force=True) is None
+    if count == 1:
+        assert reviewed["history"][0]["goal_completion"]["proof"] == "main_review"
+
+    continuation = reviewed["caller_controls"]["continue"]["request"]
+    assert continuation["wait_id"] == waiting["wait"]["wait_id"]
+    final = s.runtime.control(continuation, "continue-after-moving-header-review")
+    if count == 2:
+        if final["pending"] is None:
+            final = s.runtime.tick(force=True)
+        assert final["pending"]["step_id"] == "step-1"
+        assert final["pending"]["execution_request_id"] != original.command_id
+        complete_memory_original(s)
+        final = s.runtime.tick(force=True)
+    assert final["runner_state"] == final["status"] == "completed"
+    assert len(list(s.session.glob("commands/*.json"))) == count
+    assert receipt_path.read_bytes() == original_receipt_bytes
+    assert original.after.read_bytes() == original_image_bytes
+    assert service.calls == []
+
+
+@pytest.mark.parametrize("same_color", [True, False])
+def test_color_state_is_checked_before_automatic_memory_completion(tmp_path, monkeypatch, same_color):
+    from tests.test_image_verification import color_state_sample
+    monkeypatch.setattr("tests.test_function_memory_verification.sample", color_state_sample)
+    service = OfflineAssessment(disposition="continue")
+    s = runtime_scene(tmp_path, monkeypatch, count=1, service=service)
+    if not same_color:
+        with Image.open(BytesIO(s.memory_raw)) as image:
+            pixels = np.array(image.convert("RGB"))
+        pixels[10:30, 10:30] = pixels[10:30, 10:30][:, :, [1, 0, 2]]
+        stream = BytesIO()
+        Image.fromarray(pixels).save(stream, format="PNG")
+        s.memory_raw = stream.getvalue()
+    original = complete_memory_original(s)
+    outcome = s.runtime.tick(force=True)
+    assert service.calls == [] and len(list(s.session.glob("commands/*.json"))) == 1
+    if same_color:
+        assert outcome["runner_state"] == outcome["status"] == "completed"
+        assert outcome["history"][-1]["judged_by"] == "function_memory"
+    else:
+        assert outcome["wait_reason"] == "verification_required"
+        assert outcome["history"] == []
+        assert outcome["pending"]["execution_request_id"] == original.command_id
+        assert outcome["review_packet"]["after"]["sha256"] == original.capture["sha256"]
+        assert outcome["review_packet"]["assessment"]["local_proof_complete"] is False
+        assert s.runtime.backend.status(s.run_id)["status"] != "completed"
+        assert s.runtime.tick(force=True) is None
 
 
 @pytest.mark.parametrize("policy_source", ["rule", "host"])

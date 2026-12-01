@@ -136,3 +136,37 @@ def test_native_value_facts_do_not_raise_a_refused_model_probability(monkeypatch
         provider = OpenAIDecisionsProvider(api_key_env="NATIVE_VALUE_TEST_KEY", client=client)
         result = provider.judge(value_payload())
     assert result["predicates"]["condition_met"] == {"type": "predicate", "probability": .41}
+
+
+def newline_value_payload():
+    payload = value_payload("first\r\n\r\nlast")
+    payload["action"]["field"]["expected_text"] = "first\n\nlast"
+    payload["action"]["expected_text"] = "first\n\nlast"
+    return payload
+
+
+def test_bound_native_value_explains_only_encoding_difference_and_keeps_raw_actual(wire):
+    provider, bodies = wire
+    payload = newline_value_payload()
+    original = deepcopy(payload)
+    provider.judge(payload)
+    assert "only CRLF/LF encoding differences" in bodies[0]["input"][0]["content"][0]["text"]
+    assert payload == original
+    assert payload["action"]["value_reading"]["evidence"]["value_length"] == 13
+
+
+@pytest.mark.parametrize("fault", ["raw_hash", "raw_length", "actual_text", "space", "bare_cr"])
+def test_newline_native_value_still_requires_original_raw_text_binding_before_http(wire, fault):
+    provider, bodies = wire
+    payload = newline_value_payload()
+    action, reading = payload["action"], payload["action"]["value_reading"]
+    if fault == "raw_hash": reading["evidence"]["value_sha256"] = sha256(action["expected_text"].encode()).hexdigest()
+    elif fault == "raw_length": reading["evidence"]["value_length"] = len(action["expected_text"])
+    elif fault == "actual_text": action["actual_text"] = action["expected_text"]
+    else:
+        actual = "first\r\n\r\nlast " if fault == "space" else "first\r\rlast"
+        action["actual_text"] = reading["text"] = actual
+        reading["evidence"].update(value_sha256=sha256(actual.encode()).hexdigest(), value_length=len(actual), selection=None)
+    with pytest.raises(ValueError, match="decision_native_value_evidence_invalid"):
+        provider.judge(payload)
+    assert bodies == []

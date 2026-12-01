@@ -14,6 +14,7 @@ from PIL import Image, ImageChops
 
 from app.core.local_input_policy import current_local_operator_identity, require_local_operator_input
 from app.core.receipt_action import _receipt_action
+from app.core.text_value_comparison import compare_complete_text_values
 from .decision_check import _evaluate, _identity, _candidate, decision_frame
 
 
@@ -399,7 +400,7 @@ def _request(*, phase, focus_receipt, input_receipt, frame, expected_field, cont
             if type(value_reading) is not VisualValueReading:
                 raise ValueError("visual_field_value_reading_required")
             reading = value_reading.reference()
-            if reading["text"] != expected["expected_text"]:
+            if not compare_complete_text_values(expected["expected_text"], reading["text"])["matched"]:
                 raise ValueError("visual_field_value_mismatch")
         elif value_reading is not None:
             raise ValueError("visual_field_native_evidence_disabled")
@@ -837,8 +838,10 @@ def _native_baseline(proof, value):
                 or reading.get("capture_id") != frame["capture_id"]
                 or reading.get("frame_sha256") != frame["sha256"]
                 or reference.get("source") != reading["source"]
-                or reference.get("value_sha256") != sha256(expected["expected_text"].encode("utf-8")).hexdigest()
-                or reference.get("value_length") != len(expected["expected_text"])):
+                or type(reading.get("text")) is not str
+                or reference.get("value_sha256") != sha256(reading["text"].encode("utf-8")).hexdigest()
+                or reference.get("value_length") != len(reading["text"])
+                or not compare_complete_text_values(expected["expected_text"], reading["text"])["matched"]):
             return None
     else:
         return None

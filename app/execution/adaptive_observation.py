@@ -5,6 +5,7 @@ from pathlib import Path
 from time import perf_counter
 
 from PIL import Image, ImageChops
+from app.runtime_activity import feedback
 
 
 def _pixels(frame, geometry=None):
@@ -32,6 +33,7 @@ def _changed_fraction(before, current):
     return sum(histogram[9:]) / (current.width * current.height)
 
 
+@feedback("waiting_ui")
 def observe_after_transition(capture, *, before, timeout_ms, cancel, clock=perf_counter, cancelled=None):
     """在原两秒上限内只读采样；无变化或连续变化时保留完整宽限。"""
     if type(timeout_ms) is not int or not 400 <= timeout_ms <= 2000:

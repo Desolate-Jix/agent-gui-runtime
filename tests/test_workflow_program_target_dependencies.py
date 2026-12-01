@@ -6,8 +6,7 @@ import pytest
 from app.learning_memory.receipt_adapter import content_hash
 from app.learning_memory.target_recipe import action_semantics_sha256
 from app.learning_memory.workspace import MemoryWorkspace
-from test_learning_action_evidence import repeated_state, _compile
-from test_learning_observation_source import observation_scene
+from tests.helpers.memory_evidence import repeated_state, observation_scene, _compile
 from test_workflow_target_bindings import RULE
 
 

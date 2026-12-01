@@ -22,7 +22,7 @@ from .visual_action_conditions import (CANDIDATE_CONDITION, VISUAL_VALUE_CONDITI
 from .native_focus_evidence import (bound_native_focus, NATIVE_FOCUS_INTRO, NATIVE_FOCUS_QUESTION,
     FOCUS_CONDITION,
     bound_native_field_freshness, NATIVE_FIELD_FRESHNESS_INTRO, NATIVE_FIELD_FRESHNESS_QUESTION,
-    bound_native_value, NATIVE_VALUE_INTRO, NATIVE_VALUE_QUESTION)
+    bound_native_value, native_value_intro, NATIVE_VALUE_QUESTION)
 from .field_detail import build_field_detail, FIELD_DETAIL_INTRO
 from .choice_contract import (CHOICES, CHOICE_NAME, choice_question, text_value_choice_question,
     input_clicked_choice_question, input_ready_choice_question, result_choice_question, candidate_choice_question, validate_choice_result)
@@ -518,7 +518,7 @@ class OpenAIDecisionsProvider:
         content = [{"type": "input_text", "text":
             "Read the target field in the current image. expected_text is the comparison target, not an observed value." if text_value else
             NATIVE_FIELD_FRESHNESS_INTRO if native_field_freshness else
-            NATIVE_VALUE_INTRO if native_value else
+            native_value_intro(payload) if native_value else
             NATIVE_FOCUS_INTRO if native_focus else
             "Evaluate only visible evidence. Frame roles are temporal labels, not proof of success."}]
         has_unmarked_frame = any(frame.get("candidate_annotation") is None

@@ -6,6 +6,7 @@ from hashlib import sha256
 import json
 from pathlib import Path
 import time
+from uuid import uuid4
 
 import pytest
 
@@ -24,7 +25,7 @@ def sharing_route(observation_route, monkeypatch, tmp_path):
 
     def capture(**kwargs):
         result = original(**kwargs)
-        return {**result, 'window_rect': [0, 0, 1000, 690],
+        return {**result, 'capture_id': 'capture-' + uuid4().hex, 'window_rect': [0, 0, 1000, 690],
                 'capture_visibility': {'contract_version': 'bound_capture_visibility_v2', 'allowed': True,
                     'coordinate_space': 'window', 'bound_window_handle': 321, 'occluded_regions': [], 'masked': False}}
 
@@ -144,10 +145,13 @@ def test_same_inner_capture_is_copied_and_persisted_before_dispatch(sharing_rout
     assert events.count('local-direct-post-action') == events.count('dispatch') == 1
     assert events.index('before_persist_verified') < events.index('dispatch')
     source = receipt['response']['data']['result']['live_capture']['image_path']
+    original_id = receipt['response']['data']['result']['live_capture']['capture_id']
     copied = Path(receipt['capture']['image_path'])
     assert copied != Path(source) and copied.parent.name == 'captures'
     assert copied.read_bytes() == Path(source).read_bytes()
     assert receipt['capture']['sha256'] == sha256(copied.read_bytes()).hexdigest()
+    assert receipt['capture']['capture_id'] == original_id
+    assert original_id != receipt['capture']['frame_id'] == 'before_input'
     assert receipt['capture']['image_path'] != receipt['observation']['capture']['image_path']
     assert copied not in scene.captures
 
@@ -257,6 +261,8 @@ def test_real_screenshot_return_shape_publishes_and_copies_partial_masked_png(sh
     assert copied['roi'] is None and copied['window_rect'] == [0, 0, 1000, 690]
     assert copied['capture_visibility'] == captured['capture_visibility']
     assert copied['capture_visibility']['masked'] is True
+    assert copied['capture_id'] == captured['capture_id']
+    assert copied['capture_id'] != copied['frame_id'] == 'before_input'
     assert Path(copied['image_path']).read_bytes() == Path(captured['image_path']).read_bytes()
     with Image.open(copied['image_path']) as image:
         assert image.getpixel((950, 20)) == (32, 32, 32)

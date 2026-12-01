@@ -1,4 +1,4 @@
-"""本地执行会话：保留原输入门禁，不启用学习记录或学习控制。"""
+"""本地执行会话：保留原输入门禁，人工示范使用独立功能录制控制。"""
 from datetime import datetime, timezone
 from copy import deepcopy
 import argparse
@@ -14,6 +14,9 @@ import time
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
+from app.runtime_activity import (start_runtime_status, close_runtime_status,
+    status_base, observe_plan_status, observe_direct_status, explain_status)
+
 
 def now():
     return datetime.now(timezone.utc).isoformat()
@@ -27,6 +30,7 @@ def write(path, data):
 def record_task_plan_snapshot(report, snapshot, *, clear_error=False):
     """Publish a detached view of the maintained execution plan, after success."""
     report["task_plan_run"] = deepcopy(snapshot)
+    observe_plan_status(snapshot)
     if clear_error:
         report.pop("task_plan_runtime_error", None)
 
@@ -36,6 +40,209 @@ def record_task_plan_control(report, runtime, request, request_id, *, before_con
     record_task_plan_snapshot(report, result,
         clear_error=request["action"] in {"start", "continue"})
     return result
+
+
+def recording_session_idle(coordinator, workflow_runtime, task_plan_runtime, agent_jobs, target):
+    """Read existing execution ownership; missing/unknown state is not idle."""
+    if target is None or coordinator._busy or coordinator._phase != "idle":
+        return False
+    if agent_jobs is not None and agent_jobs.active:
+        return False
+    for runtime in (workflow_runtime, task_plan_runtime):
+        if runtime is None:
+            return False
+        run_id = runtime.runner._active_run()
+        if run_id is not None:
+            state = runtime.runner._load(run_id)
+            if state is None or state.get("runner_state") not in {"completed", "failed", "cancelled"}:
+                return False
+    return True
+
+
+def admit_session_control(request_id, command, *, workflow_runtime, task_plan_runtime,
+                          agent_jobs, recording_runtime):
+    recording_runtime.admit(request_id, command)
+    workflow_runtime.admit(request_id, command)
+    task_plan_runtime.admit(request_id, command)
+    check_agent_command_admission(agent_jobs, command["kind"], command)
+
+
+def tick_function_recording(report, runtime):
+    try:
+        snapshot = runtime.tick()
+    except Exception as error:
+        runtime.interrupt("recording_tick_failed")
+        status_base("needs_attention")
+        report["function_recording_error"] = {"error_type": type(error).__name__,
+            "message": str(error), "automatic_retry_allowed": False}
+        snapshot = runtime.status()
+    if snapshot is not None:
+        report["function_recording"] = deepcopy(snapshot)
+    return snapshot
+
+
+def _read_recording_focus_target(coordinator, adapter):
+    """Read on the original owner without clearing a paused adapter's cancel.
+
+    This does not grant input or mutate the adapter's pinned target. The normal
+    runtime start/resume still performs its own input checks after preparation.
+    """
+    from app.agent.native_identity import validate_native_identity_fact
+    from app.core.local_input_policy import _window_rect
+
+    def read():
+        with coordinator._guard:
+            if coordinator._busy or coordinator._phase != "idle":
+                raise PermissionError("recording_coordinator_not_idle")
+        if (coordinator._automatic_safety_interception is not False or coordinator._shutdown
+                or coordinator._cancel_wait.is_set()):
+            raise PermissionError("recording_input_not_authorized")
+        coordinator._require_host_ready(require_unattached=True)
+        if (coordinator._runtime is not None or coordinator._attached
+                or coordinator._factory_outcome_unknown):
+            raise PermissionError("recording_coordinator_not_idle")
+        manager = coordinator._windows()
+        bound = manager.get_bound_window()
+        if bound is None:
+            raise ValueError("recording_selected_window_required")
+        fact = validate_native_identity_fact(adapter._reader(manager).read_identity(bound.handle),
+            target_window_handle=bound.handle, expected_process_id=bound.process_id)
+        if fact is None:
+            raise ValueError("recording_native_identity_unavailable")
+        return {"window_identity": {"handle": bound.handle, "process_id": bound.process_id,
+                    "process_create_time": fact["process_create_time"]},
+                "window_rect": list(_window_rect(bound)), "native_identity": fact}
+
+    return coordinator._owner.call(read)
+
+
+def _check_recording_focus_resume(runtime):
+    """Reject unsettled/unknown teaching input before acquiring foreground."""
+    snapshot = runtime.status()
+    if snapshot["state"] != "paused":
+        raise ValueError("function_memory_recording_cannot_resume")
+    if (snapshot["settlement_pending"] or snapshot["processing"] or snapshot["queue_size"]
+            or snapshot["active_event_id"] is not None):
+        raise ValueError("function_memory_recording_unsettled_intent")
+    hook = snapshot["hook"] or {}
+    pair, gesture = hook.get("pending_pair"), hook.get("pending_gesture")
+    if snapshot.get("click_kind") == "auto" and hook.get("passive") is True:
+        pending = pair is not False or gesture is not False
+    else:
+        pending = pair is not None or gesture is not None
+    if (hook.get("state") != "paused" or pending
+            or hook.get("swallowed_down_pending_up") is True):
+        raise ValueError("function_memory_hook_cannot_resume")
+    if any(row.get("dispatch_attempted") is True and row.get("action_executed") is None
+           for row in snapshot["events"]):
+        raise ValueError("function_memory_recording_input_unknown")
+
+
+def bind_recording_foreground(coordinator, command):
+    """Bind the already foreground candidate on the owner without activating it."""
+    from app.execution.task_plan_contract import validate_task_plan_target
+    from app.function_memory.recording_runtime import require_recording_foreground
+
+    expected = validate_task_plan_target(command["expected_window_identity"])
+    if expected["handle"] != command["handle"] or expected["process_id"] != command["process_id"]:
+        raise ValueError("function_memory_recording_selected_window_changed")
+
+    def bind():
+        manager = coordinator._windows()
+        require_recording_foreground(expected)
+        if not any(row["handle"] == expected["handle"] and row["process_id"] == expected["process_id"]
+                   and row.get("window_kind") != "desktop" for row in manager.list_visible_windows()):
+            raise ValueError("function_memory_recording_foreground_unavailable")
+        def check_candidate(window):
+            if window.handle != expected["handle"] or window.process_id != expected["process_id"]:
+                raise ValueError("function_memory_recording_selected_window_changed")
+            require_recording_foreground(expected)
+        window = manager.bind_window_by_handle(expected["handle"], before_bind=check_candidate)
+        return {"status": "bound_foreground", "window": {**expected, "title": window.title}}
+
+    coordinator._begin("idle")
+    try:
+        coordinator._require_host_ready(require_unattached=True)
+        return coordinator._owner.call(bind)
+    finally:
+        coordinator._end()
+
+
+def run_function_recording_control(coordinator, runtime, target, request, request_id=None, *, response=None):
+    """Prepare the original window for an explicit authorized start/resume.
+
+    Reuse select's preview/confirmation route on the existing owner. A browser
+    button can therefore yield focus before the strict native hook is installed;
+    status/pause/stop do not acquire foreground implicitly. Preparation
+    evidence survives a later failure in the original control response.
+    """
+    from app.function_memory.recording_runtime import require_recording_foreground, validate_recording_request
+    request = validate_recording_request(request)
+    action = request["action"]
+    if action not in {"start", "resume"}:
+        return runtime.handle(request, request_id)
+    runtime._allowed()
+    if action == "start":
+        if runtime.owns_input:
+            raise ValueError("function_memory_recording_already_active")
+        if (runtime.session / "function-recordings" / request["recording_id"]).exists():
+            raise ValueError("function_memory_recording_id_already_used")
+    else:
+        _check_recording_focus_resume(runtime)
+    if (type(target) is not dict or type(target.get("handle")) is not int or target["handle"] <= 0
+            or type(target.get("process_id")) is not int or target["process_id"] <= 0):
+        raise ValueError("function_memory_recording_selected_window_required")
+    before = _read_recording_focus_target(coordinator, runtime.adapter)
+    if action == "resume" and not runtime.same_recording_target(before):
+        raise ValueError("function_memory_recording_target_changed")
+    identity = before["window_identity"]
+    if identity["handle"] != target["handle"] or identity["process_id"] != target["process_id"]:
+        raise ValueError("function_memory_recording_selected_window_changed")
+    expected = request.get("expected_window_identity")
+    if expected is not None:
+        if (expected != identity or ("process_create_time" in target
+                and target["process_create_time"] != expected["process_create_time"])):
+            raise ValueError("function_memory_recording_selected_window_changed")
+        require_recording_foreground(expected)
+        return runtime.handle(request, request_id)
+    preview = coordinator.preview_selected_window_preparation(
+        target_window_handle=identity["handle"], target_process_id=identity["process_id"])
+    if response is not None:
+        response["preparation_preview"] = deepcopy(preview)
+    if (preview.get("contract_version") != "native_window_preparation_v1"
+            or preview.get("source") != "selected_window" or preview.get("mode") != "focus"
+            or preview.get("identity") != before["native_identity"]):
+        raise ValueError("function_memory_recording_preparation_identity_changed")
+    runtime._allowed()
+    if action == "resume":
+        _check_recording_focus_resume(runtime)
+    if _read_recording_focus_target(coordinator, runtime.adapter) != before:
+        raise ValueError("function_memory_recording_prepared_target_changed")
+    prepared = coordinator.confirm_window_preparation(preview["preparation_id"])
+    if response is not None:
+        response["recording_window_preparation"] = deepcopy(prepared)
+    window = prepared.get("window") or {}
+    if (prepared.get("status") != "focused" or window.get("handle") != identity["handle"]
+            or window.get("process_id") != identity["process_id"]):
+        raise ValueError("function_memory_recording_focus_unverified")
+    if _read_recording_focus_target(coordinator, runtime.adapter) != before:
+        raise ValueError("function_memory_recording_prepared_target_changed")
+    runtime._allowed()
+    if action == "resume":
+        _check_recording_focus_resume(runtime)
+    return runtime.handle(request, request_id)
+
+
+def close_recording_retaining_owner(runtime, report, publish_report, retry_token, *, wait=time.sleep):
+    """Reuse the maintained explicit cleanup retry loop for hook resources."""
+    from types import SimpleNamespace
+    from app.desktop_review.session_cleanup import shutdown_retaining_owner
+    def shutdown():
+        try:
+            runtime.close()
+        finally:
+            report["function_recording"] = runtime.status()
+    shutdown_retaining_owner(SimpleNamespace(shutdown=shutdown), report, publish_report, retry_token, wait=wait)
 
 
 def configure_recognition_startup(coordinator, args, report):
@@ -66,18 +273,28 @@ def prepare_models_for_source(coordinator, recognition_source):
 
 
 def run_step_command(coordinator, target, command, *, workflow_bindings=None,
-                     execution_request_id=None):
+                     execution_request_id=None, session_directory=None):
     operation = command["operation"]
     request = command["request"]
     decision_check = command.get("decision_check")
     if decision_check is None and isinstance(request.get("metadata"), dict):
         decision_check = request["metadata"].get("decision_check")
+    drag_target = None
+    if operation == "drag":
+        from app.execution.local_drag_action import load_session_drag_target
+        if session_directory is None or execution_request_id is None:
+            raise ValueError("drag_session_source_required")
+        drag_target = load_session_drag_target(session_directory, request, target, execution_request_id)
     # 默认时机由公共运行时决定，脚本只转交显式覆盖。
     return coordinator.execute_local_step(
         target_window_handle=target["handle"], target_process_id=target["process_id"],
         operation=operation, request=request, include_observation=True,
-        **({"decision_check": decision_check, "execution_request_id": execution_request_id}
+        **({"drag_target": drag_target}
+           if drag_target is not None else {}),
+        **({"decision_check": decision_check}
            if decision_check is not None else {}),
+        **({"execution_request_id": execution_request_id}
+           if decision_check is not None or drag_target is not None else {}),
         **({"action_review": command["action_review"]} if command.get("action_review") is not None else {}),
         observation_wait_ms=command.get("observation_wait_ms"),
         **({"memory_bindings": workflow_bindings} if workflow_bindings is not None else {}),
@@ -298,7 +515,7 @@ def initialize_session_resources(session_dir, recognition_source, *, parent_pid=
         host_identity=host_identity, runner_identity=runner_identity)
 
 
-def main():
+def _run_session():
     parser = argparse.ArgumentParser()
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--model-directory", type=Path)
@@ -308,7 +525,7 @@ def main():
     parser.add_argument("--api-profile")
     parser.add_argument("--decision-profile", type=Path)
     parser.add_argument("--local-no-learning", action="store_true", required=True,
-                        help="Execution-only session; learning recording and control are unavailable")
+                        help="Retired learning workbench is unavailable; function demonstration uses separate controls")
     parser.add_argument("--observer", choices=["minimal", "original"], default="minimal")
     parser.add_argument("--parent-pid", type=int)
     args = parser.parse_args()
@@ -330,6 +547,7 @@ def main():
     agent_jobs = None
     workflow_runtime = None
     task_plan_runtime = None
+    recording_runtime = None
     api_grounder = None
     decision_service = None
     target = None
@@ -408,6 +626,7 @@ def main():
                 "sha256": hashlib.sha256(Path(image["image_path"]).read_bytes()).hexdigest()}
 
     try:
+        start_runtime_status(source=args.recognition_source)
         from app.core.decision_configuration import create_session_decision_service
         decision_service = create_session_decision_service(out, profile_path=args.decision_profile)
         resource_journal = initialize_session_resources(out, args.recognition_source, parent_pid=args.parent_pid)
@@ -423,6 +642,7 @@ def main():
         api_profile = configure_recognition_startup(co, args, report)
         resource_journal.mark_ready()
         report["phase"] = "ready"
+        status_base("ready")
         publish_report()
         from app.vision.grounding_handoff import GroundingHandoffStore
         from app.vision.grounding_commands import GROUNDING_COMMANDS
@@ -445,6 +665,15 @@ def main():
             owner_id=grounding_store.owner_id, reviewed_runtime=workflow_runtime,
             requires_client_vision=session_configuration.source in {"agent_current", "agent_delegate"},
             target_identity=lambda: co._owner.call(selected_target_identity))
+        from app.function_memory.recording_runtime import RecordingRuntime
+        from app.function_memory.recording_indicator import create_recording_indicator
+        from app.function_memory.windows_click_hook import WindowsClickHook
+        recording_runtime = RecordingRuntime(out, co, hook_factory=WindowsClickHook,
+            indicator_factory=create_recording_indicator,
+            input_authorized=lambda: co._automatic_safety_interception is False and not co._shutdown,
+            idle=lambda: recording_session_idle(co, workflow_runtime, task_plan_runtime, agent_jobs, target))
+        report["function_recording"] = recording_runtime.status()
+        publish_report()
         sampler_thread = threading.Thread(target=sample_loop, daemon=True, name="live-process-sampler")
         sampler_thread.start()
         done = set()
@@ -457,12 +686,15 @@ def main():
                     break
             paths = sorted(p for p in (out / "commands").glob("*.json") if p.name not in done)
             if not paths:
+                if tick_function_recording(report, recording_runtime) is not None:
+                    publish_report()
                 try:
                     task_plan_snapshot = task_plan_runtime.tick()
                     if task_plan_snapshot is not None:
                         record_task_plan_snapshot(report, task_plan_snapshot, clear_error=True)
                         publish_report()
                 except Exception as error:
+                    status_base("needs_attention")
                     task_plan_runtime.stop()
                     report["task_plan_runtime_error"] = {"error_type": type(error).__name__,
                         "message": str(error), "automatic_retry_allowed": False,
@@ -487,13 +719,17 @@ def main():
                 command = json.loads(path.read_text(encoding="utf-8"))
                 response["command"] = command
                 kind = command["kind"]
+                display_readonly = kind in {"agent_command_status", "grounding_status",
+                    "capture", "desktop_capture", "read_text", "discover"} or (
+                    kind == "function_recording" and (command.get("request") or {}).get("action") == "status")
+                if not display_readonly:
+                    status_base("working")
                 if (kind.startswith("learning_") or kind == "enable_agent_learning"
                         or "enable_agent_learning" in command):
                     raise ValueError("learning_mode_retired: use execution commands")
                 def admit_control():
-                    workflow_runtime.admit(path.stem, command)
-                    task_plan_runtime.admit(path.stem, command)
-                    check_agent_command_admission(agent_jobs, kind, command)
+                    admit_session_control(path.stem, command, workflow_runtime=workflow_runtime,
+                        task_plan_runtime=task_plan_runtime, agent_jobs=agent_jobs, recording_runtime=recording_runtime)
                 if kind != "task_plan":
                     admit_control()
                 workflow_bindings = None
@@ -505,10 +741,14 @@ def main():
                         workflow_bindings = load_workflow_target_bindings(co._memory_library_root, out,
                             execution_request_id=path.stem, command=command)
                 agent_result = (dispatch_agent_command(agent_jobs, path.stem, command, target,
-                    workflow_bindings=workflow_bindings) if kind != "task_plan" else None)
+                    workflow_bindings=workflow_bindings) if kind not in {"task_plan", "function_recording"} else None)
                 if kind == "task_plan":
                     response["result"] = record_task_plan_control(report, task_plan_runtime,
                         command["request"], path.stem, before_control=admit_control)
+                elif kind == "function_recording":
+                    response["result"] = run_function_recording_control(co, recording_runtime, target,
+                        command["request"], path.stem, response=response)
+                    report["function_recording"] = recording_runtime.status()
                 elif agent_result is not None:
                     response['result'] = agent_result
                     response['observation'] = (agent_result.get('observation') or {}).get('capture')
@@ -539,12 +779,16 @@ def main():
                             execution_request_id=path.stem))
                         response["observation"] = response["result"].get("observation", {}).get("capture")
                 elif kind == "select":
-                    preview = co.preview_selected_window_preparation(
-                        target_window_handle=command["handle"], target_process_id=command["process_id"])
-                    response["preparation_preview"] = preview
-                    response["result"] = co.confirm_window_preparation(preview["preparation_id"])
-                    target = response["result"]["window"]
-                    response["observation"] = co._owner.call(capture)
+                    if "expected_window_identity" in command:
+                        response["result"] = bind_recording_foreground(co, command)
+                        target = response["result"]["window"]
+                    else:
+                        preview = co.preview_selected_window_preparation(
+                            target_window_handle=command["handle"], target_process_id=command["process_id"])
+                        response["preparation_preview"] = preview
+                        response["result"] = co.confirm_window_preparation(preview["preparation_id"])
+                        target = response["result"]["window"]
+                        response["observation"] = co._owner.call(capture)
                 elif kind == "launch":
                     target = None
                     preview = co.preview_application_launch(prefer_existing=command.get('prefer_existing', True),
@@ -586,6 +830,7 @@ def main():
                 elif kind == "step":
                     response["result"] = run_step_command(co, target, command,
                         execution_request_id=path.stem,
+                        session_directory=out,
                         workflow_bindings=workflow_bindings)
                     observed = response["result"].get("observation", {})
                     response["observation"] = observed.get("capture")
@@ -613,12 +858,22 @@ def main():
                 else:
                     raise ValueError("unsupported local session command")
                 response["status"] = "returned"
+                if kind == "task_plan":
+                    observe_plan_status(response.get("result"))
+                elif (response.get("result") or {}).get("phase") == "awaiting_grounding":
+                    status_base("waiting_agent")
+                elif not display_readonly and (response.get("result") or {}).get("contract_version") != "agent_command.v1":
+                    observe_direct_status(response.get("result"))
             except Exception as error:
+                status_base("needs_attention")
                 response.update(status="failed", error_type=type(error).__name__, error=str(error),
                     automatic_retry_allowed=False)
                 preserve_input_admission_rejection(response, error, path.stem)
+                explain_status(response.get("result") or response)
                 if isinstance(getattr(error, "diagnostics", None), dict):
                     response["diagnostics"] = error.diagnostics
+                if kind == "function_recording" and recording_runtime is not None:
+                    report["function_recording"] = recording_runtime.status()
             response["finished_at"] = now()
             response["command_wall_ms"] = round((time.perf_counter() - started) * 1000, 3)
             if args.observer == "original":
@@ -636,7 +891,14 @@ def main():
         report.update(phase="failed", error_type=type(error).__name__, error=str(error))
         raise
     finally:
+        status_base("stopping")
         terminal_phase = report.get('phase')
+        def cleanup_retry_token():
+            from app.core.json_snapshot import read_json_snapshot
+            path = out / 'cleanup-retry.json'
+            return read_json_snapshot(path).get('request_id') if path.is_file() else None
+        if recording_runtime is not None:
+            close_recording_retaining_owner(recording_runtime, report, publish_report, cleanup_retry_token)
         if workflow_runtime is not None:
             workflow_runtime.stop()
         if task_plan_runtime is not None:
@@ -654,12 +916,6 @@ def main():
         close_session_decision_service(decision_service, errors)
         if co is not None:
             from app.desktop_review.session_cleanup import shutdown_retaining_owner
-            from app.core.json_snapshot import read_json_snapshot
-
-            def cleanup_retry_token():
-                path = out / 'cleanup-retry.json'
-                return read_json_snapshot(path).get('request_id') if path.is_file() else None
-
             shutdown_retaining_owner(co, report, publish_report, cleanup_retry_token)
             report['phase'] = 'failed' if terminal_phase == 'failed' else 'stopped'
         try:
@@ -680,6 +936,20 @@ def main():
             # A crash, unknown input or unverified cleanup continues to block
             # maintenance until the original session is explicitly settled.
             pass
+
+
+def main():
+    try:
+        result = _run_session()
+    except BaseException as error:
+        try:
+            close_runtime_status()
+        except Exception as cleanup_error:
+            error.add_note("Status bar cleanup also failed: " + type(cleanup_error).__name__)
+        raise
+    else:
+        close_runtime_status()
+        return result
 
 
 if __name__ == "__main__":

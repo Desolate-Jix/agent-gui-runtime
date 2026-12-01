@@ -1,5 +1,6 @@
 """显式只读结束条件；不把 UIA 命中、画面静止或等待结束当任务成功。"""
 from time import perf_counter
+from app.runtime_activity import feedback
 from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
@@ -100,6 +101,7 @@ class UIATextConditionProbe:
         return {"status": "matched", **candidates[0]} if candidates else {"status": "absent"}
 
 
+@feedback("waiting_ui")
 def observe_until_condition(probe, capture, baseline, *, timeout_ms, cancel, clock=perf_counter):
     started = clock()
     deadline = started + timeout_ms / 1000

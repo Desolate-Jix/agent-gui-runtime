@@ -14,7 +14,7 @@ def _prepared(scene, monkeypatch, *, selection=False):
     reference, resolution, identity = scene
     frame = resolution["frame"]
     frame["window_rect"] = [0, 0, 180, 100]
-    capture = {"image_path": frame["image_path"], "image_size": frame["image_size"],
+    capture = {"capture_id": frame["capture_id"], "image_path": frame["image_path"], "image_size": frame["image_size"],
         "window_rect": frame["window_rect"], "roi": None,
         "capture_visibility": {"allowed": True, "masked": False}}
     clock = SimpleNamespace(now=10.0)
@@ -40,6 +40,7 @@ def test_same_step_capture_is_one_shot_and_does_not_skip_recipe_revalidation(mem
     reused = target.take_prepared_capture(**kwargs)
     assert reused["image_path"] == memory_scene[1]["frame"]["image_path"]
     assert reused["capture_visibility"] == {"allowed": True, "masked": False}
+    assert reused["capture_id"] == memory_scene[1]["frame"]["capture_id"]
     assert target.take_prepared_capture(**kwargs) is None
     target.plan(image_path=reused["image_path"], goal="Search", identity=kwargs["identity"])
     assert reads == [reused["image_path"]]
@@ -112,4 +113,12 @@ def test_unknown_popup_ownership_is_not_a_reuse_permission(memory_scene, monkeyp
     kwargs["manager"].get_owned_foreground_popup_handle = unknown
     with pytest.raises(RuntimeError, match="foreground_popup_ownership_unavailable"):
         target.take_prepared_capture(**kwargs)
+    assert not target.input_claimed
+
+
+@pytest.mark.parametrize("value", [None, "", "other-capture"])
+def test_prepared_capture_without_matching_original_id_uses_normal_capture(memory_scene, monkeypatch, value):
+    target, _, _, _, kwargs, _ = _prepared(memory_scene, monkeypatch)
+    target._prepared_capture["capture"]["capture_id"] = value
+    assert target.take_prepared_capture(**kwargs) is None
     assert not target.input_claimed
