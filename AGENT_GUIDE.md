@@ -2,12 +2,22 @@
 
 以下仅适用于独立 `codex/function-memory-capabilities` 源码分支，不代表安装版已具备。使用 `instant_memory` 查询、生成候选、审核和编译，再把返回的 `start_command` 交给原 `instant_run`。详情见 [功能记忆 API](docs/development/FUNCTION_MEMORY_API.md)。
 
+用户在共享工作台示范完一个功能后，调用 `instant_teaching.get`（工具名 `instant_teaching`，请求为 `{"action":"get"}`）。将步骤与用户的功能目标对应，对有歧义的步骤用 `inspect` 看原始点击和前后图。把起始的数据选择整理成任务准备，把固定的软件操作整理成有名称的步骤；结果位置会随任务变化时，用 `result_instruction` 描述要从当前画面判断的效果。Agent 可以直接写入草稿，仅在原图和用户目标不足以区分两种意图时询问用户。操作约定见[工作台说明](docs/development/FUNCTION_LEARNING_STUDIO.md)。
+
 1. 主 Agent 理解本次任务，选择功能，准备变化的数据/选区。不要把训练表格的位置或数据值当成永久操作流程。
 2. 编译 v2 记忆时单独传 `prepared_context`，动作参数仍放在 `inputs`。本次准备说明是声明，不是 Runtime 核验结论。
 3. Runtime 在同一目标窗口内按新截图匹配固定步骤并连续执行。正常节点之间不需要 Main 插入识图或同义模型审核。
 4. 核对原运行的 `function_outcome`：固定流程结束后仍须由原 Agent 查看原后图并核验业务结果，之后才能宣称本次任务完成。未命中、取消、失败和输入未知继续沿用原回执及恢复规则。
 
-This source-only branch separates Agent preparation, fixed UI execution and Agent business verification. Query/compile through `instant_memory`, submit its command through the existing execution path, and inspect the original outcome and evidence. A completed fixed UI sequence does not establish that the task-specific data is correct. The retired workbench remains unavailable.
+固定按钮的目标和参照能在当前截图中唯一对应时，跨次运行可以使用不同大小的窗口。点击后的局部结果也在当前截图中核对；多个匹配、结果消失或布局变化超出该步骤支持的范围时，查看原运行的证据再决定下一步。本次定位后、实际点击前若窗口又变化，必须根据新截图定位。
+
+A saved button and its anchor can be matched in a differently sized window when the current screenshot identifies both uniquely. Local result checks also use the current image. If a match is missing or ambiguous, inspect the original run. If the window changes between locating a target and sending input, locate it again on a fresh capture.
+
+本分支支持用真实鼠标拖选数据。先用原会话的 capture 读取整窗截图，在原图确定首尾单元格的内部位置，再提交 step 的 drag 操作并带上原请求 ID、截图 ID 和 SHA-256。检查返回图中的选区，再运行固定功能。英文 Excel 实例见[从示范、试运行到换表复用](docs/verification/ENGLISH_EXCEL_FUNCTION_MEMORY_20261202.md)。
+
+For a range selection, read the original full-window capture, then submit a drag step with window-pixel start and end points plus source_request_id, source_capture_id and source_sha256. Inspect the selected range in the after image before running the saved function. The agent chooses the range for each task.
+
+This source-only branch separates Agent preparation, fixed UI execution and Agent business verification. Query/compile through `instant_memory`, submit its command through the existing execution path, and inspect the original outcome and evidence. The Agent checks the data and business result after each fixed sequence. Use the [Function Learning Studio](docs/development/FUNCTION_LEARNING_STUDIO.md) to inspect the recorded steps.
 
 ## 2026-10-28 执行 0.1.11 / Execution 0.1.11
 

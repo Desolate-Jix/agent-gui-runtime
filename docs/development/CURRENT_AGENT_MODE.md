@@ -71,7 +71,25 @@ Results include a top-level `status` and a `current_agent` session snapshot with
 
 Pending transport results are read using their original request ID. A wait expiry is not cancellation or proof that input did not occur. Never resend input to extend a wait. Unknown input cannot be replayed. Following navigation, scrolling or a layout change, use a new screenshot rather than reusing coordinates.
 
-The new adapter's input entry is the managed basic-click workflow. Compatible low-level messages are limited to `discover`, `select`, `capture`, `read_text` and `instant_status`/`instant_result`/`instant_image`; `select` requires action permission and an idle or already-verified action. Local `read_text` retains its own OCR dependency; it is not a replacement for the main agent reading the image. Other low-level input, raw grounding/control or plan messages are rejected rather than forwarded around the managed workflow. Existing commands remain available through their original explicit route; that does not add them to this adapter's supported set.
+The adapter supports the managed basic-click workflow and the source-only capture-bound drag described below. Compatible low-level messages are limited to `discover`, `select`, `capture`, `read_text` and `instant_status`/`instant_result`/`instant_image`; `select` requires action permission and an idle or already-verified action. Local `read_text` retains its own OCR dependency; it is not a replacement for the main agent reading the image. Other low-level input, raw grounding/control or plan messages are rejected rather than forwarded around the managed workflow. Existing commands remain available through their original explicit route; that does not add them to this adapter's supported set.
+
+## Visible endpoint drag (new source capability)
+
+This addition does not establish drag support in the historical 0.1.7 installer. First capture the selected window on the same connection and actually read the returned original PNG:
+
+```jsonl
+{"request_id":"drag-before-1","command":{"kind":"capture"}}
+```
+
+Copy `observation.capture_id` and `observation.sha256` from that receipt. Select two visible endpoints in original window pixels and replace the placeholders with the exact original values:
+
+```jsonl
+{"action":"agent_prepare","request_id":"drag-1","command":{"kind":"step","operation":"drag","request":{"start":{"x":100,"y":120},"end":{"x":300,"y":120},"source_request_id":"drag-before-1","source_capture_id":"<original-capture-id>","source_sha256":"<original-sha256>","duration_ms":500}}}
+```
+
+Only a fully visible, full-window capture from this session's `capture` or `select` receipt, less than 180 seconds old, is accepted. Runtime rechecks the original PNG hash, window identity, geometry and both endpoint regions, then reserves the source capture once before input. Every later intentional drag needs a fresh capture. Drag returns its original direct action receipt without `agent_resolve` or `agent_continue`. Use `agent_status` to read a pending original receipt, inspect the original after image, then call `agent_verify` using the evidence bindings above. Partial or unknown input remains unresolved and cannot be replayed under another ID; cancellation during synchronous dispatch does not undo input already sent.
+
+The adapter retains `--allow-actions`, `--client-image-transport supported` and `--client-current-vision supported`. Direct MCP wraps the same `command` in `instant_run` and retains the server's `--enable-local-input` gate and existing manual-coordinate contract. That route does not invoke recognition or establish the caller's visual capability.
 
 ## Capability matrix
 
@@ -80,6 +98,7 @@ This table separates code contracts, adapter scope and acceptance. “Offline”
 | Capability | Existing lower-level protocol | New current-agent adapter | Offline check scope | New adapter live check |
 | --- | --- | --- | --- | --- |
 | Click | `step/execute_recognition_plan`, agent grounding and explicit original-command continuation | Supported basic click loop; original image → resolve → continue → caller judgment | Capability admission, request/capture/image binding, state and no-replay checks | Source: 20 live 7-Zip steps on one connection; installed: five Calculator clicks passed |
+| Drag (new source) | `step/drag`, bound to an original same-session capture and two endpoints, using the original input owner and gates | `agent_prepare` → original receipt/after image → `agent_verify` | Original image, identity, geometry, freshness, permission, single consumption, partial input and original-ID reads | This adapter was not live-tested; historical click/installed acceptance does not apply |
 | Key press | `step/press_key`, with maintained key/request and target gates | Not exposed as managed input | Existing contract inspected; not adapter acceptance | Not run |
 | Scroll | `step/scroll`, with current target/input gates | Not exposed as managed input | Existing contract inspected; not adapter acceptance | Not run |
 | Replace text | Explicit `step/type_text` or compatible native/legacy `input_sequence` with clearing and result checks | Not exposed as managed input | Existing request/default-route contracts inspected | Not run |

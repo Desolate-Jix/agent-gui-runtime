@@ -1,0 +1,97 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1600 900" width="1600" height="900" lang="en" role="img" aria-labelledby="title desc"><title id="title">Learning mode</title><desc id="desc">A human demonstration or successful agent run becomes a reviewed revision. A real trial precedes enablement. A later task supplies fresh data and checks the business outcome.</desc><defs>
+<marker id="flow" markerWidth="9" markerHeight="9" refX="8" refY="4.5" orient="auto" markerUnits="userSpaceOnUse"><path d="M0 0 L9 4.5 L0 9 Z" fill="#49666d"/></marker>
+<marker id="warn" markerWidth="9" markerHeight="9" refX="8" refY="4.5" orient="auto" markerUnits="userSpaceOnUse"><path d="M0 0 L9 4.5 L0 9 Z" fill="#94571f"/></marker>
+</defs><style>text{font-family:"Segoe UI","Microsoft YaHei","Noto Sans CJK SC",Arial,sans-serif}</style>
+<rect x="0" y="0" width="1600" height="900" rx="0" fill="#fafbf8" stroke="none" stroke-width="1.6"/>
+<rect x="0" y="0" width="1600" height="125" rx="0" fill="#133d3b" stroke="none" stroke-width="1.6"/>
+<text x="52" y="34" font-size="18" fill="#b8d9cf" font-weight="650" text-anchor="start" >AGENT REVIEW INSTANT</text>
+<text x="52" y="96" font-size="54" fill="#ffffff" font-weight="650" text-anchor="start" >Learning mode</text>
+<text x="1547" y="34" font-size="18" fill="#b8d9cf" font-weight="500" text-anchor="end">Workbench or agent → Function library → Execution queue</text>
+<text x="1547" y="85" font-size="27" fill="#e4f3eb" font-weight="450" text-anchor="end" >From a demonstration to a reusable function</text>
+<text x="56" y="162" font-size="19" fill="#315866" font-weight="650" text-anchor="start" >Teach a function</text>
+<g data-card="true" data-x="56" data-y="181" data-w="320" data-h="91">
+<rect x="56" y="181" width="320" height="91" rx="13" fill="#f6f3fc" stroke="#bcb0d2" stroke-width="1.6"/>
+<text x="72" y="201" font-size="14" fill="#675481" font-weight="650" text-anchor="start" >HUMAN DEMONSTRATION</text>
+<text x="72" y="229" font-size="23" fill="#172f3b" font-weight="640" text-anchor="start" >Record in the workbench</text>
+<text x="72" y="254" font-size="17" fill="#324957" font-weight="400" text-anchor="start" >Record, use the app, then stop.</text>
+</g>
+<g data-card="true" data-x="56" data-y="297" data-w="320" data-h="91">
+<rect x="56" y="297" width="320" height="91" rx="13" fill="#f0f8f4" stroke="#99bbad" stroke-width="1.6"/>
+<text x="72" y="317" font-size="14" fill="#225f4c" font-weight="650" text-anchor="start" >AGENT DEMONSTRATION</text>
+<text x="72" y="345" font-size="23" fill="#172f3b" font-weight="640" text-anchor="start" >Import successful actions</text>
+<text x="72" y="370" font-size="17" fill="#324957" font-weight="400" text-anchor="start" >Use the original action receipts.</text>
+</g>
+<path d="M 377 226 H 418 V 284" fill="none" stroke="#49666d" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" />
+<path d="M 377 342 H 418 V 284" fill="none" stroke="#49666d" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" />
+<path d="M 418 284 L 473 284" fill="none" stroke="#49666d" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#flow)"/>
+<g data-card="true" data-x="475" data-y="211" data-w="302" data-h="145">
+<rect x="475" y="211" width="302" height="145" rx="13" fill="#f6f3fc" stroke="#bcb0d2" stroke-width="1.6"/>
+<text x="492" y="235" font-size="14" fill="#675481" font-weight="650" text-anchor="start" >AGENT + WORKBENCH</text>
+<text x="492" y="265" font-size="24" fill="#172f3b" font-weight="640" text-anchor="start" >Save a revision</text>
+<text x="492" y="292" font-size="18" fill="#324957" font-weight="400" text-anchor="start" >Keep stable UI steps, targets,</text>
+<text x="492" y="314" font-size="18" fill="#324957" font-weight="400" text-anchor="start" >anchors and before/after images.</text>
+<text x="492" y="336" font-size="18" fill="#324957" font-weight="400" text-anchor="start" >Keep variable data in the task.</text>
+</g>
+<g data-card="true" data-x="857" data-y="211" data-w="306" data-h="145">
+<rect x="857" y="211" width="306" height="145" rx="13" fill="#f1f6fc" stroke="#a3b9ce" stroke-width="1.6"/>
+<text x="874" y="235" font-size="14" fill="#335c7c" font-weight="650" text-anchor="start" >REVIEWER + RUNTIME</text>
+<text x="874" y="265" font-size="24" fill="#172f3b" font-weight="640" text-anchor="start" >Review and trial</text>
+<text x="874" y="292" font-size="18" fill="#324957" font-weight="400" text-anchor="start" >Review the draft. Prepare fresh</text>
+<text x="874" y="314" font-size="18" fill="#324957" font-weight="400" text-anchor="start" >task data and run this revision</text>
+<text x="874" y="336" font-size="18" fill="#324957" font-weight="400" text-anchor="start" >in the target app. Check the result.</text>
+</g>
+<g data-card="true" data-x="1242" data-y="211" data-w="301" data-h="145">
+<rect x="1242" y="211" width="301" height="145" rx="13" fill="#f6f3fc" stroke="#bcb0d2" stroke-width="1.6"/>
+<text x="1259" y="235" font-size="14" fill="#675481" font-weight="650" text-anchor="start" >USER OR AGENT</text>
+<text x="1259" y="265" font-size="24" fill="#172f3b" font-weight="640" text-anchor="start" >Enable this revision</text>
+<text x="1259" y="292" font-size="18" fill="#324957" font-weight="400" text-anchor="start" >Enable the revision that passed.</text>
+<text x="1259" y="314" font-size="18" fill="#324957" font-weight="400" text-anchor="start" >Edits create a new draft.</text>
+</g>
+<path d="M 778 284 L 855 284" fill="none" stroke="#49666d" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#flow)"/>
+<path d="M 1164 284 L 1240 284" fill="none" stroke="#49666d" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#flow)"/>
+<text x="1202" y="267" font-size="17" fill="#385563" font-weight="600" text-anchor="middle" >Pass</text>
+<path d="M 1009 358 V 401 H 626 V 358" fill="none" stroke="#94571f" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="6 5" marker-end="url(#warn)"/>
+<text x="817" y="390" font-size="17" fill="#385563" font-weight="600" text-anchor="middle" >Trial failed · revise the draft</text>
+<path d="M 1391 357 V 443 H 608 V 521" fill="none" stroke="#49666d" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#flow)"/>
+<rect x="761" y="427" width="255" height="30" rx="8" fill="#fafbf8" stroke="none" stroke-width="1.6"/>
+<text x="889" y="448" font-size="17" fill="#385563" font-weight="600" text-anchor="middle" >Enabled for later tasks</text>
+<text x="56" y="493" font-size="19" fill="#315866" font-weight="650" text-anchor="start" >Reuse it on new data</text>
+<g data-card="true" data-x="56" data-y="524" data-w="305" data-h="143">
+<rect x="56" y="524" width="305" height="143" rx="13" fill="#f0f8f4" stroke="#99bbad" stroke-width="1.6"/>
+<text x="73" y="548" font-size="14" fill="#225f4c" font-weight="650" text-anchor="start" >MAIN AGENT</text>
+<text x="73" y="581" font-size="24" fill="#172f3b" font-weight="640" text-anchor="start" >Prepare the new task</text>
+<text x="73" y="611" font-size="18" fill="#324957" font-weight="400" text-anchor="start" >Choose the current window, data,</text>
+<text x="73" y="633" font-size="18" fill="#324957" font-weight="400" text-anchor="start" >selection and parameter values.</text>
+</g>
+<g data-card="true" data-x="455" data-y="524" data-w="305" data-h="143">
+<rect x="455" y="524" width="305" height="143" rx="13" fill="#f1f6fc" stroke="#a3b9ce" stroke-width="1.6"/>
+<text x="472" y="548" font-size="14" fill="#335c7c" font-weight="650" text-anchor="start" >RUNTIME</text>
+<text x="472" y="581" font-size="22.8" fill="#172f3b" font-weight="640" text-anchor="start" >Load the saved function</text>
+<text x="472" y="611" font-size="18" fill="#324957" font-weight="400" text-anchor="start" >Compile the enabled revision and</text>
+<text x="472" y="633" font-size="18" fill="#324957" font-weight="400" text-anchor="start" >submit it to the execution queue.</text>
+</g>
+<g data-card="true" data-x="854" data-y="524" data-w="310" data-h="143">
+<rect x="854" y="524" width="310" height="143" rx="13" fill="#f1f6fc" stroke="#a3b9ce" stroke-width="1.6"/>
+<text x="871" y="548" font-size="14" fill="#335c7c" font-weight="650" text-anchor="start" >RUNTIME</text>
+<text x="871" y="581" font-size="24" fill="#172f3b" font-weight="640" text-anchor="start" >Match, act and check</text>
+<text x="871" y="611" font-size="18" fill="#324957" font-weight="400" text-anchor="start" >For each fixed step, match the</text>
+<text x="871" y="633" font-size="18" fill="#324957" font-weight="400" text-anchor="start" >control in a fresh image, act once</text>
+<text x="871" y="655" font-size="18" fill="#324957" font-weight="400" text-anchor="start" >and check the outcome.</text>
+</g>
+<g data-card="true" data-x="1240" data-y="524" data-w="303" data-h="143">
+<rect x="1240" y="524" width="303" height="143" rx="13" fill="#f0f8f4" stroke="#99bbad" stroke-width="1.6"/>
+<text x="1257" y="548" font-size="14" fill="#225f4c" font-weight="650" text-anchor="start" >MAIN AGENT</text>
+<text x="1257" y="581" font-size="24" fill="#172f3b" font-weight="640" text-anchor="start" >Verify the new result</text>
+<text x="1257" y="611" font-size="18" fill="#324957" font-weight="400" text-anchor="start" >Inspect the final evidence against</text>
+<text x="1257" y="633" font-size="18" fill="#324957" font-weight="400" text-anchor="start" >today’s data and user goal.</text>
+</g>
+<path d="M 362 595 L 453 595" fill="none" stroke="#49666d" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#flow)"/>
+<path d="M 761 595 L 852 595" fill="none" stroke="#49666d" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#flow)"/>
+<path d="M 1165 595 L 1238 595" fill="none" stroke="#49666d" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#flow)"/>
+<text x="1202" y="577" font-size="17" fill="#385563" font-weight="600" text-anchor="middle" >Done</text>
+<path d="M 1010 668 V 711" fill="none" stroke="#94571f" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="6 5" marker-end="url(#warn)"/>
+<rect x="56" y="713" width="1487" height="103" rx="13" fill="#fff6e8" stroke="#d6b47f" stroke-width="1.6"/>
+<text x="78" y="750" font-size="25" fill="#805025" font-weight="620" text-anchor="start" >If the target is missing, ambiguous or the result cannot be verified</text>
+<text x="78" y="787" font-size="20" fill="#324957" font-weight="400" text-anchor="start" >Pause and return the receipt and image to the original agent. Continue the original run when permitted, cancel, or revise the affected step.</text>
+<text x="56" y="861" font-size="20" fill="#344f59" font-weight="500" text-anchor="start" >Current development branch  ·  One saved function runs in one bound window. Reuse depends on recognizing the control in its current layout.</text>
+</svg>

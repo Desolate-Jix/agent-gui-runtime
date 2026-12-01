@@ -1,4 +1,6 @@
-Execution **0.1.11** fixes release of an HTTP owner that has never attempted Runtime start, while retaining cleanup gates for started or uncertain sessions. [Release scope and validation](docs/releases/EXECUTION_0111_20261028.md). Amadeus **extension 0.0.9** introduces clearer, user-facing descriptions; [extension release notes](docs/releases/AMADEUS_CONNECTOR_009_20261106.md). Store approval is separate from release availability. [Affected-installation recovery](docs/RUNTIME_018_SETTLEMENT_RECOVERY.md). Learning stays paused; see [archive notes](docs/LEARNING_PAUSED.md).
+**Function memory development branch.** An Agent can learn a fixed menu sequence in Excel and reuse it on a new selection. See the [English Excel trial and timings](docs/verification/ENGLISH_EXCEL_FUNCTION_MEMORY_20261202.md) and [execution and learning workflows in English and Chinese](docs/development/runtime-workflows/README.md).
+
+The installation instructions below cover execution **0.1.11** and Amadeus **extension 0.0.9**. Function Learning Studio currently runs from this source branch. [Execution release](docs/releases/EXECUTION_0111_20261028.md) · [Extension release](docs/releases/AMADEUS_CONNECTOR_009_20261106.md) · [Installation recovery](docs/RUNTIME_018_SETTLEMENT_RECOVERY.md).
 
 <div align="center">
 

@@ -71,7 +71,25 @@
 
 传输结果为 pending 时读取原请求 ID。等待到期不等于取消，也不证明未输入；不得重发输入延长等待，未知输入不得重放。页面导航、滚动或布局变化后，应使用新截图，不复用坐标。
 
-新适配层的输入入口限定为受管理的基础点击流程。兼容的底层消息仅有 `discover`、`select`、`capture`、`read_text` 与 `instant_status`／`instant_result`／`instant_image`；`select` 要求动作权限，且仅限空闲或已核验的动作阶段。本地 `read_text` 仍有自己的 OCR 依赖，不能替代主 Agent 实际读取原图。其他底层输入、原始定位／控制或计划消息会被拒绝，不会绕过流程转发。既有命令仍可通过原来的明确路线使用，不表示它们已进入新适配层支持范围。
+适配层的输入入口为受管理的基础点击流程，以及下述源码新增的原图绑定拖动。兼容的底层消息仅有 `discover`、`select`、`capture`、`read_text` 与 `instant_status`／`instant_result`／`instant_image`；`select` 要求动作权限，且仅限空闲或已核验的动作阶段。本地 `read_text` 仍有自己的 OCR 依赖，不能替代主 Agent 实际读取原图。其他底层输入、原始定位／控制或计划消息会被拒绝，不会绕过流程转发。既有命令仍可通过原来的明确路线使用，不表示它们已进入新适配层支持范围。
+
+## 原图端点拖动（新增源码）
+
+本节为源码新增功能，不表示上述 0.1.7 安装版包含拖动。先在已选择窗口的同一连接内获取并实际读取原图：
+
+```jsonl
+{"request_id":"drag-before-1","command":{"kind":"capture"}}
+```
+
+从该原回执复制 `observation.capture_id`、`observation.sha256`；根据原图填写两个可见端点。以下占位符必须替换为本次原值：
+
+```jsonl
+{"action":"agent_prepare","request_id":"drag-1","command":{"kind":"step","operation":"drag","request":{"start":{"x":100,"y":120},"end":{"x":300,"y":120},"source_request_id":"drag-before-1","source_capture_id":"<original-capture-id>","source_sha256":"<original-sha256>","duration_ms":500}}}
+```
+
+坐标为当前窗口原图像素。仅接受本会话 `capture`／`select` 的完整可见原图，期限 180 秒；Runtime 复核原 PNG 摘要、窗口身份、几何和两端区域，并在输入前单次占用该截图。任何后续有意拖动均需新截图。拖动直接返回原动作回执，不经过 `agent_resolve`／`agent_continue`；等待时通过 `agent_status` 回读原请求，之后读取原后图并按上述规则 `agent_verify`。未知或部分输入保持原事实，不换 ID 重放；同步派发期间的取消不能承诺撤销已发生输入。
+
+适配层仍要求 `--allow-actions`、`--client-image-transport supported`、`--client-current-vision supported`。直接 MCP 使用 `instant_run` 包装相同 `command`，沿用 `--enable-local-input` 和其他手工坐标步骤的输入门禁；该路线不调用识别、不代替调用方声明或证明识图能力。
 
 ## 能力矩阵
 
@@ -80,6 +98,7 @@
 | 能力 | 现有底层协议 | 新当前 Agent 适配层 | 离线检查范围 | 新适配层实机 |
 | --- | --- | --- | --- | --- |
 | 点击 | `step/execute_recognition_plan`、Agent 定位及原命令明确续行 | 支持基础点击闭环：原图→resolve→continue→调用方判断 | 能力准入，请求／截图／图像绑定，状态与防重放检查 | 源码：7-Zip 同连接 20 步；安装态：计算器五次点击均通过 |
+| 拖动（新增源码） | `step/drag`，绑定本会话原图与两个端点，复用原输入所有者与门禁 | `agent_prepare` → 原回执／后图 → `agent_verify` | 原图、身份、几何、新鲜度、输入权限、单次占用、部分输入及原 ID 回读 | 此适配层未实测；不沿用历史点击或安装态结论 |
 | 按键 | `step/press_key`，保留既有按键／请求合同及目标门禁 | 未提供受管理输入入口 | 核对既有合同，不算适配层验收 | 未跑 |
 | 滚动 | `step/scroll`，保留当前目标与输入门禁 | 未提供受管理输入入口 | 核对既有合同，不算适配层验收 | 未跑 |
 | 文字替换 | 显式 `step/type_text`，或兼容的原生／legacy `input_sequence`，含清空与结果检查 | 未提供受管理输入入口 | 核对既有请求与默认路线合同 | 未跑 |

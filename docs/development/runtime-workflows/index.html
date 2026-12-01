@@ -1,0 +1,138 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>Runtime Workflows</title>
+  <style>
+    :root{color-scheme:light;--ink:#19352f;--muted:#566d65;--green:#1b604c;--line:#cbd9d0;--paper:#fff;--background:#f3f5f1}
+    *{box-sizing:border-box}
+    body{margin:0;background:var(--background);color:var(--ink);font:16px/1.5 system-ui,"Microsoft YaHei",sans-serif}
+    main{max-width:1720px;margin:auto;padding:22px 28px 26px}
+    header{display:flex;align-items:end;justify-content:space-between;gap:24px;margin-bottom:18px}
+    .eyebrow{margin:0 0 3px;color:var(--muted);font-size:12px;font-weight:700;letter-spacing:.1em}
+    h1{margin:0;font-size:clamp(25px,3vw,38px);line-height:1.15;letter-spacing:-.035em}
+    #intro{margin:7px 0 0;color:var(--muted);font-size:15px}
+    .controls{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;margin-bottom:16px}
+    .choices,.actions{display:flex;align-items:center;gap:9px;flex-wrap:wrap}
+    .group{display:inline-flex;gap:3px;padding:3px;border:1px solid var(--line);border-radius:10px;background:#e8eee7;min-width:max-content}
+    button,a{touch-action:manipulation}
+    button{font:inherit;font-weight:600;cursor:pointer;border:1px solid transparent;border-radius:7px;background:transparent;color:var(--ink);padding:8px 17px;min-height:40px;white-space:nowrap}
+    button[aria-pressed=true]{background:var(--green);color:#fff;box-shadow:0 1px 2px #19352f20}
+    a{color:var(--green);text-underline-offset:3px}
+    .actions{font-size:14px;gap:16px}
+    :focus-visible{outline:3px solid #d58a30;outline-offset:3px}
+    figure{margin:0;padding:12px;border:1px solid var(--line);border-radius:12px;background:var(--paper);box-shadow:0 4px 20px #17392a05}
+    #chart{display:block;width:100%;height:auto;max-height:calc(100vh - 238px);min-height:280px;object-fit:contain}
+    #loadError{margin:12px;padding:12px;border-left:3px solid #a35328;color:#733917;background:#fff3e8}
+    figure.detail{overflow:auto}figure.detail #chart{max-height:none;min-height:0;min-width:1300px}
+    #readerHint{margin:0 3px 10px;color:var(--muted);font-size:14px}
+    .presenter{display:grid;grid-template-columns:1fr 1fr;gap:28px;padding:17px 4px 0}
+    .presenter p{margin:0;font-size:14px;color:var(--muted)}
+    .presenter strong{color:var(--ink);font-weight:700;margin-right:6px}
+    footer{margin:16px 4px 0;font-size:12px;color:var(--muted)}
+    #sources{margin:13px 4px 0;color:var(--muted);font-size:13px}#sources p{margin:0 0 6px}#sources a{display:inline-block;margin:0 18px 4px 0}
+    [hidden]{display:none!important}
+    @media(min-width:1900px){body{font-size:18px}.presenter p,#intro{font-size:17px}.actions{font-size:16px}#chart{max-height:calc(100vh - 265px)}}
+    @media(max-width:700px){main{padding:16px 12px 22px}header{margin-bottom:16px}.controls{align-items:start}.choices{width:100%;gap:8px}.group{flex:1;justify-content:stretch}.group button{flex:1;padding:7px 10px}figure{padding:4px;border-radius:8px}#chart{min-height:0;max-height:none}.presenter{grid-template-columns:1fr;gap:10px;padding:14px 3px 0}.actions{gap:18px}}
+    @page{size:A4 landscape;margin:8mm}
+    @media print{body{background:#fff}main{padding:0;max-width:none}header,.controls,.presenter,footer,#loadError,#readerHint,#sources{display:none!important}figure,figure.detail{padding:0;border:0;border-radius:0;box-shadow:none;overflow:visible}#chart,figure.detail #chart{width:100%;height:auto;min-width:0;min-height:0;max-height:190mm;object-fit:contain}}
+  </style>
+</head>
+<body>
+<main>
+  <header>
+    <div><p class="eyebrow">AGENT GUI RUNTIME</p><h1 id="heading">Runtime Workflows</h1><p id="intro"></p></div>
+  </header>
+  <div class="controls">
+    <div class="choices">
+      <div class="group" id="modeGroup" role="group" aria-label="Workflow">
+        <button type="button" id="execution" aria-pressed="true">Execution</button>
+        <button type="button" id="learning" aria-pressed="false">Learning</button>
+      </div>
+      <div class="group" id="languageGroup" role="group" aria-label="Language">
+        <button type="button" id="en" aria-pressed="true" lang="en">English</button>
+        <button type="button" id="zh-CN" aria-pressed="false" lang="zh-CN">中文</button>
+      </div>
+      <div class="group" id="depthGroup" role="group" aria-label="Detail level">
+        <button type="button" id="overview" aria-pressed="true">Overview</button>
+        <button type="button" id="detail" aria-pressed="false">Technical flow</button>
+      </div>
+    </div>
+    <div class="actions"><a id="openSvg" target="_blank" rel="noopener">Open SVG ↗</a><a id="saveSvg" download>Save SVG</a><a href="#" id="printChart">Print</a></div>
+  </div>
+  <p id="readerHint" hidden></p>
+  <figure aria-labelledby="heading"><img id="chart" alt="Execution workflow"><p id="loadError" role="alert" hidden></p></figure>
+  <aside class="presenter" aria-label="Presenter cues"><p><strong id="cueLabel"></strong><span id="cue"></span></p><p><strong id="exampleLabel"></strong><span id="example"></span></p></aside>
+  <footer id="offline"></footer>
+  <div id="sources"><p id="sourceNote"></p><a id="historyExecution" target="_blank" rel="noopener"></a><a id="historyLayers" target="_blank" rel="noopener"></a></div>
+</main>
+<script>
+  "use strict";
+  const svgFolder = "./";
+  const copy = {
+    en: {
+      title:"Runtime Workflows", intro:"Choose execution or function memory, then an overview or the connected technical flow.",
+      execution:"Execution", learning:"Learning", modes:"Workflow", languages:"Language", open:"Open SVG ↗", save:"Save SVG", print:"Print",
+      cueLabel:"Explain", exampleLabel:"Example", cues:"Reading notes", offline:"Offline viewer · Open the SVG to zoom. Keep the SVG files with this page.",
+      overview:"Overview",detail:"Technical flow",depths:"Detail level",reader:"Technical flow: scroll down to follow all stages. On small screens, pan across the chart or open the SVG to zoom.",
+      sourceNote:"Current execution contracts and the experimental function-memory source branch are shown above. These earlier diagrams retain their original historical scope:",
+      historyExecution:"2026-10 execution flow · README 61bd8dad ↗",historyLayers:"2026-05 layer map · SVG 7d5e3773 ↗",
+      error:"The diagram could not be loaded. Keep the overview and technical SVG files in the expected folder, or use the SVG link to check its location.",
+      paths:{
+        execution:{alt:"Execution workflow: prepare, observe, locate, authorize, act and inspect the result.",cue:"The agent decides what to do; the runtime grounds the target, checks input gates, and returns evidence for the next decision.",example:"In Excel, the agent prepares the table, applies a filter, then checks the visible result before continuing."},
+        learning:{alt:"Learning workflow: record a stable function, review it, run a trial and reuse it with fresh task data.",cue:"Memory stores stable software steps. The agent prepares variable data and the selection, then checks the business result.",example:"Reuse chart menu steps on another worksheet after a successful trial; the agent still prepares the chart data."}
+      }
+    },
+    "zh-CN": {
+      title:"Runtime 工作流程", intro:"选择执行或功能记忆，再查看概览或具有完整连线的技术流程。",
+      execution:"执行模式", learning:"学习模式", modes:"选择流程", languages:"选择语言", open:"单独打开 SVG ↗", save:"保存 SVG", print:"打印",
+      cueLabel:"讲解要点", exampleLabel:"示例", cues:"阅读提示", offline:"离线查看页 · 单独打开 SVG 可放大阅读；请保留配套 SVG 文件。",
+      overview:"概览",detail:"技术详图",depths:"详细程度",reader:"技术详图可向下滚动查看所有阶段；小屏幕可横向平移，或单独打开 SVG 放大阅读。",
+      sourceNote:"上图展示当前执行合同及功能记忆实验源码分支。以下旧图保留当时的历史范围：",
+      historyExecution:"2026-10 执行图 · README 61bd8dad ↗",historyLayers:"2026-05 分层图 · SVG 7d5e3773 ↗",
+      error:"无法加载流程图。请保留指定文件夹中的概览与技术 SVG，或通过 SVG 链接检查文件位置。",
+      paths:{
+        execution:{alt:"执行流程：准备任务、观察桌面、定位目标、检查授权、执行动作并核对结果。",cue:"Agent 判断任务；Runtime 定位界面目标、检查输入门禁，并返回证据供下一步判断。",example:"在 Excel 中，由 Agent 准备表格、执行筛选，再确认可见结果后继续。"},
+        learning:{alt:"学习流程：记录稳定功能、审阅、试运行，再使用新的任务数据复用。",cue:"记忆只保存稳定的软件步骤。可变数据、选区准备与业务结果核验由 Agent 负责。",example:"先试运行作图功能，再换一张表复用菜单步骤；作图数据仍由 Agent 准备。"}
+      }
+    }
+  };
+  const $ = id => document.getElementById(id);
+  let mode = "execution", language = "en", depth = "overview";
+  function render() {
+    const m=copy[language], p=m.paths[mode], filename=mode+(depth==="detail"?"-detail":"")+"-"+language+".svg", file=svgFolder+filename;
+    document.documentElement.lang=language; document.title=m.title+" · "+m[mode];
+    for(const [id,key] of [["heading","title"],["intro","intro"],["execution","execution"],["learning","learning"],["overview","overview"],["detail","detail"],["readerHint","reader"],["sourceNote","sourceNote"],["historyExecution","historyExecution"],["historyLayers","historyLayers"],["openSvg","open"],["saveSvg","save"],["printChart","print"],["cueLabel","cueLabel"],["exampleLabel","exampleLabel"],["offline","offline"]]) $(id).textContent=m[key];
+    $("modeGroup").setAttribute("aria-label",m.modes); $("languageGroup").setAttribute("aria-label",m.languages); document.querySelector(".presenter").setAttribute("aria-label",m.cues);
+    $("depthGroup").setAttribute("aria-label",m.depths);
+    document.querySelector("figure").classList.toggle("detail",depth==="detail"); $("readerHint").hidden=depth!=="detail";
+    for(const name of ["execution","learning"]) $(name).setAttribute("aria-pressed",String(name===mode));
+    for(const name of ["en","zh-CN"]) $(name).setAttribute("aria-pressed",String(name===language));
+    for(const name of ["overview","detail"]) $(name).setAttribute("aria-pressed",String(name===depth));
+    $("cue").textContent=p.cue; $("example").textContent=p.example;
+    $("openSvg").href=file; $("saveSvg").href=file; $("saveSvg").download=filename;
+    $("historyExecution").href="https://github.com/Desolate-Jix/agent-gui-runtime/blob/61bd8dad0e133e19f8c6e0da152b25258bd3954e/README.md#L29-L48";
+    $("historyLayers").href="https://github.com/Desolate-Jix/agent-gui-runtime/blob/7d5e3773d1f03468393a84c9444c8b4eda6913c0/docs/gui-agent-runtime-layer-map.svg";
+    $("loadError").textContent=m.error; $("loadError").hidden=true;
+    $("chart").alt=p.alt; $("chart").src=file;
+  }
+  function readHash() {
+    const match=/^#(execution|learning)-(detail-)?(en|zh-CN)$/.exec(location.hash);
+    mode=match?match[1]:"execution"; depth=match?.[2]?"detail":"overview"; language=match?match[3]:"en"; render();
+  }
+  function choose(nextMode,nextLanguage,nextDepth=depth) {
+    mode=nextMode; language=nextLanguage; depth=nextDepth; const hash="#"+mode+(depth==="detail"?"-detail":"")+"-"+language;
+    if(location.hash===hash) render(); else location.hash=hash;
+  }
+  for(const name of ["execution","learning"]) $(name).onclick=()=>choose(name,language);
+  for(const name of ["en","zh-CN"]) $(name).onclick=()=>choose(mode,name);
+  for(const name of ["overview","detail"]) $(name).onclick=()=>choose(mode,language,name);
+  $("chart").onerror=()=>{$("loadError").hidden=false;};
+  $("chart").onload=()=>{$("loadError").hidden=true;};
+  $("printChart").onclick=event=>{event.preventDefault();window.print();};
+  window.addEventListener("hashchange",readHash);
+  readHash();
+</script>
+</body>
+</html>

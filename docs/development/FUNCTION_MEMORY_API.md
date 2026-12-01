@@ -59,8 +59,9 @@ instant_run(request_id="chart-trial-001", command=compiled["start_command"])
 ## 支持范围
 
 - 一条记忆编译为同一目标窗口内的显式线性 `task_plan.v3`。运行绑定窗口句柄、进程及其出生身份；点击支持管理器确认属于该窗口的前台弹出菜单，仍核对当前点位和遮挡。没有自动跨窗口、独立模态窗口迁移或分支编排；键盘和输入序列不因此放宽前台要求。
-- 模板面向相同显示比例与受支持布局。结果图检查要求与参考图相同像素尺寸及窗口几何尺寸；不提供任意窗口大小、DPI 或缩放泛化。移动窗口不等于允许改变布局。
+- 模板面向相同显示比例与受支持布局。窗口大小可以改变：固定按钮及其参照需要在当前截图中唯一命中。核验局部结果时，当前整窗截图须与当前窗口尺寸一致；若和示范时尺寸不同，搜索区每轴最多扩展一个模板宽或高。重复匹配、控件折叠或 DPI 改变导致无可靠命中时，交回 Agent 查看。
 - `target_memory` 点击使用当前截图中的模板和上下文锚点，不重放旧屏幕坐标。带 `target_memory` 的 `input_sequence` 仍走 **legacy 输入流程**，保留 UIA 焦点／字段值核对等既有要求；字段不可读或只完成部分输入时不能据图像相似直接宣称成功。
+- 最终完整字段读回只对 CRLF／LF 换行编码做等价比较；空格、空行、末尾换行、孤立 CR 和实际文字不能忽略。`input_check.comparison` 记录比较策略、原期望／实际摘要与换行编码位置，原 `field_reads` 的值摘要、长度和选择偏移保持不变。插入选区先按原偏移拼出完整期望值，再做末次比较；旧的摘要证明和历史失败不会因此被追溯重判。
 - 目前不能宣称完整 Excel `create_table` 功能可自动完成：同一功能中的独立创建表格模态窗口迁移尚未实现。对话框关闭、颜色变化或筛选箭头本身也不能证明指定区域已正确建表。
 
 ## 准备阶段与原 Main 审核续行
@@ -145,7 +146,7 @@ C = instant_memory(request={
 })
 ```
 
-目标和锚点来自原前图；`after_bbox` 来自原后图。应选择能区分当前界面的稳定上下文锚点，避免将动态参数文字当成模板。`application` 可选，提供时必须与原绑定应用一致。原操作仅支持受支持的点击或已完成 `input_sequence`；原截图及回执缺失、篡改、窗口绑定不一致或纹理不足会拒绝生成候选。
+目标和锚点来自原前图；`after_bbox` 来自原后图。应选择能区分当前界面的稳定上下文锚点，避免将动态参数文字当成模板。目标框和锚点框完全相同时，在该候选落盘前拒绝；部分重叠但不同的框不因此被拒绝，实际组合仍需验证。`application` 可选，提供时必须与原绑定应用一致。原操作仅支持受支持的点击或已完成 `input_sequence`；原截图及回执缺失、篡改、窗口绑定不一致或纹理不足会拒绝生成候选。
 
 `C` 返回 `step`、`application`、`parameters` 和原图／模板来源，状态为草稿。省略 `after_bbox` 时返回的 `unresolved_items` 包含 `completion_condition_required`；必须补上适当的结果及最终完成条件，不能把候选生成当成任务成功。
 
@@ -193,6 +194,72 @@ instant_memory(request={"action": "disable", "memory_id": "open-record-panel",
 
 上述 v1 示例的编译结果自动携带 `function_memory_binding.v1` 的记忆 ID、修订摘要与模式；直接使用完整 `start_command`。普通调用方 `task_plan.v3` 仍不接受裸 `target_memory` 或 `image_check`，自行加绑定字段也不能代替宿主目录的重新编译认证。
 
+## 从多条原回执生成草稿
+
+2026-11-16 新增的 `propose_sequence` 仅整理本会话已有的成功操作，不启动录制器、不派发输入、不保存或启用目录修订。调用方选择固定功能的步骤及顺序；准备数据、修正误点等动作应排除在该列表外。每个来源仍经过 `propose_step` 的原图、原回执和输入事实检查。
+
+```python
+draft = instant_memory(request={
+    "action": "propose_sequence",
+    "memory_id": "excel-insert-line-chart-from-selection",
+    "title": "从当前选区插入标准二维折线图",
+    "goal": "固定菜单操作完成，图表界面完成条件成立。",
+    "function_contract": function_contract,  # 使用上文 v2 合同
+    "steps": [
+        {"execution_request_id": original_id,
+         "step_id": step_id,
+         "target_bbox": target_box, "anchor_bbox": anchor_box,
+         "after_bbox": after_box}
+        for original_id, step_id, target_box, anchor_box, after_box in reviewed_sources
+    ]
+})
+saved = instant_memory(request={"action": "save", "definition": draft["definition"]})
+```
+
+`reviewed_sources` 的 ID 和框必须来自本会话真实原操作；这里没有给出可直接运行的示例资产。所有来源的应用元数据须与现有后端要求一样精确一致，窗口句柄、PID 和进程出生时间也须一致；跨应用、跨窗口或同 HWND 的不同进程不能组合。重复原 ID、重复 `step_id` 拒绝。省略 `step_id` 时按列表顺序生成 `step-1`、`step-2` 等，没有新增固定步数上限，现有请求大小限制仍适用。
+
+输入动作可在该行指定 `parameter_name`，默认使用 `text_1`、`text_2` 等行序号名称，避免多个字段意外共用一份文字；重名拒绝。示范的实际文字留在原回执，不复制到草稿参数默认值。后续 `compile.inputs` 必须提供每个字段的本次值，`prepared_context` 不替代这些动作参数。Studio 的动作字符串参数支持多行输入，提交时保留 `\n` 和空行，不按行拆成多个参数。
+
+返回 `definition`、逐步 `sources`、原候选 `candidates`、`unresolved_items` 和线性 `graph`。图中的边仅表示调用方选择的步骤顺序，不证明它们在当前界面上可连续完成。缺少某步 `after_bbox` 会保留缺口；末步缺少图像条件时，整体完成条件使用调用方明确给出的 `goal` 交主 Agent 审核，不自动推导图像成功条件。保存之后仍须审核、真实试运行和启用。
+
+## 编辑已保存的图像步骤
+
+新 `read_step_edit`／`propose_step_edit` 使用当前目录中指定修订的 `target_recipe.v1` 图像资产，补齐旧 UIA 目标编辑服务不能处理该类型的缺口。原会话已结束或原会话图片不可用时，完整的库内归档仍可用于编辑。
+
+```python
+binding = {"memory_id": saved["memory"]["memory_id"],
+           "revision_sha256": saved["memory"]["revision_sha256"],
+           "step_id": step_id}
+context = instant_memory(request={"action": "read_step_edit", **binding})
+proposal = instant_memory(request={
+    "action": "propose_step_edit", **binding,
+    "target_bbox": revised_target_box, "anchor_bbox": revised_anchor_box,
+    "after_bbox": revised_after_box
+})
+edited = instant_memory(request={
+    "action": "save", "definition": proposal["definition"],
+    "parent_revision_sha256": proposal["base_memory"]["revision_sha256"]
+})
+```
+
+- `read_step_edit` 只读原存档上下文；修订摘要必须明确提供，不能用空值表示“最新”。框坐标仍是原图像素，不是裁剪预览中的坐标。
+- `propose_step_edit` 修改前图框时持久化派生的界面内容修订、模板和目标引用，必要时推进该界面的内容 head，但不写功能目录、不审核或启用。只改后图时沿用原目标引用与前图模板，`assets_persisted:false`，不推进 head。旧原图、固定内容版本、目标引用、功能修订及运行记录保留。调用 `save` 时仍核对目录父修订；发生并发编辑不能覆盖较新的修订。
+- 修改后的 `preview` 只来自原存档图，`live_trial:false`、`can_authorize_input:false`。除各模板结果外，`target_resolution` 使用原归档身份运行正式组合定位，报告目标与锚点组合是否命中、歧义或无效；缺少原截图身份时明确返回 `unavailable`。`archived_context_verified` 只指原图，`context_verified` 保持 `false`，不能用于当前输入。新定义是否能执行由重新审核和真实试运行确认。
+- `target_bbox` 和 `anchor_bbox` 必填；省略 `after_bbox` 保留原结果规则。显式空值拒绝。仅当原步骤已有图像核验时才可重框后图；末步核验与整体完成条件原本相同才同步更新，独立完成条件保留。
+- 未修改侧的模板保留原图像、裁剪及偏移；修改侧保留阈值、搜索半径和原记录可恢复的周边图像宽度。旧模板未保存请求的 padding 数值，因此临边裁掉的额外宽度不猜补；只恢复能重现原裁剪的最小值。目标框与锚点框完全相同时在编辑落盘前拒绝。不接受通过该入口降低阈值；动作语义、应用、原图或证据不符会拒绝，不改动作种类或伪补 UIA。没有实际变化的提案拒绝，不把已有启用修订重新标为草稿。
+
+服务和 MCP 接口提供离线预览数据；当前开发分支的截图框选、导入和录制界面见 [功能学习界面](FUNCTION_LEARNING_STUDIO.md)。`app/function_memory/recording.py` 是可注入截图／派发回调的内部录制调度器，用于验证前图→一次派发→后图的时序；鼠标钩子由独立适配层管理，调度器本身不处理物理按下／抬起或输入法。其快照是录制元数据，不能导入本节入口冒充原成功执行回执或试运行证明。
+
+工作台和录制快捷键启动混合示范时发送 `function_recording.start` 的 `click_kind:"auto"`。宿主观察所选窗口的真实输入，将结算后的每项动作保存为 `function_memory_observed_input.v1`。每项保存真实先后顺序、窗口、动作、可用截图和缺口。其 `dispatch_attempted:false`、`action_executed:null` 表示 Runtime 仅观察。输入文字与粘贴只记录参数位置。只有证据充足且经过整理的点击可以转为固定控件候选，暂不能重用的动作仍留在时间线。
+
+若宿主的录制状态包含 `display_language_supported: true`，工作台可在 `start` 或 `resume` 时传入 `ui_language`（`zh-CN` 或 `en`），用于本轮桌面录制提示。录制者在工作台切换语言时，同源的 `POST /api/preferences` 可更新现有提示条的文字。这是显示设置，不提交录制操作。连接较早的宿主时省略该字段。
+
+直接调用旧 API 时，省略 `click_kind` 仍为 `single`。`single`、`double` 和单步重示范沿用原有物理配对与实际派发凭据；`resume` 省略该字段会沿用当前录制方式。
+
+人工双击原件需有两次完整物理按下／抬起事实、系统双击范围与实际 controller 两次点击及有效派发间隔证明；不足时拒绝采用，不降级或补发单击。历史 Runtime 双击缺原实际时序或完整点击序列时，`function_memory_original_double_click_unverified` 表示不能自动导入，应重新示范；单击及旧已保存记忆不借此重写。双击物理链的实机录制→保存→复用仍待验收，离线测试不能替代该事实。
+
+录制回调成功返回后先保留原图引用、派发三态和结果稳定声明，再记录时间。取时失败单独记录 `timing_errors` 并暂停结算，不把已知结果改成未知、也不继续下一回调或自动补发。需要明确恢复后提交新意图；重复事件仍只读取原记录。
+
 ## 三种校验与异常续行
 
 | 校验 | 声明位置 | 证明什么 |
@@ -201,6 +268,53 @@ instant_memory(request={"action": "disable", "memory_id": "open-record-panel",
 | 本步图像结果校验 | `step.verification.image_check` | 已认证原输入完成后，直接读取**原命令后图**，用 `workflow_image_check.v1` 检查指定结果区域；结算时重算原像素。不能替代动态字段的精确值核对。 |
 | 整体完成校验 | `plan.completion` | 最后一步对应的计划完成条件已有证明；v2 仅代表固定 UI 流程完成，不证明本次数据的业务结果。与最后一步规则相同时可复用该步证明；独立图像条件在原后图上另行匹配并重新认证，须与本步结果同时通过。其余未证明条件交原 Main，不能仅凭最后一次输入成功完成整个功能。 |
 
+目标模板保留不同的局部匹配峰，不再按固定 12px 邻域或目标框重叠比例删除第二个目标。同一目标跨匹配方法／缩放产生的最多 2px 中心偏差可合并；同一匹配响应的独立峰仍视为不同候选，歧义交回 Main。
+
+图像结果检查同时比较空间纹理和 RGB 各通道的均值、标准差，取较低分数与原配置阈值比较。这样不会仅因纹理相同，就把明显不同的颜色或亮度状态认作同一结果；轻微文字渲染偏移仍按结构相似度处理。结果区域应覆盖实际状态差异，避免用大片无关背景稀释变化。这仍是局部图像条件，不替代业务语义核验，也不保证任意主题、布局或缩放通用。改变算法后，旧试运行证明若不能通过当前像素重算，需要重新试运行；原历史记录不改写。
+
 模板未命中、歧义或结果无法证明时，保留原票据及证据交回**原 Main**。输入前未派发与输入后结果不明分别按现有恢复规则处理，不以换请求 ID 重试、重复输入或默认调用普通模型来兜底。已确认完成的记忆点击可在原动作观察预算内有界采集后图，步结果与独立完成条件须在同一帧命中才能提前结束观察；结算只读返回的原后图，不另启动截图轮询或重发输入。此提前观察不适用于输入序列中的单独焦点点击。显式 `review_policy:"always_main"` 在本地图像命中时仍要求 Main 审核。
 
 审核原证据后，使用现有 `task_plan.review` 所需的原 `run_id / step_id / execution_request_id / review_packet` 绑定结算，并以原 `wait_id` 显式 `continue`。`pending` 或等待超时只允许读取原请求；`unknown`／部分输入不能用人工成功标签跳过原输入事实。接口字段和原审核合同参见 [TASK_PLAN.md](TASK_PLAN.md)。
+
+## 固定功能之间的 Agent 交接
+
+`instant_memory` 新增 `handoff_create`、`handoff_get`、`handoff_decide`。它们记录原 Agent 在两个固定功能之间的判断，不执行输入，也不代替原任务审核。源运行须具有原 `function_memory.v2` 调用合同与 `function_outcome`；记录绑定当前会话内的原 `source_run_id`，不能从新会话认领旧运行。
+
+创建时传入 `task_id`、`source_run_id` 和非空 `allowed_next`。每个候选固定 `choice_id`、`memory_id`、`revision_sha256` 及 `mapping`；该修订须已启用，不自动升级到最新草稿。示例映射如下，字段必须按下一功能的实际合同填写：
+
+```json
+{
+  "choice_id": "insert-chart",
+  "memory_id": "excel-insert-line-chart",
+  "revision_sha256": "<已启用修订的 SHA-256>",
+  "mapping": {
+    "inputs": {},
+    "prepared_context": {
+      "selection_summary": {"from": "agent_values", "key": "next_selection"}
+    }
+  }
+}
+```
+
+`inputs` 只能从 `source_inputs` 或 `agent_values` 取值，`prepared_context` 只能从 `source_prepared_context` 或 `agent_values` 取值。`key` 是明确字段名；不求值表达式、不从截图自动提取参数，也不把准备说明变成打字内容。源值取自原冻结计划；Agent 新值在决定 `next` 时传入。下一功能自己的参数默认值仍按原编译语义处理。
+
+`handoff_get` 用 `handoff_id` 或 `source_run_id` 二选一读取，不创建记录。返回原 `source_outcome`、`runner_state`、原 `caller_controls`、候选可用状态、`basis_sha256`、`allowed_decisions` 及历史决定。没有交接记录时返回 `function_memory_handoff_not_found`。图像和回执按原 outcome 中的读取指引取得，查看存档结果不代表应用当前画面。
+
+```python
+snapshot = instant_memory(request={"action": "handoff_get", "source_run_id": original_run_id})
+decision = instant_memory(request={
+    "action": "handoff_decide", "handoff_id": snapshot["handoff_id"],
+    "decision_id": "task-chart-decision-001", "basis_sha256": snapshot["basis_sha256"],
+    "decision": "next", "choice_id": "insert-chart",
+    "agent_values": {"next_selection": "本次已选定的实际数据范围"},
+    "reason": "已检查原结果，并按当前任务准备下一功能的选区。"
+})
+# 只有 next_ready 才返回命令；该调用本身没有执行下一功能。
+instant_run(request_id=decision["next_request_id"], command=decision["start_command"])
+```
+
+创建与决定分别按原运行、`decision_id` 幂等：重复相同请求读取原结果，重复 ID 携带不同内容被拒绝。`basis_sha256` 防止按旧运行快照决定；源状态、证据或选择资格变化时须重新读取并核对，不能盲目换 ID 重试。
+
+只有原固定功能完成、证据重新校验通过、原 runner 已完成且无票据／等待时才允许 `next`。它调用既有 `compile(mode="reuse")`，返回 `next_ready`、完整 `start_command` 和持久化的 `next_request_id`。原 Agent 使用同一会话通过正式执行入口提交；原窗口和输入准入不变。原返回中的业务核验仍为 `not_performed_by_runtime`，判断理由不会把它改写成 Runtime 已证明业务成功。
+
+`wait` 保留交接，`stop` 关闭本次选择；二者都不取消或结算源运行。运行失败、输入未知、审核后尚未继续等状态不能选择下一功能。原 Agent 应读取 `instant_status`／原 `instant_result` 中的 `caller_controls`，只有原控制明确提供审核或 `continue` 时才使用对应原请求；缺少票据或续行资格时不能强行继续。普通下一功能不使用失败恢复专用 `start_successor`。页面共享入口及独立会话区别见 [功能学习界面](FUNCTION_LEARNING_STUDIO.md#与原-agent-共用运行会话)。

@@ -1,4 +1,6 @@
-执行版 **0.1.11** 修复从未尝试启动 Runtime 的 HTTP 所有者无法释放的问题，已启动或状态不明会话继续遵守清理门禁。[发布范围与验证](docs/releases/EXECUTION_0111_20261028.md)。Amadeus **扩展 0.0.9** 更新面向用户的名称与介绍；见[扩展更新说明](docs/releases/AMADEUS_CONNECTOR_009_20261106.md)。商店批准与发行下载分别处理。[受影响安装的恢复步骤](docs/RUNTIME_018_SETTLEMENT_RECOVERY.md)。学习开发保持暂停，见[封存说明](docs/LEARNING_PAUSED.md)。
+**功能记忆开发分支。** Agent 可以在 Excel 操作时记住固定菜单步骤，下次换一批数据，选好新范围就能复用。见[英文 Excel 实测与用时](docs/verification/ENGLISH_EXCEL_FUNCTION_MEMORY_20261202.md)和[执行模式、学习模式的中英文流程图](docs/development/runtime-workflows/README.md)。
+
+下方安装说明适用于执行版 **0.1.11** 和 Amadeus **扩展 0.0.9**。功能学习工作台目前从本分支源码运行。[执行版更新说明](docs/releases/EXECUTION_0111_20261028.md) · [扩展更新说明](docs/releases/AMADEUS_CONNECTOR_009_20261106.md) · [安装恢复步骤](docs/RUNTIME_018_SETTLEMENT_RECOVERY.md)。
 
 <div align="center">
 

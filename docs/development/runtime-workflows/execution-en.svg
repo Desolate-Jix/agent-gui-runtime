@@ -1,0 +1,101 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1600 900" width="1600" height="900" lang="en" role="img" aria-labelledby="title desc"><title id="title">Execution mode</title><desc id="desc">Follow the main agent and the runtime from a task through checked desktop input. The lower branch explains the optional visual review and recovery path.</desc><defs>
+<marker id="flow" markerWidth="9" markerHeight="9" refX="8" refY="4.5" orient="auto" markerUnits="userSpaceOnUse"><path d="M0 0 L9 4.5 L0 9 Z" fill="#49666d"/></marker>
+<marker id="warn" markerWidth="9" markerHeight="9" refX="8" refY="4.5" orient="auto" markerUnits="userSpaceOnUse"><path d="M0 0 L9 4.5 L0 9 Z" fill="#94571f"/></marker>
+</defs><style>text{font-family:"Segoe UI","Microsoft YaHei","Noto Sans CJK SC",Arial,sans-serif}</style>
+<rect x="0" y="0" width="1600" height="900" rx="0" fill="#fafbf8" stroke="none" stroke-width="1.6"/>
+<rect x="0" y="0" width="1600" height="125" rx="0" fill="#133d3b" stroke="none" stroke-width="1.6"/>
+<text x="52" y="34" font-size="18" fill="#b8d9cf" font-weight="650" text-anchor="start" >AGENT REVIEW INSTANT</text>
+<text x="52" y="96" font-size="54" fill="#ffffff" font-weight="650" text-anchor="start" >Execution mode</text>
+<text x="1547" y="34" font-size="18" fill="#b8d9cf" font-weight="500" text-anchor="end">Connected agent (e.g. Amadeus Pi) → MCP → Windows Runtime</text>
+<text x="1547" y="85" font-size="27" fill="#e4f3eb" font-weight="450" text-anchor="end" >From a task to a verified desktop result</text>
+<text x="56" y="164" font-size="19" fill="#315866" font-weight="650" text-anchor="start" >The execution loop</text>
+<g data-card="true" data-x="56" data-y="195" data-w="391" data-h="127">
+<rect x="56" y="195" width="391" height="127" rx="13" fill="#f0f8f4" stroke="#99bbad" stroke-width="1.6"/>
+<text x="76" y="218" font-size="14" fill="#225f4c" font-weight="650" text-anchor="start" >MAIN AGENT</text>
+<text x="76" y="250" font-size="26" fill="#172f3b" font-weight="640" text-anchor="start" >Define the task</text>
+<text x="76" y="279" font-size="20" fill="#324957" font-weight="400" text-anchor="start" >Choose the app and the goal.</text>
+<text x="76" y="306" font-size="20" fill="#324957" font-weight="400" text-anchor="start" >Send one action or a linear plan.</text>
+</g>
+<g data-card="true" data-x="604" data-y="195" data-w="391" data-h="127">
+<rect x="604" y="195" width="391" height="127" rx="13" fill="#f1f6fc" stroke="#a3b9ce" stroke-width="1.6"/>
+<text x="624" y="218" font-size="14" fill="#335c7c" font-weight="650" text-anchor="start" >RUNTIME</text>
+<text x="624" y="250" font-size="26" fill="#172f3b" font-weight="640" text-anchor="start" >Read the current window</text>
+<text x="624" y="279" font-size="20" fill="#324957" font-weight="400" text-anchor="start" >Bind the session and target window.</text>
+<text x="624" y="306" font-size="20" fill="#324957" font-weight="400" text-anchor="start" >Read fresh evidence for this step.</text>
+</g>
+<g data-card="true" data-x="1152" data-y="195" data-w="391" data-h="127">
+<rect x="1152" y="195" width="391" height="127" rx="13" fill="#f1f6fc" stroke="#a3b9ce" stroke-width="1.6"/>
+<text x="1172" y="218" font-size="14" fill="#335c7c" font-weight="650" text-anchor="start" >AGENT + RUNTIME</text>
+<text x="1172" y="250" font-size="25" fill="#172f3b" font-weight="640" text-anchor="start" >Locate and check the target</text>
+<text x="1172" y="279" font-size="20" fill="#324957" font-weight="400" text-anchor="start" >Use local vision, an agent or a vision API.</text>
+<text x="1172" y="306" font-size="20" fill="#324957" font-weight="400" text-anchor="start" >Apply the checks this action needs.</text>
+</g>
+<path d="M 448 259 L 602 259" fill="none" stroke="#49666d" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#flow)"/>
+<path d="M 996 259 L 1150 259" fill="none" stroke="#49666d" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#flow)"/>
+<path d="M 1347 323 L 1347 392" fill="none" stroke="#49666d" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#flow)"/>
+<text x="1430" y="357" font-size="17" fill="#385563" font-weight="600" text-anchor="middle" >Target ready</text>
+<g data-card="true" data-x="1152" data-y="394" data-w="391" data-h="127">
+<rect x="1152" y="394" width="391" height="127" rx="13" fill="#f1f6fc" stroke="#a3b9ce" stroke-width="1.6"/>
+<text x="1172" y="417" font-size="14" fill="#335c7c" font-weight="650" text-anchor="start" >RUNTIME</text>
+<text x="1172" y="449" font-size="26" fill="#172f3b" font-weight="640" text-anchor="start" >Dispatch the action once</text>
+<text x="1172" y="478" font-size="18.5" fill="#324957" font-weight="400" text-anchor="start" >Check permission and live window state.</text>
+<text x="1172" y="505" font-size="18.5" fill="#324957" font-weight="400" text-anchor="start" >Issue the input and retain its receipt.</text>
+</g>
+<g data-card="true" data-x="604" data-y="394" data-w="391" data-h="127">
+<rect x="604" y="394" width="391" height="127" rx="13" fill="#f1f6fc" stroke="#a3b9ce" stroke-width="1.6"/>
+<text x="624" y="417" font-size="14" fill="#335c7c" font-weight="650" text-anchor="start" >AGENT + RUNTIME</text>
+<text x="624" y="449" font-size="26" fill="#172f3b" font-weight="640" text-anchor="start" >Check the result</text>
+<text x="624" y="478" font-size="20" fill="#324957" font-weight="400" text-anchor="start" >Inspect the after-image or read-back.</text>
+<text x="624" y="505" font-size="20" fill="#324957" font-weight="400" text-anchor="start" >Verify the expected step outcome.</text>
+</g>
+<g data-card="true" data-x="56" data-y="394" data-w="391" data-h="127">
+<rect x="56" y="394" width="391" height="127" rx="13" fill="#f0f8f4" stroke="#99bbad" stroke-width="1.6"/>
+<text x="76" y="417" font-size="14" fill="#225f4c" font-weight="650" text-anchor="start" >MAIN AGENT</text>
+<text x="76" y="449" font-size="26" fill="#172f3b" font-weight="640" text-anchor="start" >Verify the task outcome</text>
+<text x="76" y="478" font-size="18.5" fill="#324957" font-weight="400" text-anchor="start" >Check the result against the goal.</text>
+<text x="76" y="505" font-size="18.5" fill="#324957" font-weight="400" text-anchor="start" >Report the outcome and close the session.</text>
+</g>
+<path d="M 1151 457 L 997 457" fill="none" stroke="#49666d" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#flow)"/>
+<path d="M 603 457 L 449 457" fill="none" stroke="#49666d" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#flow)"/>
+<text x="526" y="442" font-size="17" fill="#385563" font-weight="600" text-anchor="middle" >Plan complete</text>
+<path d="M 798 393 L 798 324" fill="none" stroke="#49666d" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#flow)"/>
+<text x="816" y="364" font-size="17" fill="#385563" font-weight="600" text-anchor="start" >More steps</text>
+<rect x="55" y="557" width="1488" height="249" rx="16" fill="#fffaf1" stroke="#dfccaa" stroke-width="1.6"/>
+<text x="78" y="591" font-size="19" fill="#315866" font-weight="650" text-anchor="start" >When a configured visual check is uncertain</text>
+<text x="78" y="622" font-size="21" fill="#324957" font-weight="400" text-anchor="start" >Decision and secondary review use the same visual evidence. A pass at either check returns to the current step.</text>
+<g data-card="true" data-x="78" data-y="647" data-w="280" data-h="118">
+<rect x="78" y="647" width="280" height="118" rx="13" fill="#fff6e8" stroke="#d6b47f" stroke-width="1.6"/>
+<text x="94" y="669" font-size="14" fill="#8a541b" font-weight="650" text-anchor="start" >PRIMARY CHECK</text>
+<text x="94" y="698" font-size="23" fill="#172f3b" font-weight="640" text-anchor="start" >Decision</text>
+<text x="94" y="726" font-size="18" fill="#324957" font-weight="400" text-anchor="start" >Does the marked target or</text>
+<text x="94" y="750" font-size="18" fill="#324957" font-weight="400" text-anchor="start" >result meet the condition?</text>
+</g>
+<g data-card="true" data-x="436" data-y="647" data-w="314" data-h="118">
+<rect x="436" y="647" width="314" height="118" rx="13" fill="#fff6e8" stroke="#d6b47f" stroke-width="1.6"/>
+<text x="452" y="669" font-size="14" fill="#8a541b" font-weight="650" text-anchor="start" >ONE VISUAL RECHECK</text>
+<text x="452" y="698" font-size="23" fill="#172f3b" font-weight="640" text-anchor="start" >Secondary vision</text>
+<text x="452" y="726" font-size="18" fill="#324957" font-weight="400" text-anchor="start" >Luna by default. Recheck the</text>
+<text x="452" y="750" font-size="18" fill="#324957" font-weight="400" text-anchor="start" >same image and question.</text>
+</g>
+<g data-card="true" data-x="831" data-y="647" data-w="286" data-h="118">
+<rect x="831" y="647" width="286" height="118" rx="13" fill="#f0f8f4" stroke="#99bbad" stroke-width="1.6"/>
+<text x="847" y="669" font-size="14" fill="#225f4c" font-weight="650" text-anchor="start" >MAIN AGENT</text>
+<text x="847" y="698" font-size="22" fill="#172f3b" font-weight="640" text-anchor="start" >Review original evidence</text>
+<text x="847" y="726" font-size="18" fill="#324957" font-weight="400" text-anchor="start" >For an eligible handoff, inspect</text>
+<text x="847" y="750" font-size="18" fill="#324957" font-weight="400" text-anchor="start" >the original ticket and image.</text>
+</g>
+<g data-card="true" data-x="1201" data-y="647" data-w="318" data-h="118">
+<rect x="1201" y="647" width="318" height="118" rx="13" fill="#f1f6fc" stroke="#a3b9ce" stroke-width="1.6"/>
+<text x="1217" y="669" font-size="14" fill="#335c7c" font-weight="650" text-anchor="start" >ORIGINAL RUN</text>
+<text x="1217" y="698" font-size="23" fill="#172f3b" font-weight="640" text-anchor="start" >Continue or stop</text>
+<text x="1217" y="726" font-size="18" fill="#324957" font-weight="400" text-anchor="start" >Explicit continuation rechecks</text>
+<text x="1217" y="750" font-size="18" fill="#324957" font-weight="400" text-anchor="start" >the permitted next action.</text>
+</g>
+<path d="M 359 712 L 434 712" fill="none" stroke="#94571f" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#warn)"/>
+<text x="397" y="695" font-size="17" fill="#385563" font-weight="600" text-anchor="middle" >Reject</text>
+<path d="M 751 712 L 829 712" fill="none" stroke="#94571f" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#warn)"/>
+<text x="790" y="695" font-size="17" fill="#385563" font-weight="600" text-anchor="middle" >Reject</text>
+<path d="M 1118 712 L 1199 712" fill="none" stroke="#94571f" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#warn)"/>
+<text x="80" y="790" font-size="18" fill="#574b36" font-weight="400" text-anchor="start" >In the current-agent click route, the connected agent reads the original images and verifies the click without a separate Decision API.</text>
+<text x="56" y="853" font-size="21" fill="#344f59" font-weight="500" text-anchor="start" >Pending or uncertain input? Read the original receipt. Avoid replaying an action and confirm the final state after cancellation.</text>
+</svg>
