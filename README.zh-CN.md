@@ -1,6 +1,6 @@
-**功能记忆开发分支。** Agent 可以在 Excel 操作时记住固定菜单步骤，下次换一批数据，选好新范围就能复用。见[英文 Excel 实测与用时](docs/verification/ENGLISH_EXCEL_FUNCTION_MEMORY_20261202.md)和[执行模式、学习模式的中英文流程图](docs/development/runtime-workflows/README.md)。
+**功能记忆开发分支。** Agent 在英文 Excel 的 500 行表上学会筛选、插入图表和排序，随后三次重启 Runtime 宿主，每次都在 600 行表上成功复用原修订。[本轮实测结果与耗时](docs/verification/FUNCTION_LEARNING_PREVIEW_EXCEL_20261203.zh-CN.md) · [此前的英文 Excel 实测](docs/verification/ENGLISH_EXCEL_FUNCTION_MEMORY_20261202.md) · [执行与学习流程图](docs/development/runtime-workflows/README.md)。
 
-下方安装说明适用于执行版 **0.1.11** 和 Amadeus **扩展 0.0.9**。功能学习工作台目前从本分支源码运行。[执行版更新说明](docs/releases/EXECUTION_0111_20261028.md) · [扩展更新说明](docs/releases/AMADEUS_CONNECTOR_009_20261106.md) · [安装恢复步骤](docs/RUNTIME_018_SETTLEMENT_RECOVERY.md)。
+用本地候选 ZIP 教 Agent 学会一个功能，可按[学习模式快速开始](docs/FUNCTION_LEARNING_PREVIEW.zh-CN.md)操作。下方安装说明适用于执行版 **0.1.11** 和 Amadeus **扩展 0.0.9**。[执行版更新说明](docs/releases/EXECUTION_0111_20261028.md) · [扩展更新说明](docs/releases/AMADEUS_CONNECTOR_009_20261106.md) · [安装恢复步骤](docs/RUNTIME_018_SETTLEMENT_RECOVERY.md)。
 
 <div align="center">
 

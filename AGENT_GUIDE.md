@@ -17,7 +17,15 @@ A saved button and its anchor can be matched in a differently sized window when 
 
 For a range selection, read the original full-window capture, then submit a drag step with window-pixel start and end points plus source_request_id, source_capture_id and source_sha256. Inspect the selected range in the after image before running the saved function. The agent chooses the range for each task.
 
-This source-only branch separates Agent preparation, fixed UI execution and Agent business verification. Query/compile through `instant_memory`, submit its command through the existing execution path, and inspect the original outcome and evidence. The Agent checks the data and business result after each fixed sequence. Use the [Function Learning Studio](docs/development/FUNCTION_LEARNING_STUDIO.md) to inspect the recorded steps.
+### Learn during execution and show the result
+
+Use the shared Agent connection described in the [learning quick start](docs/FUNCTION_LEARNING_PREVIEW.md). Prepare known task fields before requesting the desktop. As soon as the host is ready, submit the first prepared observation or action. Keep one input owner. When a request is pending, read its original ID promptly. If the host reports a capture failure, inspect the original dispatch status before deciding whether another action is safe.
+
+1. Use `instant_memory` with `action=remember_sequence` once per fixed function. Supply the original successful request IDs in order, the button and nearby anchor boxes from each original before image, and a label for each step. Keep task data and range selection in the preparation contract. For a data-dependent outcome, supply `after_bbox` and `result_instruction`: on the next sheet the Agent must check the new result. Retain the returned `memory_id` and `revision_sha256`.
+2. To show the revision in the same workbench, call `instant_teaching` with `action=get`, then `action=open_saved` with the exact saved IDs. For `previous_draft`, pass null for an empty view, otherwise pass the returned `draft_id`, `revision_sha256` and `draft_edit_token`. If the open draft has edits, keep them in place and report the conflict.
+3. On the next worksheet, prepare its selection, read the exact saved revision, review it, and compile in `trial` mode. Submit the returned `start_command` through `instant_run`. Inspect the original outcome and verify the current sheet. Only then enable that revision with the completed trial's run ID in this host session. For an enabled revision, compile with `mode=reuse` and verify the new business result. Preserve the original receipt and avoid repeat input on an uncertain outcome.
+
+See the [function memory API](docs/development/FUNCTION_MEMORY_API.md) for request fields and the [workbench guide](docs/development/FUNCTION_LEARNING_STUDIO.md) for human demonstrations.
 
 ## 2026-10-28 执行 0.1.11 / Execution 0.1.11
 
@@ -398,6 +406,10 @@ test.5 支持 `Shift+Left/Right/Up/Down/Home/End`、`Ctrl+Home/End`，共 23 种
 按键发给当前焦点；其 x/y 只用于窗口点校验，**不会点击或重新聚焦**。先通过截图确认焦点；切字段用 Tab/Shift+Tab。应用可能不支持撤销/重做，不把按键派发当作生效。不支持任意组合键、shell 或隐式 submit。
 
 Explicit clear_existing replaces text; default false, without implicit Enter/submit. Keys above go to current focus. Their x/y do not click or refocus. Confirm focus, use Tab/Shift+Tab to change fields, and inspect results. Undo/redo support depends on the app. Arbitrary chords and shell commands are unsupported.
+
+Excel 输入矩形 TSV 时，如果 Office 剪贴板无法完整保存，Runtime 可在已核对的空白区域逐格键入并读回文字和公式。使用首格的点击坐标，保留剪贴板，关闭清空与提交。若中断，先查看已写入的单元格再继续。
+
+For a rectangular TSV destined for blank Excel cells, the Runtime can type and read back each cell when the Office clipboard cannot be preserved for a paste. Target the first cell with a click, keep clipboard preservation enabled, and leave clear and submit off. After an interruption, inspect the cells already entered before continuing.
 
 ## 右击、双击和读取 / Right-click, double-click and reading
 

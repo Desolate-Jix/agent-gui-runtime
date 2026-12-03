@@ -16,6 +16,7 @@ def _summary(state):
         return {"draft": None}
     return {
         **{key: draft.get(key) for key in _BINDING},
+        "memory_id": draft.get("memory_id"), "dirty": draft["dirty"],
         "title": draft["title"], "goal": draft["goal"],
         "agent_prepares": draft["agent_prepares"], "business_checklist": draft["business_checklist"],
         "steps": [{**{key: row.get(key) for key in ("step_id", "label", "kind", "boxes", "teaching", "result_instruction")},
@@ -32,6 +33,25 @@ def _handle(studio, request):
         state = studio.state()
         if action == "get" and set(request) == {"action"}:
             return _summary(state), []
+        if action == "open_saved":
+            if set(request) != {"action", "memory_id", "revision_sha256", "previous_draft"}:
+                raise ValueError("studio_teaching_request_invalid")
+            previous = request["previous_draft"]
+            if previous is None:
+                previous = dict.fromkeys(_BINDING)
+            if type(previous) is not dict or set(previous) != set(_BINDING):
+                raise ValueError("studio_teaching_request_invalid")
+            current = state["draft"]
+            if current and current["dirty"]:
+                raise ValueError("studio_teaching_unsaved_edits")
+            if (current and current.get("memory_id") == request["memory_id"]
+                    and current.get("revision_sha256") == request["revision_sha256"]
+                    and request["revision_sha256"]):
+                return _summary(state), []
+            opened = studio.action({"action": "open_memory", "memory_id": request["memory_id"],
+                "revision_sha256": request["revision_sha256"], "previous_draft": previous},
+                require_switch_binding=True)
+            return _summary(opened), []
         if action not in ("prepare", "inspect", "decide", "context"):
             raise ValueError("studio_teaching_request_invalid")
         draft = state["draft"]
@@ -105,7 +125,10 @@ def register_teaching_tool(server, studio):
 
     server.add_tool(instant_teaching, name="instant_teaching", description=(
         "Interpret the user's manual demonstration after Studio stops recording. get returns the active draft, steps, "
-        "goal, agent_prepares and three binding fields draft_id/revision_sha256/draft_edit_token. Supply all three "
+        "goal, agent_prepares and three binding fields draft_id/revision_sha256/draft_edit_token. "
+        "To show a saved revision in the shared workbench, call open_saved(memory_id,revision_sha256,previous_draft). "
+        "Use the three binding fields from get as previous_draft, or null when get reports no draft. "
+        "Opening a saved revision preserves unsaved work and sends no desktop input. Supply all three "
         "on later calls. context(preparation_instruction,result_instruction) appends how to select this task's data "
         "and what business effect to verify, including data already selected before recording. prepare generates "
         "suggestions for a previous recording. inspect(step_id) returns the "

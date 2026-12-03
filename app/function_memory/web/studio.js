@@ -39,6 +39,23 @@ export function createRequestQueue() {
   };
 }
 
+export function activityPresentation(activity, language = "zh-CN") {
+  const labels = {
+    connecting: ["正在连接桌面。", "Connecting to the desktop."],
+    executing: ["正在执行本次操作。", "Executing this operation."],
+    reviewing_before_input: ["正在等待助手核对下一步操作。", "Waiting for the Agent to review the next action."],
+    verifying: ["正在等待助手核对这一步的结果。", "Waiting for the Agent to check this step's result."],
+    locating: ["正在等待助手确认当前画面的目标。", "Waiting for the Agent to identify the target in the current screen."],
+    waiting: ["本次运行已暂停，请查看运行结果和等待原因。", "This run is paused. Check its result and wait reason."],
+    result_unknown: ["原操作结果尚未确认，请让助手核对原记录后再继续。", "The original action's result is unconfirmed. Ask the Agent to check its original record before continuing."],
+    connection_interrupted: ["桌面连接已中断，请让助手检查原会话。", "The desktop connection was interrupted. Ask the Agent to check the original session."],
+  };
+  const message = labels[activity?.stage]?.[language === "en" ? 1 : 0] || "";
+  // Only active work uses faster receipt reads. Unknown results and review
+  // waits stay visible without submitting input or spinning a busy poll loop.
+  return {message, pollAfterMs: ["connecting", "executing"].includes(activity?.stage) ? 250 : 1000};
+}
+
 export function mergeDraft(local, incoming, {dirty = false, editedSteps = [], removedSteps = []} = {}) {
   if (!dirty || !local || local.draft_id !== incoming?.draft_id) return copy(incoming);
   if (local.draft_edit_token !== incoming.draft_edit_token) return copy(local);
@@ -273,7 +290,7 @@ export function mountStudio(doc = document) {
   const multilineValues = new WeakMap();
   let retakeOptionsKey = null, retakeImageGeneration = 0, retakeObjectURLs = [];
   let functionImageKey = null, functionImageGeneration = 0, functionObjectURL = null;
-  let pollTimer, confirmation = null, newDraftBinding = null;
+  let pollTimer, pollingStopped = false, stateError = null, confirmation = null, newDraftBinding = null;
   const step = () => model.draft?.steps?.find(row => row.step_id === model.selected) || null;
   const generatedCopy = {
     title: ["recording_title", "未命名示范", "Untitled recording"],
@@ -590,7 +607,10 @@ export function mountStudio(doc = document) {
     renderStatus(); renderChoices(); renderSteps(); renderTeaching(); renderRetake(); renderRuntimeImport(); renderRunFields(); renderRun(); renderFunctionResult();
     if (replaceDraft || !model.localDirty || sourceChanged) renderForm();
     renderBoxFields(); renderPreview(); renderPermissions(); loadFrame();
-    if (incoming.error) setError(incoming.error.message || incoming.error);
+    const serverError = incoming.error?.message || incoming.error || null;
+    if (serverError) setError(serverError);
+    else if (stateError && model.errorSource === stateError) setError(null);
+    stateError = serverError;
     return true;
   }
   async function readState(options) { return applyState(await request("/api/state"), options); }
@@ -681,7 +701,7 @@ export function mountStudio(doc = document) {
       }
     } catch (error) { setError(error); return; }
     model.busy = true; setError(null); renderPermissions();
-    setText("request-status", tr("正在处理…", "Processing…"));
+    setText("request-status", action === "connect" ? tr("正在连接桌面…", "Connecting to the desktop…") : tr("正在处理…", "Processing…"));
     try {
       await queue(async () => {
         if (update) {
@@ -698,6 +718,7 @@ export function mountStudio(doc = document) {
       try { await queue(() => readState()); } catch { /* Keep the original error and all local edits. */ }
     } finally {
       model.busy = false; setText("request-status", ""); renderPermissions();
+      schedulePoll();
     }
   }
   function renderStatus() {
@@ -716,6 +737,9 @@ export function mountStudio(doc = document) {
     }
     setText("connection-badge", session ? stateLabel(session.status) || tr("状态未报告", "Status not reported") : tr("未取得状态", "Status unavailable"));
     setText("session-message", systemText(session?.message) || tr("连接后可以用快捷键录制前台窗口，也可以在这里先选定窗口。查看或编辑草稿无需连接。", "Connect to record the foreground app with a shortcut, or select a window here first. Viewing and editing drafts needs no desktop connection."));
+    const activity = activityPresentation(state?.activity, language);
+    setText("activity-status", activity.message);
+    $("activity-status").hidden = !activity.message;
     $("input-authorization-choice").hidden = session?.shared_session === true;
     $("connect-session").hidden = session?.shared_session === true;
     setText("input-permission", session?.allow_actions === true ? tr("本次允许操作", "Input allowed for this session") : tr("尚未允许操作", "Input not authorized"));
@@ -1617,19 +1641,25 @@ export function mountStudio(doc = document) {
   window.addEventListener("focus", () => {
     const selected = readLanguageCookie() || readLegacyLanguage();
     if (selected && selected !== language) changeLanguage(selected, {persist: false});
+    schedulePoll(0);
   });
+  function schedulePoll(delay = activityPresentation(model.state?.activity).pollAfterMs) {
+    clearTimeout(pollTimer);
+    if (!pollingStopped) pollTimer = setTimeout(poll, delay);
+  }
   async function poll() {
+    if (pollingStopped) return;
     if (!model.busy && !model.pollPending) {
       model.pollPending = true;
       try { await queue(() => readState()); }
       catch (error) { setError(error); setText("connection-badge", tr("状态读取中断", "Status reading interrupted")); }
       finally { model.pollPending = false; }
     }
-    pollTimer = setTimeout(poll, 1000);
+    schedulePoll();
   }
   renderStatus(); renderPermissions(); renderRunFields(); poll();
   if (launchLanguage) syncDisplayLanguage();
-  return {model, refresh: () => queue(() => readState()), stopPolling: () => clearTimeout(pollTimer)};
+  return {model, refresh: () => queue(() => readState()), stopPolling: () => { pollingStopped = true; clearTimeout(pollTimer); }};
 }
 
 /* Static interface copy only. User values, draft titles and receipts stay with the renderer. */
@@ -1836,6 +1866,7 @@ export const StudioMessages = (() => {
     "上次草稿无法恢复，原文件已保留；可以打开已保存的功能。": "The previous draft could not be restored. Its original file has been preserved; you can open a saved function.",
     "请先勾选允许操作，再点「连接桌面」。": "First allow operations, then select “Connect desktop”.",
     "原请求结果尚未确认。请检查原会话；不会自动重发操作。": "The original request's result is still unconfirmed. Check the original session; the operation will not be sent again automatically.",
+    "原请求回执暂时无法读取，正在读取同一请求；不会重发操作。": "The original receipt is temporarily unreadable. Reading the same request again; the operation will not be resent.",
     "运行回执不可用，请检查原记录。": "The execution receipt is unavailable. Check the original record.",
     "原示范尚未结算，请先结束示范并确认资源释放。": "The original demonstration is not settled. End it and confirm that its resources have been released first.",
     "原示范记录不完整，请重新核对原证据。": "The original demonstration record is incomplete. Check the original evidence again.",

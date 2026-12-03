@@ -15,6 +15,7 @@ from app.desktop_review.external_mapping import canonical_json_bytes
 from .catalog import FunctionMemoryCatalog, _definition, _exclusive, _text, _STUDIO_DEFAULT_COPY as _DEFAULT_COPY
 from .capability import validate_function_contract
 from .image_editor import read_step_edit_context, propose_step_edit
+from .result_review import apply_result_instruction
 from .service import FunctionMemoryService
 from .studio_shortcuts import RecordingShortcut
 
@@ -55,6 +56,7 @@ class FunctionStudio:
         self.lock = RLock()
         self.session = shared_session
         self.windows, self.images, self.pending = [], {}, {}
+        self._receipt_states = {}
         self.draft, self.entry, self.run = None, None, None
         self.recording = {"state": "idle", "event_count": 0}
         self.runtime_import = {"sessions": [], "session_id": None, "sources": []}
@@ -310,12 +312,13 @@ class FunctionStudio:
         return request_id
 
     def _adopt(self, request_id, receipt):
+        self._receipt_states[request_id] = receipt.get("status")
         if receipt.get("status") == "pending":
             return
         if receipt.get("status") in {"result_unknown", "not_found"}:
-            self.error = "原请求结果尚未确认。请检查原会话；不会自动重发操作。"
             return
         purpose = self.pending.pop(request_id, None)
+        self._receipt_states.pop(request_id, None)
         retake = self.draft.get("retake") if self.draft else None
         if retake and request_id in retake.get("pending_requests", {}):
             retake["pending_requests"].pop(request_id)
@@ -335,7 +338,14 @@ class FunctionStudio:
     def _refresh(self):
         if self.session:
             for request_id in list(self.pending):
-                self._adopt(request_id, self.session.result(request_id))
+                try:
+                    receipt = self.session.result(request_id)
+                except (OSError, ValueError):
+                    # A receipt read failure says nothing about input. Keep the
+                    # original ID and recover by reading it on the next poll.
+                    self._receipt_states[request_id] = "read_interrupted"
+                    continue
+                self._adopt(request_id, receipt)
             self._status = self.session.status()
             recording = self._status.get("function_recording")
             if recording:
@@ -355,6 +365,49 @@ class FunctionStudio:
         else:
             self._refresh_retake_archive()
         self._prepare_pending_teaching()
+
+    def _activity(self):
+        """Project existing receipts/run state; never submit or advance input."""
+        pending = [{"request_id": request_id, "purpose": purpose,
+                    "status": self._receipt_states.get(request_id, "pending")}
+                   for request_id, purpose in self.pending.items()]
+        known = set(self.pending)
+        pending.extend({"request_id": request_id, "status": "pending"}
+                       for request_id in self._status.get("pending_ids", []) if request_id not in known)
+        run = self.run or {}
+        reason = run.get("wait_reason") or (run.get("wait") or {}).get("reason")
+        phase = self._status.get("phase")
+        if any(row["status"] in {"result_unknown", "not_found", "read_interrupted"} for row in pending):
+            stage = "result_unknown"
+        elif phase == "host_exited_without_cleanup_proof" or self._connect_failed or self._recovery_connect_failed:
+            stage = "connection_interrupted"
+        elif phase == "starting":
+            stage = "connecting"
+        elif reason == "result_unknown":
+            stage = "result_unknown"
+        elif reason == "verification_required" and run.get("review_scope") == "before_dispatch":
+            stage = "reviewing_before_input"
+        elif reason == "verification_required":
+            stage = "verifying"
+        elif reason == "grounding_required":
+            stage = "locating"
+        elif reason and reason != "execution_pending":
+            stage = "waiting"
+        elif pending or run and not self._run_settled():
+            stage = "executing"
+        else:
+            stage = "idle"
+        return {"stage": stage, "pending_requests": pending, "wait_reason": reason,
+                "run_id": run.get("run_id"), "step_id": run.get("current_step_id"),
+                "active_command_id": run.get("active_command_id")}
+
+    def _pending_error(self):
+        states = {self._receipt_states.get(request_id) for request_id in self.pending}
+        if "read_interrupted" in states:
+            return "原请求回执暂时无法读取，正在读取同一请求；不会重发操作。"
+        if states & {"result_unknown", "not_found"}:
+            return "原请求结果尚未确认。请检查原会话；不会自动重发操作。"
+        return None
 
     def _teaching_recording(self, source, *, verified_recordings=None):
         """Require the original recorder's final cleanup; never contact input."""
@@ -1242,9 +1295,10 @@ class FunctionStudio:
                 "windows": deepcopy(self.windows), "memories": memories, "unavailable_memories": unavailable,
                 "draft": deepcopy(self.draft), "working_drafts": working_drafts,
                 "recording": recording, "run": deepcopy(self.run), "actions": actions,
+                "activity": self._activity(),
                 "recording_shortcut": shortcut,
                 "run_fields": self._fields(), "runtime_import": deepcopy(self.runtime_import),
-                "error": self.error or ("原示范尚未完成核对。请检查原会话是否已结束录制，并在原始记录完整后继续编辑。" if other_recording else None),
+                "error": self.error or self._pending_error() or ("原示范尚未完成核对。请检查原会话是否已结束录制，并在原始记录完整后继续编辑。" if other_recording else None),
                 "function_result": self._function_result()}
             if state["draft"]:
                 state["draft"]["draft_edit_token"] = self._draft_edit_token()
@@ -1853,16 +1907,10 @@ class FunctionStudio:
                 raise ValueError("一个固定功能需来自同一应用。")
             step["step_id"] = row["step_id"]
             if row.get("result_instruction") is not None:
-                instruction = _text(row["result_instruction"], "result_instruction")
-                check = step["verification"].get("image_check")
-                if check is None:
-                    check = deepcopy((base or {}).get("presentation", {}).get("step_evidence", {})
-                        .get(row["step_id"], {}).get("after_image_check"))
-                if row["kind"] != "click" or check is None:
-                    raise ValueError("此步骤缺少可保留的原始完成区域证据。")
-                step_evidence[row["step_id"]] = {"after_image_check": deepcopy(check)}
-                step["verification"] = {"kind": "agent_judgment", "decision_condition": instruction,
-                    "review_policy": "always_main"}
+                archived_check = (base or {}).get("presentation", {}).get("step_evidence", {})\
+                    .get(row["step_id"], {}).get("after_image_check")
+                step_evidence[row["step_id"]] = apply_result_instruction(
+                    step, row["result_instruction"], archived_check=archived_check)
             if step["action"]["kind"] == "input_sequence":
                 name = row.get("parameter_name")
                 if not name or name in parameters:

@@ -5,6 +5,7 @@ No recording session is started and no action is replayed. The internal
 not function-memory review, activation, or proof of the requested task effect.
 """
 from copy import deepcopy
+from datetime import datetime
 from hashlib import sha256
 from io import BytesIO
 from pathlib import Path, PureWindowsPath
@@ -173,6 +174,30 @@ def _application_and_binding(effective, event):
     return application, identity
 
 
+def _original_execution_timing(result):
+    """Project recorded local invocation time, never inspection/caller time."""
+    if result.get("contract_version") != "local_direct_step_v1":
+        return None
+    values, parsed = {}, {}
+    for field in ("started_at", "finished_at"):
+        value = result.get(field)
+        if type(value) is not str:
+            continue
+        try:
+            instant = datetime.fromisoformat(value)
+        except ValueError:
+            continue
+        if instant.tzinfo is not None:
+            values[field], parsed[field] = value, instant
+    if not values:
+        return None
+    if len(parsed) == 2:
+        elapsed = (parsed["finished_at"] - parsed["started_at"]).total_seconds()
+        if elapsed >= 0:
+            values["elapsed_seconds"] = elapsed
+    return {"scope": "original_local_invocation", **values}
+
+
 class _ReceiptSource:
     """Small provenance adapter for MemoryWorkspace.import_observation."""
     _verify_review_frames = LearningEventStore._verify_review_frames
@@ -257,11 +282,13 @@ def inspect_runtime_step(session_dir, execution_request_id):
         "images": {view: frames[view]["sha256"] for view in frames}, "action": action,
         "application": application, "window_identity": source_window_identity,
         "native_identity": original_target})
+    timing = _original_execution_timing(original_result)
     return {"session": session, "execution_request_id": identity, "receipt_sha256": receipt_sha,
         "terminal_receipt": terminal, "source_id": source_id, "event": event,
         "action": action, "parameters": parameters, "application": application,
         "window_identity": source_window_identity, "frames": frames,
         "completed_at": (terminal_value if terminal is not None else effective).get("finished_at"),
+        **({"execution_timing": timing} if timing is not None else {}),
         "source_fingerprint": fingerprint}
 
 
@@ -295,6 +322,7 @@ def propose_step(session_dir, library_root, request, *, expected_source_fingerpr
         source_factory=lambda record: _ReceiptSource(session, event, record, receipt_sha),
         source_details={"execution_request_id": identity, "receipt_sha256": receipt_sha,
                         "terminal_receipt": inspected["terminal_receipt"],
+                        **({"execution_timing": inspected["execution_timing"]} if "execution_timing" in inspected else {}),
                         **({"projection_version": event["projection_version"]} if "projection_version" in event else {}),
                         "source_fingerprint": inspected["source_fingerprint"]})
 

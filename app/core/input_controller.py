@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import ctypes
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 from contextvars import ContextVar
 from io import BytesIO
 from pathlib import Path
@@ -11,6 +11,7 @@ from typing import Any, Callable, Optional
 
 from loguru import logger
 
+from app.core.clipboard_transaction import ClipboardTransactionError
 from app.core.runtime_input_authority import runtime_backend_input_is_active
 from app.core.keyboard_dispatch_diagnostics import (capture_keyboard_dispatch_state,
     emit_keyboard_dispatch_event, keyboard_dispatch_reference)
@@ -654,7 +655,7 @@ class InputController:
         restore_clipboard: bool = True,
         field_guard: Any | None = None,
     ) -> dict[str, Any]:
-        """先保存剪贴板，再校验当前输入目标并单次粘贴；异常出口也恢复。"""
+        """在已核验的目标粘贴文本；无法暂存剪贴板时，空白 Excel 区域可逐格键入。"""
         self._ensure_windows_input()
         bound = self._require_bound_window()
         snapshot = self._text_target_snapshot(bound)
@@ -681,7 +682,22 @@ class InputController:
                 window_handle=int(bound.handle),
                 click_point=(x, y),
             )
-        with dispatch, self._clipboard_text_transaction(text, restore=restore_clipboard) as clipboard:
+        with dispatch, ExitStack() as stack:
+            try:
+                clipboard = stack.enter_context(self._clipboard_text_transaction(text, restore=restore_clipboard))
+            except ClipboardTransactionError as exc:
+                # Only a rejected snapshot is known to precede all input and clipboard writes.
+                if not (exc.code == "unsupported_format" and exc.restore_status == "not_started"
+                        and not exc.cleanup_errors and restore_clipboard and click_before_typing
+                        and not clear_existing and not submit and keyboard_target is None and field_guard is None
+                        and (getattr(bound, "process_name", None) or "").casefold() == "excel.exe"
+                        and ("\t" in text or "\n" in text)):
+                    raise
+                try:
+                    return self._type_excel_grid_without_clipboard(text, bound, snapshot, x, y, dispatch)
+                except Exception as grid_error:
+                    grid_error._type_text_backend = "SendInput+ExcelGrid"
+                    raise
             if self._text_target_snapshot(self._require_bound_window()) != snapshot:
                 raise RuntimeError("Text target window changed before focus/click")
             if click_before_typing:
@@ -748,6 +764,39 @@ class InputController:
             "clipboard_verify_attempts": verify_attempts,
             "clipboard_paste_settle_ms": int(CLIPBOARD_PASTE_SETTLE_SECONDS * 1000),
         }
+
+    def _type_excel_grid_without_clipboard(self, text, bound, snapshot, x, y, dispatch):
+        from app.core.excel_grid_keyboard import prepare_excel_grid
+        from app.core.unicode_keyboard import send_unicode_text
+
+        def verify_target():
+            self._ensure_windows_input()
+            self._verify_text_target(snapshot, x=x, y=y)
+
+        def verify_bound():
+            self._ensure_windows_input()
+            if self._text_target_snapshot(self._require_bound_window()) != snapshot:
+                raise RuntimeError("Excel target changed before focus/click")
+
+        verify_bound()
+        with prepare_excel_grid(bound, x, y, text) as grid:
+            verify_bound()
+            dispatch.record("focus", "started")
+            click = self.click_point(x, y, move_before_click=True, settle_ms=100, hold_ms=50,
+                                     pre_input_validator=verify_target)
+            dispatch.record("focus", "completed")
+            verify_target()
+            # A partially entered range must never be replayed.
+            dispatch.record("text", "started")
+            verified = grid.write(lambda cell: send_unicode_text(cell, verify_target),
+                                  lambda key: self._press_chord(list(EDITING_KEY_CHORDS[key])), verify_target)
+        dispatch.record("text", "completed")
+        return {"typed": True, "typing_dispatch": dispatch.reference(), "input_backend": "SendInput+ExcelGrid",
+                "window_handle": int(bound.handle), "window_title": bound.title, "text_length": len(text),
+                "click_before_typing": True, "click_result": click, "clear_existing": False, "submit": False,
+                "restore_clipboard": True, "clipboard_restore_status": "untouched",
+                "clipboard_verified_before_paste": False, "clipboard_verify_attempts": 0,
+                "clipboard_paste_settle_ms": 0, "excel_grid": verified}
 
     @feedback("acting", hide=True)
     def press_key(self, key: str, *, x: int, y: int) -> dict[str, Any]:

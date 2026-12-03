@@ -2,7 +2,9 @@
 
 这个入口用于把稳定的软件功能教给 Runtime，再用截图匹配重复执行。主 Agent 仍负责每次变化的数据、选区及业务核对。例如插入图表时，先准备本次选区，记忆只保存打开图表菜单和选择图表类型的固定步骤。
 
-当前是 `codex/function-memory-capabilities` 的实验学习入口。本地实验包 `Function-Learning-Experiment-20261118-r5.zip` 包含学习页面和三份草稿样例，沿用开发分支 Runtime 0.1.11。原实验包已在同机全新 Python 3.12 环境启动，当前组件复用该环境进行离线验证。跨电脑安装和真实鼠标教学仍待验收。
+本分支的本地候选包提供独立工作台和 Agent 共享工作台两个入口。第一次使用请看[学习模式快速开始](../FUNCTION_LEARNING_PREVIEW.zh-CN.md)。12 月 2 日的候选包已完成[英文 Excel 真机验收](../verification/FUNCTION_LEARNING_PREVIEW_EXCEL_20261203.zh-CN.md)。跨电脑安装和真人混合动作教学仍待验收。
+
+早期实验包 `Function-Learning-Experiment-20261118-r5.zip` 带有三份草稿样例，使用开发分支 Runtime 0.1.11，曾在同机全新 Python 3.12 环境启动。
 
 ## 打开界面
 

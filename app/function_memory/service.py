@@ -22,6 +22,7 @@ _FIELDS = {
     "propose_demonstration_step": ({"action", "recording_id", "event_id", "goal", "target_bbox", "anchor_bbox"}, {"after_bbox"}),
     "propose_step": ({"action", "execution_request_id", "target_bbox", "anchor_bbox"}, {"after_bbox", "application"}),
     "propose_sequence": ({"action", "memory_id", "title", "goal", "function_contract", "steps"}, set()),
+    "remember_sequence": ({"action", "memory_id", "title", "goal", "function_contract", "steps"}, {"parent_revision_sha256"}),
     "read_step_edit": ({"action", "memory_id", "revision_sha256", "step_id"}, set()),
     "propose_step_edit": ({"action", "memory_id", "revision_sha256", "step_id", "target_bbox", "anchor_bbox"}, {"after_bbox"}),
     "save": ({"action", "definition"}, {"parent_revision_sha256"}),
@@ -59,10 +60,16 @@ class FunctionMemoryService:
             from .authoring import propose_step
             return propose_step(self._session_directory(), self.library_root,
                 {key: value for key, value in request.items() if key != "action"})
-        if action == "propose_sequence":
+        if action in {"propose_sequence", "remember_sequence"}:
             from .draft import propose_sequence
-            return propose_sequence(self._session_directory(), self.library_root,
-                {key: value for key, value in request.items() if key != "action"})
+            candidate = propose_sequence(self._session_directory(), self.library_root,
+                {key: value for key, value in request.items() if key not in {"action", "parent_revision_sha256"}})
+            if action == "propose_sequence":
+                return candidate
+            entry = self.catalog.save(candidate["definition"],
+                parent_revision_sha256=request.get("parent_revision_sha256"))
+            return {**candidate, "status": "saved", "memory": entry,
+                    "review_required": entry["review"] is None}
         if action in {"read_step_edit", "propose_step_edit"}:
             from .image_editor import read_step_edit_context, propose_step_edit
             if (type(request["revision_sha256"]) is not str or not _HASH.fullmatch(request["revision_sha256"])

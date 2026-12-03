@@ -415,6 +415,30 @@ class DeterministicFakeBackend:
         )
 
 
+def _verified_text_transport(result, text, *, allow_excel_grid):
+    backend = result.get("input_backend", "SendInput+clipboard")
+    if backend == "SendInput+clipboard":
+        return (result.get("clipboard_restore_status") == "restored"
+                and result.get("clipboard_verified_before_paste") is True)
+    if backend != "SendInput+ExcelGrid" or not allow_excel_grid:
+        return False
+    grid, dispatch = result.get("excel_grid"), result.get("typing_dispatch")
+    if not isinstance(grid, dict) or not isinstance(dispatch, dict):
+        return False
+    rows = text.replace("\r\n", "\n").removesuffix("\n").split("\n")
+    columns = len(rows[0].split("\t"))
+    expected_counts = {"grid_rows": len(rows), "grid_columns": columns, "cells_verified": len(rows) * columns}
+    return (all(len(row.split("\t")) == columns for row in rows)
+            and all(type(grid.get(k)) is int and grid[k] == v for k, v in expected_counts.items())
+            and grid.get("typed") is True and grid.get("clipboard_used") is False
+            and grid.get("final_cell_verified") is True
+            and result.get("clipboard_restore_status") == "untouched"
+            and result.get("clipboard_verified_before_paste") is False
+            and dispatch.get("schema") == "typing_dispatch.v1"
+            and dispatch.get("focus_dispatch") == dispatch.get("text_dispatch") == "completed"
+            and dispatch.get("selection_dispatch") == dispatch.get("submit_dispatch") == "not_started")
+
+
 class ExistingWindowsBackendAdapter:
     def __init__(
         self,
@@ -559,8 +583,9 @@ class ExistingWindowsBackendAdapter:
                 or result.get("click_before_typing") is not (parameters.reviewed.clear_existing if command.text_guard is not None else True)
                 or result.get("clear_existing") is not parameters.reviewed.clear_existing
                 or result.get("submit") is not False or result.get("restore_clipboard") is not True
-                or result.get("clipboard_restore_status") != "restored"
-                or result.get("clipboard_verified_before_paste") is not True
+                or not _verified_text_transport(result, parameters.text, allow_excel_grid=(
+                    command.text_guard is None and not parameters.reviewed.clear_existing
+                    and (getattr(bound, "process_name", None) or "").casefold() == "excel.exe"))
             ):
                 return BackendDispatchReceipt(receipt_ref=receipt_ref, status="indeterminate", reason_code="backend_result_lost")
         elif not isinstance(result, dict) or result.get("clicked") is not True:

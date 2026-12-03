@@ -288,16 +288,64 @@ class WindowManager:
                             base.setdefault("capture_overlay_exemptions", []).append(exemption)
                             current = int(win32gui.GetWindow(current, win32con.GW_HWNDNEXT) or 0)
                             continue
-                        if not allow_partial:
-                            return {**base, "reason": "capture_window_occluded", "occluding_window_handle": current}
-                        regions.add((max(left, other_left), max(top, other_top),
-                                     min(right, other_right), min(bottom, other_bottom)))
+                        surface = (other_left, other_top, other_right, other_bottom)
+                        paint_regions = self._teams_sharing_border_regions(current, surface) or (surface,)
+                        for x1, y1, x2, y2 in paint_regions:
+                            overlap = (max(left, x1), max(top, y1), min(right, x2), min(bottom, y2))
+                            if overlap[0] >= overlap[2] or overlap[1] >= overlap[3]:
+                                continue
+                            if not allow_partial:
+                                return {**base, "reason": "capture_window_occluded", "occluding_window_handle": current}
+                            regions.add(overlap)
                         if len(regions) > 256:
                             return base
                 current = int(win32gui.GetWindow(current, win32con.GW_HWNDNEXT) or 0)
             return base
         except Exception as error:
             return {**base, "error_type": type(error).__name__}
+
+    @staticmethod
+    def _windows_package_family(pid: int) -> str:
+        import ctypes
+        from ctypes import wintypes
+
+        process = win32api.OpenProcess(0x1000, False, pid)  # PROCESS_QUERY_LIMITED_INFORMATION
+        try:
+            query = ctypes.WinDLL("kernel32").GetPackageFamilyName
+            query.argtypes = (wintypes.HANDLE, ctypes.POINTER(wintypes.UINT), wintypes.LPWSTR)
+            length = wintypes.UINT(65)  # PACKAGE_FAMILY_NAME_MAX_LENGTH plus terminator
+            output = ctypes.create_unicode_buffer(length.value)
+            return output.value if query(int(process), ctypes.byref(length), output) == 0 else ""
+        finally:
+            process.Close()
+
+    def _teams_sharing_border_regions(self, hwnd, rect):
+        """The packaged Teams sharing outline spans a monitor but paints only its rim."""
+        try:
+            if win32gui.GetClassName(hwnd) != "ScreenBorderWindow":
+                return None
+            required = (win32con.WS_EX_LAYERED | win32con.WS_EX_TRANSPARENT | win32con.WS_EX_TOPMOST
+                        | win32con.WS_EX_TOOLWINDOW | win32con.WS_EX_NOACTIVATE)
+            if (win32gui.GetWindowLong(hwnd, win32con.GWL_EXSTYLE) & required != required
+                    or win32gui.IsWindowEnabled(hwnd) or win32gui.GetWindowText(hwnd)):
+                return None
+            monitor = win32api.GetMonitorInfo(win32api.MonitorFromWindow(hwnd))["Monitor"]
+            pid = self._get_process_id(hwnd)
+            if (tuple(monitor) != rect or not pid or self._get_process_name(pid) != "ms-teams.exe"
+                    or self._windows_package_family(pid) != "MSTeams_8wekyb3d8bbwe"
+                    or self._get_process_id(hwnd) != pid):
+                return None
+            # Reserve a margin around all four edges, including at high DPI.
+            import ctypes
+            dpi = ctypes.windll.user32.GetDpiForWindow(hwnd)
+            if dpi <= 0:
+                return None
+            rim = math.ceil(12 * dpi / 96)
+            left, top, right, bottom = rect
+            return ((left, top, right, top + rim), (left, bottom - rim, right, bottom),
+                    (left, top, left + rim, bottom), (right - rim, top, right, bottom))
+        except Exception:
+            return None
 
     def _capture_overlay_allowlist_match(self, handle: int) -> dict[str, object] | None:
         """只读识别录屏白名单；保留真实合成像素供模型判断目标遮挡。"""

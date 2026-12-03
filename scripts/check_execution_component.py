@@ -1,5 +1,6 @@
 """树外执行组件预检：真实输入入口与描述一致性，不创建宿主或输入。"""
 import argparse
+from contextlib import ExitStack, contextmanager
 from copy import deepcopy
 from hashlib import sha256
 import importlib
@@ -7,6 +8,54 @@ import json
 from pathlib import Path
 import sys
 import tempfile
+from unittest.mock import patch
+
+
+@contextmanager
+def offline_socket_guard():
+    """Fail if a dependency probe starts a listener, resolves DNS or connects."""
+    def denied(*args, **kwargs):
+        raise RuntimeError("execution component preflight forbids socket/network operations")
+
+    operations = ("socket.socket.bind", "socket.socket.listen", "socket.socket.connect",
+                  "socket.socket.connect_ex", "socket.create_connection", "socket.getaddrinfo")
+    with ExitStack() as stack:
+        for name in operations:
+            stack.enter_context(patch(name, denied))
+        yield operations
+
+
+def offline_asgi_loop_factory():
+    """Use a local Windows pipe for TestClient's cross-thread loop wakeup.
+
+    CPython's Windows Proactor loop normally implements this private wakeup
+    with an AF_INET socketpair. The offline probe instead keeps the same IOCP
+    read/cancel/close flow over Windows pipe handles; no listener is needed.
+    This factory is used only by the in-process payload probe below.
+    """
+    import asyncio
+    if sys.platform != "win32":
+        return asyncio.new_event_loop()
+    import _winapi
+    from asyncio import windows_utils
+
+    class PipeWriter(windows_utils.PipeHandle):
+        def send(self, data):
+            written, error = _winapi.WriteFile(self.fileno(), data)
+            if error:
+                raise OSError(error, "offline ASGI wakeup pipe write failed")
+            return written
+
+    class OfflineProactorLoop(asyncio.ProactorEventLoop):
+        def _make_self_pipe(self):
+            reader, writer = windows_utils.pipe(overlapped=(True, False))
+            self._ssock = windows_utils.PipeHandle(reader)
+            self._csock = PipeWriter(writer)
+            self._internal_fds += 1
+
+    # TestClient constructs and closes this loop on its portal thread. Unlike
+    # the main thread, that thread never installs a signal wakeup socket fd.
+    return OfflineProactorLoop()
 
 
 def _check_adaptive_decision_dependencies(session):
@@ -204,7 +253,8 @@ def check_function_studio(root):
         studio = studio_module.FunctionStudio(root, Path(temporary) / "data", session_factory=no_desktop)
         try:
             app = studio_http.create_studio_app(studio, origin=origin, token=token)
-            with TestClient(app, base_url=origin) as client:
+            with TestClient(app, base_url=origin,
+                            backend_options={"loop_factory": offline_asgi_loop_factory}) as client:
                 index = client.get("/")
                 if index.status_code != 200 or "__STUDIO_TOKEN__" in index.text:
                     raise ValueError("Studio payload HTML failed to load")
@@ -253,6 +303,7 @@ def check_function_studio(root):
     return {"passed": True, "static_paths": static_paths, "default_read_only": True,
         "offline_edit_completed": True, "desktop_factory_calls": len(calls), "host_started": False,
         "input_executed": False, "network_used": False, "qt_imported": False,
+        "asyncio_wakeup": "windows_pipe" if sys.platform == "win32" else "platform_local",
         "limitation": "In-process ASGI page and offline editing check; no browser, fresh environment install or desktop acceptance"}
 
 
@@ -311,7 +362,9 @@ if __name__ == "__main__":
     parser.add_argument("--report", type=Path, required=True)
     args = parser.parse_args()
     try:
-        result = check(args.root)
+        with offline_socket_guard() as blocked:
+            result = check(args.root)
+        result.update(network_used=False, socket_operations_blocked=list(blocked))
     except Exception as error:
         result = {"passed": False, "error_type": type(error).__name__, "error": str(error),
                   "input_executed": False, "host_started": False}

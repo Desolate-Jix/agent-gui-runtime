@@ -39,6 +39,10 @@ RESOURCES = (
     "app/function_memory/web/index.html", "app/function_memory/web/studio.js", "app/function_memory/web/studio.css",
     "docs/development/FUNCTION_LEARNING_STUDIO.md", "docs/development/FUNCTION_MEMORY_API.md",
     "docs/development/GENERAL_FUNCTION_LEARNING_PLAN_20261116.md",
+    "docs/FUNCTION_LEARNING_PREVIEW.md", "docs/FUNCTION_LEARNING_PREVIEW.zh-CN.md",
+    "docs/development/FUNCTION_LEARNING_FIRST_PREVIEW_20261202.zh-CN.md",
+    "docs/verification/ENGLISH_EXCEL_FUNCTION_MEMORY_20261202.md",
+    "docs/verification/FUNCTION_LEARNING_PREVIEW_EXCEL_20261203.zh-CN.md",
     "docs/development/FUNCTION_MEMORY_CAPABILITIES_PLAN_20261112.md",
     "docs/verification/FUNCTION_MEMORY_CHART_CAPABILITIES_20261112.md",
     "docs/verification/FUNCTION_MEMORY_EXCEL_LIVE_20261112.md",
@@ -133,17 +137,20 @@ def reject_gui_dependencies(root, sources):
                                  + ":" + str(node.lineno))
 
 
-def collect_execution_sources(root):
+def collect_execution_sources(root, *, extra_entries=(), extra_resources=()):
     root = Path(root).resolve()
     # 模型服务启动脚本由配置路径加载，不把字符串依赖误当普通导入闭合。
     worker_entries = tuple(path.relative_to(root).as_posix()
                            for path in sorted((root / "scripts/model_servers").glob("*.py")))
-    entries = ENTRIES + worker_entries
+    entries = ENTRIES + worker_entries + tuple(extra_entries)
     sources = collect_module_sources(root, entries)
     reject_gui_dependencies(root, sources)
-    resources = list(RESOURCES)
+    resources = list(RESOURCES) + list(extra_resources)
     resources += [path.relative_to(root).as_posix() for path in
                   sorted((root / "scripts/model_servers").glob("*.ps1"))]
+    resources += [path.relative_to(root).as_posix() for path in
+                  sorted((root / "docs/development/runtime-workflows").iterdir())
+                  if path.is_file() and path.suffix in {".md", ".html", ".svg"}]
     resources += [path.relative_to(root).as_posix() for path in sorted((root / "schemas").rglob("*.json"))]
     resources += [path.relative_to(root).as_posix() for path in sorted((root / "app").rglob("*.json"))]
     for relative in resources:
@@ -171,13 +178,14 @@ def verify_component(output, report, *, python):
     return evidence
 
 
-def build(root, output, *, version, python=None):
+def build(root, output, *, version, python=None, extra_entries=(), extra_resources=()):
     root, output = Path(root).resolve(), Path(output).resolve()
     if output.exists():
         raise FileExistsError(str(output))
     if not isinstance(version, str) or not version.strip():
         raise ValueError("execution component version is required")
-    entries, resources, _ = collect_execution_sources(root)
+    entries, resources, _ = collect_execution_sources(root,
+        extra_entries=extra_entries, extra_resources=extra_resources)
     source_manifest = copy_component_sources(root, output, entries, resources=resources)
     installation_files = [row["path"] for row in source_manifest["files"]]
     installation_files.append("COMPONENT_SOURCE_MANIFEST.json")

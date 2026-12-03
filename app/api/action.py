@@ -3959,6 +3959,7 @@ def type_text(request: TypeTextRequest) -> APIResponse:
             submit=request.submit,
             restore_clipboard=request.restore_clipboard,
         )
+        result["execution_path"]["input_backend"] = result["type_result"].get("input_backend", "SendInput+clipboard")
         result["execution_path"]["action_executed"] = True
         result["operation_trace_link"] = operation_trace_link(operation_context, result_status="executed")
         result["trace_path"] = write_trace(
@@ -3972,6 +3973,14 @@ def type_text(request: TypeTextRequest) -> APIResponse:
     except Exception as exc:
         from app.core.typing_dispatch import typing_dispatch_from_error
         dispatch = typing_dispatch_from_error(exc)
+        if getattr(exc, "_type_text_backend", None) == "SendInput+ExcelGrid":
+            result["execution_path"]["input_backend"] = "SendInput+ExcelGrid"
+            from app.core.excel_grid_keyboard import ExcelGridError
+            if isinstance(exc, ExcelGridError):
+                result["excel_grid_failure"] = {
+                    "code": exc.code, "phase": exc.phase, "completed_cells": exc.completed_cells,
+                    "input_attempted": exc.input_attempted, "input_unknown": exc.input_unknown,
+                }
         result["execution_path"]["action_executed"] = dispatch["action_executed"] if dispatch is not None else None
         result["input_started"] = dispatch["input_started"] if dispatch is not None else None
         if dispatch is not None:

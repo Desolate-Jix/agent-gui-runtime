@@ -2,6 +2,8 @@
 
 日期：2026-11-16。工作分支：`codex/function-memory-capabilities`。
 
+2026-12-02 首批交付的范围、排期与放行标准见[学习模式首批用户预览发布计划](FUNCTION_LEARNING_FIRST_PREVIEW_20261202.zh-CN.md)。
+
 本文规划从现有功能记忆原型走向可试用的通用学习第一版。2026-11-16 已开始首批离线开发，当前实现进度见文末；阶段验收目标不代表已经全部实现或发布。既有功能边界与历史验收继续见 [功能记忆计划](FUNCTION_MEMORY_CAPABILITIES_PLAN_20261112.md)，实际接口以 [功能记忆 API](FUNCTION_MEMORY_API.md) 为准。
 
 <a id="desktop-learning-next"></a>

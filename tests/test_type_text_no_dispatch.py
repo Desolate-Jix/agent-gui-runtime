@@ -70,6 +70,35 @@ def route(timed_scene, monkeypatch, tmp_path):
     return SimpleNamespace(run=run, state=state, events=events, coordinator=co, manager=manager)
 
 
+def test_grid_readback_failure_reports_progress_and_cannot_be_replayed_as_zero(route, monkeypatch):
+    from contextlib import nullcontext
+    from app.api import action
+    from app.core import excel_grid_keyboard
+    from app.core.clipboard_transaction import ClipboardTransactionError
+
+    route.manager.get_bound_window().process_name = "EXCEL.EXE"
+    route.state.failure = None
+
+    def reject(*args, **kwargs):
+        raise ClipboardTransactionError("unsupported_format", "not_started")
+
+    def interrupted(*args):
+        raise excel_grid_keyboard.ExcelGridError(
+            "excel_grid_result_mismatch", input_attempted=True, input_unknown=True,
+            completed_cells=1, phase="result_verification")
+
+    monkeypatch.setattr(action.input_controller, "_clipboard_text_transaction", reject)
+    monkeypatch.setattr(excel_grid_keyboard, "prepare_excel_grid",
+                        lambda *args: nullcontext(SimpleNamespace(write=interrupted)))
+    receipt = route.run(text="Units\tMean", click_before_typing=True, clear_existing=False)
+    data = receipt["response"]["data"]
+    assert data["execution_path"]["input_backend"] == "SendInput+ExcelGrid"
+    assert data["excel_grid_failure"]["completed_cells"] == 1
+    assert data["typing_dispatch"]["text_dispatch"] == "started"
+    assert receipt["phase"] == "result_unknown"
+    assert not local_receipt_zero_input_verified(receipt, "type_text")
+
+
 def test_first_keyboard_rejection_is_verified_zero_input_and_survives_json(route):
     receipt = route.run()
     assert receipt["response"]["success"] is False

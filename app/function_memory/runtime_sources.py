@@ -83,6 +83,7 @@ def _read(session, execution_request_id):
         "application": deepcopy(inspected["application"]), "window_identity": deepcopy(inspected["window_identity"]),
         "before": deepcopy(inspected["frames"]["before"]), "after": deepcopy(inspected["frames"]["after"]),
         "modified_at": modified, **({"completed_at": completed} if completed is not None else {}),
+        **({"execution_timing": deepcopy(inspected["execution_timing"])} if "execution_timing" in inspected else {}),
         "parameter_required": bool(inspected["parameters"])}
 
 

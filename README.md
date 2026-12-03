@@ -1,6 +1,6 @@
-**Function memory development branch.** An Agent can learn a fixed menu sequence in Excel and reuse it on a new selection. See the [English Excel trial and timings](docs/verification/ENGLISH_EXCEL_FUNCTION_MEMORY_20261202.md) and [execution and learning workflows in English and Chinese](docs/development/runtime-workflows/README.md).
+**Function memory development branch.** An Agent learned filtering, chart insertion and sorting on 500 rows in English Excel, then reused the same revisions on 600 rows after each of three Runtime host restarts. [Excel acceptance results and timings (Chinese)](docs/verification/FUNCTION_LEARNING_PREVIEW_EXCEL_20261203.zh-CN.md) · [Earlier English Excel trial](docs/verification/ENGLISH_EXCEL_FUNCTION_MEMORY_20261202.md) · [Execution and learning workflows](docs/development/runtime-workflows/README.md).
 
-The installation instructions below cover execution **0.1.11** and Amadeus **extension 0.0.9**. Function Learning Studio currently runs from this source branch. [Execution release](docs/releases/EXECUTION_0111_20261028.md) · [Extension release](docs/releases/AMADEUS_CONNECTOR_009_20261106.md) · [Installation recovery](docs/RUNTIME_018_SETTLEMENT_RECOVERY.md).
+To try teaching a function with the local candidate ZIP, follow the [Function Learning quick start](docs/FUNCTION_LEARNING_PREVIEW.md). The installation instructions below cover execution **0.1.11** and Amadeus **extension 0.0.9**. [Execution release](docs/releases/EXECUTION_0111_20261028.md) · [Extension release](docs/releases/AMADEUS_CONNECTOR_009_20261106.md) · [Installation recovery](docs/RUNTIME_018_SETTLEMENT_RECOVERY.md).
 
 <div align="center">
 

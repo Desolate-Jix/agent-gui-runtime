@@ -198,6 +198,37 @@ instant_memory(request={"action": "disable", "memory_id": "open-record-panel",
 
 2026-11-16 新增的 `propose_sequence` 仅整理本会话已有的成功操作，不启动录制器、不派发输入、不保存或启用目录修订。调用方选择固定功能的步骤及顺序；准备数据、修正误点等动作应排除在该列表外。每个来源仍经过 `propose_step` 的原图、原回执和输入事实检查。
 
+普通 Agent 在完成任务后，可直接使用 `remember_sequence` 把已核对的固定动作保存为草稿，无需本地脚本、手工拼接定义或启动录制。先用现有 `instant_image(request_id=original_id, view="before")`／`view="after"` 读取这些操作的原尺寸图片，准备框与稳定功能说明；随后调用下例。该入口与 `propose_sequence` 使用同一生成器，再调用现有 `save`，不重放原操作，也不代替审核、试运行、启用和当前业务结果核验。
+
+```python
+saved = instant_memory(request={
+    "action": "remember_sequence",
+    "memory_id": "excel-enable-filters-on-selection",
+    "title": "为当前选区启用筛选",
+    "goal": "为 Agent 已准备的选区启用筛选。",
+    "function_contract": function_contract,  # 使用上文 v2 合同
+    "steps": [{
+        "execution_request_id": original_id,
+        "step_id": "enable-filters",
+        "label": "启用筛选",
+        "target_bbox": target_box,
+        "anchor_bbox": anchor_box,
+        "after_bbox": after_box,
+        "result_instruction": "检查本次选区的表头是否显示筛选箭头，表头位置由当前任务数据决定。"
+    }]
+})
+binding = {"memory_id": saved["memory"]["memory_id"],
+           "revision_sha256": saved["memory"]["revision_sha256"]}
+# 可按精确修订读取；即使原会话结束，已归档的图像仍支持工作台查看和编辑。
+instant_memory(request={"action": "get", **binding})
+```
+
+返回的 `status` 为 `saved`，`memory` 是目录真实保存项，包含精确修订与状态；同时保留 `definition`、`sources`、`graph`、`candidates`、`unresolved_items`。首次保存为 `draft`，`input_executed:false`，`task_effect_verified:null`。相同内容重试复用同一修订，不重置既有审核／启用状态、不把旧修订重新指向最新；`review_required` 反映返回修订是否尚无审核。修改已有内容必须提供当前 `parent_revision_sha256`，否则拒绝覆盖。全部原来源、框边界、参数绑定及应用／窗口一致性先经过校验，失败不会发布部分目录定义；所有文件仍由宿主选择和核验，请求不能传入来源路径、成功标志或审核身份。
+
+`sources[].execution_timing` 在原 `local_direct_step_v1` 确实记载有效带时区时间戳时返回 `scope:"original_local_invocation"` 及原始 `started_at`／`finished_at`；二者都有且时间顺序成立时计算 `elapsed_seconds`。异步操作读取原终态中的同一调用记录。没有可靠记录的字段保持缺失，不用文件修改时间、候选生成耗时或调用方等待补造。该区间仅表示原本地调用，不能当作整项任务总耗时、模型推理、调用方空档或有记录的用户等待。
+
+每行可选 `label` 只修改展示名称，不改变原动作目标。结果随选区、表格布局或业务数据移动时，提供 `result_instruction` 明确要求原 Agent 检查本次截图的结果；该字段仅接受带 `after_bbox` 原证据的点击步骤。示范后图保存至 `presentation.step_evidence` 供查看和编辑，该步执行条件变为 `agent_judgment` + `review_policy:"always_main"`；末步的整体完成条件使用同一语义条件。示范区域不能代替本次审核，即使本次图片恰好与示范完全相同也不自动判定完成。该规则与工作台保存使用同一实现，调用方无需手工修补定义。
+
 ```python
 draft = instant_memory(request={
     "action": "propose_sequence",
@@ -216,7 +247,7 @@ draft = instant_memory(request={
 saved = instant_memory(request={"action": "save", "definition": draft["definition"]})
 ```
 
-`reviewed_sources` 的 ID 和框必须来自本会话真实原操作；这里没有给出可直接运行的示例资产。所有来源的应用元数据须与现有后端要求一样精确一致，窗口句柄、PID 和进程出生时间也须一致；跨应用、跨窗口或同 HWND 的不同进程不能组合。重复原 ID、重复 `step_id` 拒绝。省略 `step_id` 时按列表顺序生成 `step-1`、`step-2` 等，没有新增固定步数上限，现有请求大小限制仍适用。
+两种入口的 `reviewed_sources` ID 和框都必须来自本会话真实原操作；这里没有给出可直接运行的示例资产。所有来源的应用元数据须与现有后端要求一样精确一致，窗口句柄、PID 和进程出生时间也须一致；跨应用、跨窗口或同 HWND 的不同进程不能组合。重复原 ID、重复 `step_id` 拒绝。省略 `step_id` 时按列表顺序生成 `step-1`、`step-2` 等，没有新增固定步数上限，现有请求大小限制仍适用。每行都支持上述可选 `label`、`result_instruction`；`propose_sequence` 仍只生成未保存候选。
 
 输入动作可在该行指定 `parameter_name`，默认使用 `text_1`、`text_2` 等行序号名称，避免多个字段意外共用一份文字；重名拒绝。示范的实际文字留在原回执，不复制到草稿参数默认值。后续 `compile.inputs` 必须提供每个字段的本次值，`prepared_context` 不替代这些动作参数。Studio 的动作字符串参数支持多行输入，提交时保留 `\n` 和空行，不按行拆成多个参数。
 
