@@ -1,5 +1,5 @@
 {
-  "counts_as_of": "2026-12-02",
+  "counts_as_of": "2026-12-03",
   "source": "https://api.github.com/repos/Desolate-Jix/agent-gui-runtime/releases",
   "metric": "Current release asset download counts accumulated by release publication date, not download occurrence date.",
   "scope": "Execution installers, update ZIPs and Amadeus wheels, including repeated downloads.",
@@ -127,19 +127,19 @@
     {
       "tag": "amadeus-extension-v0.0.8",
       "published_at": "2026-10-28T01:17:32Z",
-      "downloads": 23,
+      "downloads": 26,
       "components": {
         "installer": 0,
         "update": 0,
-        "extension": 23
+        "extension": 26
       }
     },
     {
       "tag": "instant-v0.1.11",
       "published_at": "2026-10-28T01:18:12Z",
-      "downloads": 9,
+      "downloads": 14,
       "components": {
-        "installer": 6,
+        "installer": 11,
         "update": 3,
         "extension": 0
       }
