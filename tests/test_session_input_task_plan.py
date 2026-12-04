@@ -63,6 +63,106 @@ def test_original_plan_controls_close_only_with_terminal_dispatch(tmp_path, monk
     assert before == {p: p.read_bytes() for p in s.session.rglob("*") if p.is_file()}
 
 
+def automatic_plan_rounds(tmp_path, monkeypatch, *, count=3, capabilities=None):
+    from tests.test_automatic_plan_learning import _scene, _plan, _finish
+    from app.function_memory.automation_settings import set_learning_enabled
+    s = _scene(tmp_path, monkeypatch)
+    # The normal host and its settlement reader share this exact library root.
+    s.root = tmp_path / "memory-library"
+    s.co._memory_library_root = s.root
+    set_learning_enabled(s.root, True)
+    s.reopen()
+    source = _plan()
+    rounds = []
+    for mode in ("learn", "trial", "reuse")[:count]:
+        if rounds:
+            s.reopen()
+        request = {"action": "start", "plan": deepcopy(source)}
+        if capabilities is not None:
+            request["vision_capabilities"] = deepcopy(capabilities)
+        start = control(s, request, mode + "-start")
+        s.run_id = start["run_id"]
+        final, originals = _finish(s)
+        assert final["status"] == "completed" and final["automatic_learning"]["mode"] == mode
+        rounds.append((mode, s.run_id, originals))
+    return s, rounds
+
+
+@pytest.mark.parametrize("capabilities", [None, {"image_transport": "supported", "current_vision": "supported"}])
+def test_automatic_plan_learn_trial_and_reuse_settle_from_original_stored_states(tmp_path, monkeypatch, capabilities):
+    s, rounds = automatic_plan_rounds(tmp_path, monkeypatch, capabilities=capabilities)
+    trial = read_json_snapshot(s.runtime.backend._path(s.run_id))
+    assert s.runtime.backend.status(s.run_id) != trial  # Public projection adds the function outcome.
+    before = {p: p.read_bytes() for p in s.session.rglob("*") if p.is_file()}
+    proof = inspect(s.session)
+    assert proof["input_terminal_settlement_verified"] is True
+    for mode, run_id, originals in rounds:
+        assert proof["commands"][mode + "-start"] == {"kind": "task_plan", "terminal_status": "completed",
+            "action_executed": True, "run_id": run_id}
+        assert all(proof["commands"][row.command_id]["action_executed"] is True for row in originals)
+        assert "task-plans/automatic-learning/" + run_id + ".json" in proof["files"]
+    assert before == {p: p.read_bytes() for p in s.session.rglob("*") if p.is_file()}
+
+
+@pytest.mark.parametrize("damage", ["unknown_nested", "orphan", "extra_field", "request", "target", "application",
+    "memory", "mode", "revision", "outcome", "missing_journal", "requested_plan"])
+def test_automatic_plan_journal_is_authenticated_instead_of_filtered(tmp_path, monkeypatch, damage):
+    s, rounds = automatic_plan_rounds(tmp_path, monkeypatch, count=2)
+    path = s.session / "task-plans/automatic-learning" / (s.run_id + ".json")
+    journal = read_json_snapshot(path)
+    if damage == "unknown_nested":
+        (path.parent / "unknown").mkdir()
+        write_json_snapshot(path.parent / "unknown/record.json", journal)
+    elif damage == "orphan":
+        write_json_snapshot(path.parent / ("trial-" + "a" * 64 + ".json"), journal)
+    elif damage == "missing_journal":
+        path.unlink()
+    elif damage == "requested_plan":
+        command = read_json_snapshot(s.session / "commands/trial-start.json")
+        command["request"]["plan"]["goal"] = "A different never-requested function"
+        save(s.session, "commands", "trial-start", command)
+        response = read_json_snapshot(s.session / "responses/trial-start.json")
+        response["command"] = command
+        save(s.session, "responses", "trial-start", response)
+    else:
+        if damage == "extra_field": journal["ignored"] = True
+        if damage == "request": journal["request_sha256"] = "0" * 64
+        if damage == "target": journal["target"]["process_id"] += 1
+        if damage == "application": journal["executable"] = "another.exe"
+        if damage == "memory": journal["memory_id"] = "auto-plan-" + "0" * 64
+        if damage == "mode": journal["mode"] = "reuse"
+        if damage == "revision": journal["revision_sha256"] = "0" * 64
+        if damage == "outcome": journal["outcome"] = {"status": "unrecognized_success"}
+        write_json_snapshot(path, journal)
+    with pytest.raises(ValueError, match="session_input_task_plan_"):
+        inspect(s.session)
+
+
+@pytest.mark.parametrize("damage", ["capability", "raw_control_hash", "pending_original"])
+def test_normalized_capability_binding_still_requires_original_hash_and_input(tmp_path, monkeypatch, damage):
+    from app.core.task_plan_input_terminal import _digest
+    s, rounds = automatic_plan_rounds(tmp_path, monkeypatch, count=2,
+        capabilities={"image_transport": "supported", "current_vision": "supported"})
+    path = s.runtime.runner._path(s.run_id)
+    runner = read_json_snapshot(path)
+    if damage == "capability":
+        runner["vision_capabilities"]["delegate_vision"] = "supported"
+    elif damage == "raw_control_hash":
+        # Hashing the persisted expanded fields would erase the caller's exact
+        # admission record, even though its values are semantically equivalent.
+        runner["control_requests"]["trial-start"]["command_sha256"] = _digest({"kind": "task_plan", "request": {
+            "action": "run", "run_id": s.run_id, "mode": "until_wait", "vision_capabilities": runner["vision_capabilities"]}})
+    else:
+        original = rounds[-1][2][0]
+        receipt = read_json_snapshot(s.session / "responses" / (original.command_id + ".json"))
+        receipt["status"] = "pending"
+        save(s.session, "responses", original.command_id, receipt)
+    if damage != "pending_original":
+        write_json_snapshot(path, runner)
+    with pytest.raises(ValueError, match="session_input_"):
+        inspect(s.session)
+
+
 @pytest.mark.parametrize("damage", ["active_trial", "active_runner", "ticket", "wait", "missing_source",
     "missing_runner", "source_changed", "missing_response", "response_changed", "image_changed", "image_missing",
     "history_action", "history_command", "start_plan", "start_origin", "runner_count", "continue_origin",
@@ -152,13 +252,13 @@ def test_plan_cancellation_cannot_hide_unsettled_original_worker(tmp_path, monke
 def test_plan_catalog_change_during_read_is_rejected(tmp_path, monkeypatch):
     s, _ = arranged(tmp_path, monkeypatch)
     from app.execution.task_plan_backend import TaskPlanBackend
-    original = TaskPlanBackend.status
+    original = TaskPlanBackend._load
     def changed(self, run_id):
         result = original(self, run_id)
         path = self._source_path(result["plan_id"])
         path.write_bytes(path.read_bytes() + b" ")
         return result
-    monkeypatch.setattr(TaskPlanBackend, "status", changed)
+    monkeypatch.setattr(TaskPlanBackend, "_load", changed)
     with pytest.raises(ValueError, match="session_input_catalog_changed"):
         inspect(s.session)
 

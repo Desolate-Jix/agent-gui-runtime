@@ -2,6 +2,7 @@
 import hashlib
 import json
 from pathlib import Path
+import re
 
 
 _TERMINAL = {"completed", "failed", "cancelled"}
@@ -51,6 +52,50 @@ def _review_bound(values, state, request, request_id):
             and request.get("review_packet_sha256") == packet["packet_sha256"]
             and request.get("evidence_sha256") == (packet.get(stage) or {}).get("sha256"))
     return False
+
+
+def _automatic_start(journal, state, source, requested):
+    """Authenticate the Runtime's saved selection, never a caller-supplied route."""
+    from app.function_memory.automatic_plan import _contract, _eligible, _id, _parameterize
+    fields = {"request_sha256", "target", "executable", "memory_id", "mode", "revision_sha256"}
+    _require(isinstance(journal, dict) and fields <= set(journal) <= fields | {"outcome"}
+        and _eligible(requested) and journal["request_sha256"] == _digest(requested)
+        and journal["target"] == state["target_identity"]
+        and isinstance(journal["executable"], str) and bool(journal["executable"])
+        and not any(c in journal["executable"] for c in ("/", "\\", ":"))
+        and journal["executable"] == journal["executable"].casefold()
+        and journal["mode"] in {"learn", "trial", "reuse"}, "automatic_learning_binding")
+    invocation = _parameterize(requested)
+    _require(journal["memory_id"] == _id(journal["executable"], invocation), "automatic_learning_binding")
+    selected = source["plan"]
+    if journal["mode"] == "learn":
+        _require(journal["revision_sha256"] is None and selected == requested, "automatic_learning_plan")
+    else:
+        binding = selected.get("function_memory") or {}
+        _require(isinstance(journal["revision_sha256"], str)
+            and re.fullmatch(r"[0-9a-f]{64}", journal["revision_sha256"]) is not None
+            and binding == {"schema_version": "function_memory_binding.v2", "memory_id": journal["memory_id"],
+                "revision_sha256": journal["revision_sha256"], "mode": journal["mode"], "prepared_context": {}}
+            and selected["inputs"] == invocation["inputs"]
+            and _contract(selected) == _contract(invocation), "automatic_learning_plan")
+    if "outcome" not in journal:
+        return
+    outcome = journal["outcome"]
+    _require(isinstance(outcome, dict) and state["status"] == "completed", "automatic_learning_outcome")
+    status = outcome.get("status")
+    if status == "saved_for_trial":
+        _require(journal["mode"] == "learn" and set(outcome) == {"status", "revision_sha256", "learned_clicks"}
+            and isinstance(outcome["revision_sha256"], str)
+            and re.fullmatch(r"[0-9a-f]{64}", outcome["revision_sha256"]) is not None
+            and type(outcome["learned_clicks"]) is int and 0 < outcome["learned_clicks"] <= len(selected["steps"]),
+            "automatic_learning_outcome")
+    elif status in {"trial_passed_enabled", "reused", "turned_off"}:
+        _require(set(outcome) == {"status"} and (status == "turned_off"
+            or status == "trial_passed_enabled" and journal["mode"] == "trial"
+            or status == "reused" and journal["mode"] == "reuse"), "automatic_learning_outcome")
+    else:
+        _require(status == "learning_incomplete" and set(outcome) == {"status", "reason"}
+            and isinstance(outcome["reason"], str) and len(outcome["reason"]) <= 240, "automatic_learning_outcome")
 
 
 def settle_api_grounding(path, values, results, validate_worker, bind_dispatch):
@@ -159,12 +204,19 @@ def settle_task_plan_inputs(root, values, raw, input_result):
         _require(set(controls) == rejected, "runner_missing")
         return results
     backend = TaskPlanBackend(root)
-    states, runners, sources = {}, {}, set()
+    states, runners, sources, automatic = {}, {}, set(), {}
     for path, value in artifacts.items():
+        if path.startswith("task-plans/automatic-learning/"):
+            _require(re.fullmatch(r"task-plans/automatic-learning/(trial-[0-9a-f]{64})\.json", path) is not None,
+                "automatic_learning_layout")
+            automatic[Path(path).stem] = value
+            continue
         _require(path.count("/") == 1, "layout_invalid")
         if path.startswith("task-plans/trial-"):
             run_id = Path(path).stem
-            state = backend.status(run_id)
+            # status() adds the public function outcome projection. The stored
+            # trial is authenticated by the same loader before byte comparison.
+            state = backend._load(run_id)
             _require(state == value and state.get("status") in _TERMINAL
                 and state.get("pending") is None, "unsettled")
             source = backend._source(state)
@@ -183,6 +235,7 @@ def settle_task_plan_inputs(root, values, raw, input_result):
         else:
             _require(path.startswith("task-plans/task-plan-"), "artifact_unknown")
     _require(states and set(states) == set(runners), "runner_missing")
+    _require(set(automatic) <= set(states), "automatic_learning_orphan")
     _require(not receipt_owners or all(state["owner_id"] in receipt_owners for state in states.values()),
         "control_owner_mismatch")
     for request_id in rejected:
@@ -212,9 +265,12 @@ def settle_task_plan_inputs(root, values, raw, input_result):
         source, runner = backend._source(state), runners[run_id]
         start_id = state.get("start_transport_request_id") or state["start_request_id"]
         start = controls.get(start_id)
-        _require(isinstance(start, dict) and start.get("request", {}).get("action") == "start"
-            and start["request"].get("plan") == source["plan"], "start_binding")
+        _require(isinstance(start, dict) and start.get("request", {}).get("action") == "start", "start_binding")
         request = validate_task_plan_request(start["request"])
+        if run_id in automatic:
+            _automatic_start(automatic[run_id], state, source, request["plan"])
+        else:
+            _require(start["request"].get("plan") == source["plan"], "start_binding")
         _require(run_id == "trial-" + _digest([str(root), state["start_request_id"]])
             and runner.get("start_request_id") == state["start_request_id"]
             and runner.get("runner_state") == state["status"]
@@ -234,10 +290,16 @@ def settle_task_plan_inputs(root, values, raw, input_result):
         _require(state["status"] != "cancelled" or state["cancel_requests"]
             or isinstance(values.get("closing.json"), dict), "cancel_origin_unproven")
         expected_start = {"action": "run", "run_id": run_id, "mode": runner.get("mode")}
+        expected_capabilities = None
         if request.get("vision_capabilities") is not None:
+            from app.vision.recognition_source import ClientVisionCapabilities
             expected_start["vision_capabilities"] = request["vision_capabilities"]
+            # The runner hashes the exact caller fields, then persists the
+            # validated model including defaults. These are distinct bindings.
+            expected_capabilities = ClientVisionCapabilities.model_validate(
+                request["vision_capabilities"]).model_dump(exclude_none=True)
         _require(runner.get("mode") == "until_wait"
-            and runner.get("vision_capabilities") == request.get("vision_capabilities")
+            and runner.get("vision_capabilities") == expected_capabilities
             and runner.get("control_requests", {}).get(state["start_request_id"]) == {
                 "schema": "workflow_runner_control.v1",
                 "command_sha256": _digest({"kind": "task_plan", "request": expected_start})}, "start_origin_unproven")
