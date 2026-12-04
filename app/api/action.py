@@ -21,7 +21,7 @@ from app.agent.reviewed_interface_memory import (
     validate_current_target_text_anchor,
 )
 from app.core.ocr_service import ocr_service
-from app.core.runtime_artifacts import RuntimeTimer, new_learned_instruction_id, write_trace
+from app.core.runtime_artifacts import RuntimeTimer, new_learned_instruction_id, runtime_output_directory, write_trace
 from app.core.screenshot import screenshot_service
 from app.gate.actions import classify_action_taxonomy
 from app.gate.danger import scoped_final_submit_visible_blocker
@@ -72,10 +72,8 @@ except Exception:  # pragma: no cover - depends on optional runtime imaging supp
 router = APIRouter(prefix="/action", tags=["action"])
 
 APPROVED_PLANS_DIR = Path("logs/approved-plans")
-APPROVED_PLANS_DIR.mkdir(parents=True, exist_ok=True)
 APPROVED_PLAN_TTL_SECONDS = 300
 LEARNED_INSTRUCTIONS_DIR = Path("artifacts/local-learning/instructions")
-LEARNED_INSTRUCTIONS_DIR.mkdir(parents=True, exist_ok=True)
 reviewed_interface_memory_store = ReviewedInterfaceMemoryStore(project_root=Path(__file__).resolve().parents[2])
 
 
@@ -814,14 +812,14 @@ def _approved_plan_path(approved_plan_id: str) -> Path:
     safe_id = re.sub(r"[^a-zA-Z0-9_.-]+", "", approved_plan_id)
     if not safe_id:
         raise ValueError("approved_plan_id is empty or invalid")
-    return APPROVED_PLANS_DIR / f"{safe_id}.json"
+    return runtime_output_directory("logs/approved-plans", legacy_path=APPROVED_PLANS_DIR, create=True) / f"{safe_id}.json"
 
 
 def _learned_instruction_path(learned_instruction_id: str) -> Path:
     safe_id = re.sub(r"[^a-zA-Z0-9_.-]+", "", learned_instruction_id)
     if not safe_id:
         raise ValueError("learned_instruction_id is empty or invalid")
-    return LEARNED_INSTRUCTIONS_DIR / safe_id / "learned_instruction.json"
+    return runtime_output_directory("artifacts/local-learning/instructions", legacy_path=LEARNED_INSTRUCTIONS_DIR) / safe_id / "learned_instruction.json"
 
 
 def _instruction_learning_enabled(request: ExecuteRecognitionPlanRequest) -> bool:

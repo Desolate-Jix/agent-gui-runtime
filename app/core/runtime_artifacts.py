@@ -12,7 +12,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any, Iterator, Optional
 
-from app.core.artifact_paths import artifact_io_path, unique_image_artifact_path
+from app.core.artifact_paths import artifact_io_path, unique_image_artifact_path, resolved_artifact_path
 
 
 LOGS_DIR = Path("logs")
@@ -166,14 +166,14 @@ def learned_instruction_record_path(learned_instruction_id: str) -> Path:
 
 def write_trace(*, category: str, operation: str, payload: dict[str, Any], name_hint: Optional[str] = None) -> str:
     category_dir = runtime_output_directory("logs/traces", legacy_path=TRACES_DIR, create=True) / slugify(category, fallback="general")
-    category_dir.mkdir(parents=True, exist_ok=True)
+    artifact_io_path(category_dir).mkdir(parents=True, exist_ok=True)
     parts = [timestamp_label(), slugify(operation, fallback="operation")]
     if name_hint:
         parts.append(slugify(name_hint, fallback="target"))
     path = category_dir / ("__".join(parts) + ".json")
     payload_to_write = _bounded_trace_payload(payload)
-    path.write_text(json.dumps(payload_to_write, ensure_ascii=False, indent=2), encoding="utf-8")
-    return str(path.resolve())
+    artifact_io_path(path).write_text(json.dumps(payload_to_write, ensure_ascii=False, indent=2), encoding="utf-8")
+    return str(path.resolve() if str(path).startswith(("\\\\?\\", "\\\\.\\")) else resolved_artifact_path(path))
 
 
 def _bounded_trace_payload(payload: dict[str, Any]) -> dict[str, Any]:

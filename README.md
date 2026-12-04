@@ -32,6 +32,8 @@ Connect your agent to the local Runtime and open the workbench link it prints. S
 
 For example, when filtering another worksheet, the agent selects the new data, reuses the menu actions and checks the new column headers. If two buttons look alike or the outcome is unclear, the agent can inspect the evidence. The earlier Excel demonstration used a preview build. [Setup and usage](docs/releases/FUNCTION_LEARNING_0112.md#english) · [Excel test record](docs/verification/FUNCTION_LEARNING_PREVIEW_EXCEL_20261203.zh-CN.md)
 
+The Windows VM test follows a Calculator action from its first successful click through a fresh-session trial and enabled reuse. It also checks upgrading from 0.1.11 and rolling back with existing user data. [0.1.12 Windows test results](https://github.com/Desolate-Jix/agent-gui-runtime/blob/instant-v0.1.12/docs/verification/FUNCTION_LEARNING_0112_WINDOWS_VM.md)
+
 <a id="demos"></a>
 
 ## Watch Runtime work in Excel

@@ -32,6 +32,8 @@ Agent Review Instant 是面向 MCP Agent 的 Windows 桌面执行运行时。Age
 
 例如给另一张表打开筛选，Agent 会先选择本次的数据，再复用菜单操作，最后检查新表的列标题。如果两个按钮长得很像，或看不清操作结果，Agent 可以查看原始证据。此前的 Excel 演示使用了预览版。[安装与使用](docs/releases/FUNCTION_LEARNING_0112.md#中文) · [Excel 实测记录](docs/verification/FUNCTION_LEARNING_PREVIEW_EXCEL_20261203.zh-CN.md)
 
+Windows 虚拟机测试记录了计算器里的一次操作如何从首次点击成功，到新会话试运行，再到启用后复用。测试也核对了从 0.1.11 升级和回滚后，原有用户数据是否保留。[0.1.12 Windows 实测结果](https://github.com/Desolate-Jix/agent-gui-runtime/blob/instant-v0.1.12/docs/verification/FUNCTION_LEARNING_0112_WINDOWS_VM.md)
+
 <a id="demos"></a>
 
 ## 看 Runtime 操作 Excel
