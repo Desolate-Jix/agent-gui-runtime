@@ -2,6 +2,7 @@
 from copy import deepcopy
 from types import SimpleNamespace
 
+from PIL import Image
 import pytest
 from app.api.models.request import ExecuteRecognitionPlanRequest
 from app.instant_mcp import InstantCommand
@@ -65,9 +66,11 @@ def test_recognition_route_dispatches_selected_kind_once(monkeypatch,tmp_path,ki
         rect=SimpleNamespace(left=100,top=200,right=1100,bottom=890))
     manager=SimpleNamespace(get_bound_window=lambda:bound)
     monkeypatch.setattr(action,'window_manager',manager)
+    image_path = tmp_path / 'capture.png'
+    Image.new('RGB', (1000, 690), 'white').save(image_path)
     monkeypatch.setattr(action.screenshot_service,'capture_window',lambda **kw:{
-        'image_path':'capture.png','window_size':{'width':1000,'height':690},'roi':None})
-    plan = plan_fixture()
+        'image_path':str(image_path),'window_size':{'width':1000,'height':690},'roi':None})
+    plan = plan_fixture(str(image_path))
     if menu_scope:
         plan['parse_result']['screen_reading'] = {'source_layers': {'windows_uia': {
             'scan_scope': 'menu_subtree', 'scan_complete': True, 'owned_popup_handle': 900, 'controls': [{

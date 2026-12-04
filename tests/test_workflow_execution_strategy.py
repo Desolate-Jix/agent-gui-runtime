@@ -21,7 +21,9 @@ def test_strategy_is_pinned_at_start_and_part_of_idempotency(services):
     from app.instant_mcp import InstantCommand
     request = start_request(saved, "steps_only")
     command = {"kind": "learning_workflow", "request": request}
-    assert InstantCommand.model_validate(command).command() == command
+    from pydantic import ValidationError
+    with pytest.raises(ValidationError):
+        InstantCommand.model_validate(command)  # The legacy runner is internal to the library.
     run = workflow_control(programs.library, session, request, "start-strategy")
     assert run["execution_strategy"] == "steps_only"
     assert workflow_control(programs.library, session, request, "start-strategy") == run

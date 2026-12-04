@@ -282,6 +282,7 @@ export function mountStudio(doc = document) {
   }
   const model = {state: null, draft: null, localDirty: false, editedSteps: new Set(), removedSteps: new Set(),
     selected: null, box: "target_bbox", busy: false, confirming: false, pollPending: false, invalidBox: false,
+    automationPending: null,
     image: null, imageKey: null, imageGeneration: 0, zoom: "fit", drag: null,
     runValues: {inputs: {}, prepared_context: {}}, runFieldsKey: null, clearedRunIds: new Set(), error: null,
     retakeChoice: null, retakeImagesReady: false, retakeImageKey: null, importSelected: new Map()};
@@ -905,7 +906,19 @@ export function mountStudio(doc = document) {
       $("step-label").value = stepLabel(current);
     }
   }
+  function renderAutomation() {
+    const supported = typeof model.state?.automation?.learning_enabled === "boolean";
+    const saving = model.automationPending !== null;
+    const enabled = saving ? model.automationPending : model.state?.automation?.learning_enabled === true;
+    $("learning-enabled").checked = enabled;
+    $("learning-enabled").disabled = saving || !supported;
+    setText("learning-status", saving ? tr("正在保存学习设置…", "Saving learning settings…")
+      : !supported ? tr("学习设置暂不可用，请刷新。", "Learning settings are unavailable. Refresh to try again.")
+        : enabled ? tr("已开启，后续操作将使用此设置。", "Enabled. Subsequent operations will use this setting.")
+          : tr("尚未开启。勾选后会保存此设置。", "Off. Selecting this option saves the setting."));
+  }
   function renderPermissions() {
+    renderAutomation();
     doc.querySelectorAll("[data-action]").forEach(button => {
       const action = button.dataset.action;
       let disabled = model.busy || model.confirming || !allowed(action);
@@ -1453,6 +1466,22 @@ export function mountStudio(doc = document) {
   $("recording-language").addEventListener("change", () => {
     changeLanguage($("recording-language").value);
   });
+  $("learning-enabled").addEventListener("change", () => {
+    if (model.automationPending !== null || typeof model.state?.automation?.learning_enabled !== "boolean") return;
+    const learning_enabled = $("learning-enabled").checked;
+    model.automationPending = learning_enabled;
+    renderAutomation();
+    queue(async () => {
+      try {
+        const result = await request("/api/automation-settings", {method: "POST", body: JSON.stringify({learning_enabled})});
+        if (typeof result?.automation?.learning_enabled !== "boolean") throw new Error(tr("学习设置未保存，请刷新后重试。", "Learning settings were not saved. Refresh and try again."));
+        model.state.automation = copy(result.automation);
+      } catch {
+        setError(tr("未能确认学习设置是否保存，请刷新核对。", "Could not confirm whether the learning setting was saved. Refresh to check it."));
+      }
+      finally { model.automationPending = null; renderAutomation(); }
+    });
+  });
   $("memory-select").addEventListener("change", () => { renderMemoryVersions(); renderPermissions(); });
   $("memory-version").addEventListener("change", () => {
     const revision = selectedMemoryVersion();
@@ -1670,6 +1699,8 @@ export const StudioCopy = (() => {
     "page.heading": ["操作学习工作台", "Function Learning Studio"],
     "page.tagline": ["示范一次，下次让助手在新数据上重复这些步骤。", "Demonstrate once, then let your assistant repeat the steps with new data."],
     "page.language": ["界面语言", "Interface language"],
+    "automation.optIn": ["自动学习并复用已完成的固定操作", "Automatically learn and reuse completed fixed actions"],
+    "automation.help": ["任务成功后保存可重复的按钮步骤，下次遇到相同目标时先查找已学功能。每次的数据、选区和结果仍由助手核对。", "After a successful task, save repeatable button steps and look for a learned function when the same target appears again. The assistant still checks each task’s data, selection and result."],
     "connection.loading": ["正在读取状态", "Loading status"],
     "common.refresh": ["刷新", "Refresh"],
     "common.close": ["关闭", "Close"],
@@ -1860,6 +1891,8 @@ export const StudioCopy = (() => {
 export const StudioMessages = (() => {
 
   const EN = Object.freeze({
+    "学习设置过大。": "The learning settings are too large.",
+    "学习设置未保存，请刷新后重试。": "Learning settings were not saved. Refresh and try again.",
     "展示设置过大。": "The display settings are too large.",
     "固定功能使用本地截图匹配；遇到无法确认的结果会交回原 Agent。": "Fixed functions use local screenshot matching. Results that cannot be confirmed are returned to the original Agent for review.",
     "选择应用和单击／双击模式，再开始示范。拖动和其他未支持操作会暂停。": "Choose an application and single-click or double-click mode, then start the demonstration. Dragging and other unsupported actions pause recording.",

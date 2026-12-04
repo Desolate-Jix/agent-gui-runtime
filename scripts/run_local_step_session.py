@@ -27,6 +27,16 @@ def write(path, data):
     write_json_snapshot(path, data)
 
 
+def sync_function_learning_status(report, library_root):
+    """Function opt-in is separate from the retired recording-mode flag."""
+    from app.function_memory.automation_settings import learning_enabled
+    enabled = learning_enabled(library_root)
+    changed = report.get("function_learning_enabled") is not enabled
+    report["function_learning_enabled"] = enabled
+    report["automatic_learning"] = {"enabled": enabled}
+    return changed
+
+
 def record_task_plan_snapshot(report, snapshot, *, clear_error=False):
     """Publish a detached view of the maintained execution plan, after success."""
     report["task_plan_run"] = deepcopy(snapshot)
@@ -285,10 +295,15 @@ def run_step_command(coordinator, target, command, *, workflow_bindings=None,
         if session_directory is None or execution_request_id is None:
             raise ValueError("drag_session_source_required")
         drag_target = load_session_drag_target(session_directory, request, target, execution_request_id)
+    from app.function_memory.automatic_step import prepare_automatic_step
+    automatic = prepare_automatic_step(coordinator, target, command)
+    if automatic is not None:
+        request = automatic.pop("request")
     # 默认时机由公共运行时决定，脚本只转交显式覆盖。
     return coordinator.execute_local_step(
         target_window_handle=target["handle"], target_process_id=target["process_id"],
         operation=operation, request=request, include_observation=True,
+        **(automatic or {}),
         **({"drag_target": drag_target}
            if drag_target is not None else {}),
         **({"decision_check": decision_check}
@@ -516,6 +531,8 @@ def initialize_session_resources(session_dir, recognition_source, *, parent_pid=
 
 
 def _run_session():
+    from app.function_memory.automatic_step import standalone_command
+    from app.function_memory.automation_settings import learning_enabled
     parser = argparse.ArgumentParser()
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--model-directory", type=Path)
@@ -562,6 +579,7 @@ def _run_session():
         # 仅在既有发布点读取原账本，关闭后也保存最终用量和关闭状态。
         if decision_service is not None:
             report["decision_service"] = decision_service.status()
+        sync_function_learning_status(report, out.parent / "memory-library")
         write(out / "report.json", report)
 
     import ctypes
@@ -677,6 +695,15 @@ def _run_session():
         sampler_thread = threading.Thread(target=sample_loop, daemon=True, name="live-process-sampler")
         sampler_thread.start()
         done = set()
+        pending_automatic_steps = set()
+        def settle_automatic_steps():
+            from app.function_memory.automatic_step import settle_automatic_step
+            for original_id in tuple(pending_automatic_steps):
+                outcome = settle_automatic_step(out, co._memory_library_root, original_id)
+                if outcome["status"] != "pending":
+                    pending_automatic_steps.remove(original_id)
+                    report.setdefault("automatic_function_memory", {})[original_id] = outcome
+                    publish_report()
         while True:
             if args.parent_pid:
                 try:
@@ -684,6 +711,9 @@ def _run_session():
                         break
                 except psutil.NoSuchProcess:
                     break
+            settle_automatic_steps()
+            if sync_function_learning_status(report, co._memory_library_root):
+                publish_report()
             paths = sorted(p for p in (out / "commands").glob("*.json") if p.name not in done)
             if not paths:
                 if tick_function_recording(report, recording_runtime) is not None:
@@ -715,10 +745,12 @@ def _run_session():
             response["started_at"] = now()
             started = time.perf_counter()
             kind = None
+            automatic_learning = False
             try:
                 command = json.loads(path.read_text(encoding="utf-8"))
                 response["command"] = command
                 kind = command["kind"]
+                automatic_learning = standalone_command(command) and learning_enabled(co._memory_library_root)
                 display_readonly = kind in {"agent_command_status", "grounding_status",
                     "capture", "desktop_capture", "read_text", "discover"} or (
                     kind == "function_recording" and (command.get("request") or {}).get("action") == "status")
@@ -879,7 +911,13 @@ def _run_session():
             if args.observer == "original":
                 response["processes_after"] = sample_once()
             response["response_available_at"] = now()
+            response["function_learning_enabled"] = learning_enabled(co._memory_library_root)
+            if standalone_command(command):
+                response["automatic_learning"] = {"enabled": automatic_learning,
+                    "status": "pending" if automatic_learning else "off", "scope": "standalone_step"}
             write(out / "responses" / path.name, response)
+            if automatic_learning:
+                pending_automatic_steps.add(path.stem)
             done.add(path.name)
             report["completed_commands"].append({"name": path.name, "status": response["status"]})
             report["target"] = target

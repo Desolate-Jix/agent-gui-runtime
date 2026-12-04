@@ -62,20 +62,25 @@ def test_source_selection_preserves_current_readme_guide_links(tmp_path):
 def test_fresh_source_current_trial_links_do_not_require_local_status(tmp_path):
     source = Path(__file__).resolve().parents[1]
     guides = ("README.md", "docs/WORKFLOW_EDITOR.md", "AGENT_GUIDE.md")
-    current_targets = {"docs/verification/LEARNING_TRIAL_READINESS.md",
+    current_targets = {"docs/development/FUNCTION_MEMORY_API.md",
+        "docs/development/FUNCTION_LEARNING_STUDIO.md", "docs/releases/FUNCTION_LEARNING_0112.md",
+        "docs/WORKFLOW_INTERRUPTION_CONTRACT.md"}
+    archive = "https://github.com/Desolate-Jix/agent-gui-runtime/blob/8d692847ac9c05e60cb3b2e07059783cce56f3fa/"
+    archived_targets = {"docs/verification/LEARNING_TRIAL_READINESS.md",
         "docs/superpowers/plans/2026-10-03-learning-trial-closeout.md",
-        "docs/superpowers/plans/2026-10-01-learning-mainline-refocus.md",
-        "docs/WORKFLOW_INTERRUPTION_CONTRACT.md", "CURRENT_STATE.md", "NEXT_STEPS.md"}
+        "docs/superpowers/plans/2026-10-01-learning-mainline-refocus.md"}
     seed(tmp_path)
     for name in ("CURRENT_STATE.md", "NEXT_STEPS.md"):
         path = tmp_path / name
         if path.exists():
             path.unlink()
-    linked = set()
+    linked, archived = set(), set()
     for name in guides:
         text = (source / name).read_text(encoding="utf-8")
         (tmp_path / name).write_text(text, encoding="utf-8")
         for target in re.findall(r"\]\(([^)]+)\)", text):
+            if target.startswith(archive):
+                archived.add(target.removeprefix(archive))
             if re.match(r"^[A-Za-z]+:|^#", target):
                 continue
             path = (tmp_path / name).parent / target.split("#", 1)[0]
@@ -83,11 +88,11 @@ def test_fresh_source_current_trial_links_do_not_require_local_status(tmp_path):
                 relative = path.resolve().relative_to(tmp_path.resolve()).as_posix()
                 if relative in current_targets:
                     linked.add(relative)
-                    if relative not in {"CURRENT_STATE.md", "NEXT_STEPS.md"}:
-                        path.parent.mkdir(parents=True, exist_ok=True)
-                        path.write_text((source / relative).read_text(encoding="utf-8"), encoding="utf-8")
+                    path.parent.mkdir(parents=True, exist_ok=True)
+                    path.write_text((source / relative).read_text(encoding="utf-8"), encoding="utf-8")
     found = {path.relative_to(tmp_path).as_posix() for path in bundle.collect_sources(tmp_path)}
-    assert linked == current_targets - {"CURRENT_STATE.md", "NEXT_STEPS.md"}
+    assert linked == current_targets
+    assert archived_targets <= archived
     assert linked <= found
     assert not {"CURRENT_STATE.md", "NEXT_STEPS.md"} & found
 

@@ -4,6 +4,7 @@ from hashlib import sha256
 from pathlib import Path
 import re
 
+from app.core.artifact_paths import artifact_io_path, read_artifact_bytes, resolved_artifact_path
 from app.execution.task_plan_backend import TaskPlanBackend, _digest, _read
 from app.execution.task_plan_contract import goal_completion_proof
 from app.learning_memory.receipt_adapter import resolve_execution_receipt
@@ -19,8 +20,8 @@ _FIELDS = {
     "handoff_get": ({"action"}, {"handoff_id", "source_run_id"}),
     "handoff_decide": ({"action", "handoff_id", "decision_id", "basis_sha256", "decision", "reason"},
                        {"choice_id", "agent_values"}),
-    "propose_demonstration_step": ({"action", "recording_id", "event_id", "goal", "target_bbox", "anchor_bbox"}, {"after_bbox"}),
-    "propose_step": ({"action", "execution_request_id", "target_bbox", "anchor_bbox"}, {"after_bbox", "application"}),
+    "propose_demonstration_step": ({"action", "recording_id", "event_id", "goal", "target_bbox"}, {"anchor_bbox", "after_bbox"}),
+    "propose_step": ({"action", "execution_request_id", "target_bbox"}, {"anchor_bbox", "after_bbox", "application"}),
     "propose_sequence": ({"action", "memory_id", "title", "goal", "function_contract", "steps"}, set()),
     "remember_sequence": ({"action", "memory_id", "title", "goal", "function_contract", "steps"}, {"parent_revision_sha256"}),
     "read_step_edit": ({"action", "memory_id", "revision_sha256", "step_id"}, set()),
@@ -36,10 +37,10 @@ _FIELDS = {
 
 
 class FunctionMemoryService:
-    def __init__(self, session):
+    def __init__(self, session, *, library_root=None):
         self.session = session
-        self.data_root = Path(session.data_root).resolve()
-        self.library_root = self.data_root / "memory-library"
+        self.data_root = resolved_artifact_path(session.data_root)
+        self.library_root = resolved_artifact_path(library_root) if library_root is not None else self.data_root / "memory-library"
         self.catalog = FunctionMemoryCatalog(self.library_root / "function-memory")
 
     def handle(self, request):
@@ -118,10 +119,10 @@ class FunctionMemoryService:
         if current is None:
             raise ValueError("function_memory_validation_session_required")
         try:
-            path = Path(current).resolve(strict=True)
+            path = resolved_artifact_path(current, strict=True)
         except (OSError, TypeError) as error:
             raise ValueError("function_memory_validation_session_unavailable") from error
-        if path == self.data_root or not path.is_relative_to(self.data_root) or not path.is_dir():
+        if path == self.data_root or not path.is_relative_to(self.data_root) or not artifact_io_path(path).is_dir():
             raise ValueError("function_memory_validation_session_outside_data_root")
         return path
 
@@ -136,11 +137,11 @@ class FunctionMemoryService:
                     or type(reference.get("sha256")) is not str or _HASH.fullmatch(reference["sha256"]) is None):
                 raise ValueError("function_memory_validation_evidence_invalid")
             relative = Path(reference["path"])
-            path = (session / relative).resolve()
+            path = resolved_artifact_path(session / relative)
             if relative.is_absolute() or relative.drive or path == session or not path.is_relative_to(session) or path in seen:
                 raise ValueError("function_memory_validation_evidence_outside_session")
             try:
-                digest = sha256(path.read_bytes()).hexdigest()
+                digest = sha256(read_artifact_bytes(path)).hexdigest()
             except OSError as error:
                 raise ValueError("function_memory_validation_evidence_unavailable") from error
             if digest != reference["sha256"]:
@@ -176,7 +177,7 @@ class FunctionMemoryService:
             execution_id = row["execution_request_id"]
             command_path = session / "commands" / (execution_id + ".json")
             response_path = session / "responses" / (execution_id + ".json")
-            if command_path.resolve() not in seen or response_path.resolve() not in seen:
+            if resolved_artifact_path(command_path) not in seen or resolved_artifact_path(response_path) not in seen:
                 raise ValueError("function_memory_validation_original_evidence_missing")
             command, response = _read(command_path), _read(response_path)
             if _digest(command) != row["command_sha256"]:
@@ -184,7 +185,7 @@ class FunctionMemoryService:
             succeeded, terminal, _ = _receipt_state(response, response_path, execution_id, command)
             effective, resolved = resolve_execution_receipt(response, response_path, execution_id)
             if (not succeeded or terminal != resolved
-                    or terminal is not None and Path(terminal["path"]).resolve() not in seen):
+                    or terminal is not None and resolved_artifact_path(terminal["path"]) not in seen):
                 raise ValueError("function_memory_validation_original_receipt_unproven")
             actual = False if step["action"]["kind"] == "read_text" else _actual_action_executed(effective.get("result"), terminal)
             status = original_input_status(effective, command, succeeded=succeeded,
@@ -193,7 +194,7 @@ class FunctionMemoryService:
                     or _execution_identity(effective) != state["target_identity"]):
                 raise ValueError("function_memory_validation_original_input_unproven")
             after = _verified_observation(effective, session)
-            if Path(after["image_path"]).resolve() not in seen:
+            if resolved_artifact_path(after["image_path"]) not in seen:
                 raise ValueError("function_memory_validation_original_frame_missing")
             if "function_memory_proof" in result or result["judged_by"] == "function_memory":
                 from app.execution.decision_check import decision_frame

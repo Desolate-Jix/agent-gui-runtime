@@ -12,6 +12,7 @@ from PIL import Image
 
 from app.core.runtime_artifacts import VERIFICATION_DIR, build_verification_image_path
 from app.core.screenshot import screenshot_service
+from app.core.artifact_paths import artifact_io_path, read_artifact_bytes
 from app.core.window_manager import window_manager
 from app.api.models.request import ROIModel
 from app.agent.native_identity import WindowsNativeIdentityReader, validate_native_identity_fact
@@ -26,7 +27,7 @@ def _label_observation_frame(capture, frame_id):
     frame.update(frame_id=frame_id, observation_stage="immediate", render_completion_verified=False)
     path = frame.get("image_path")
     try:
-        digest = sha256(Path(path).read_bytes()).hexdigest() if path else None
+        digest = sha256(read_artifact_bytes(path)).hexdigest() if path else None
     except OSError:
         digest = None
     frame.update(sha256=digest, image_hash_status="recorded" if digest else "unavailable")
@@ -121,7 +122,7 @@ class Verifier:
                 return unavailable("capture_geometry_changed")
             if capture.get("window_size") != {key: rect[key] for key in ("width", "height")}:
                 return unavailable("capture_viewport_mismatch")
-            raw = Path(capture["image_path"]).read_bytes()
+            raw = read_artifact_bytes(capture["image_path"])
             with Image.open(BytesIO(raw)) as image:
                 if image.format != "PNG" or image.size != (rect["width"], rect["height"]):
                     return unavailable("capture_image_geometry_invalid")
@@ -264,8 +265,11 @@ class Verifier:
                 "after_path": after_path,
             }
 
-        before = cv2.imread(before_path)
-        after = cv2.imread(after_path)
+        try:
+            before = cv2.imdecode(np.frombuffer(read_artifact_bytes(before_path), dtype=np.uint8), cv2.IMREAD_COLOR)
+            after = cv2.imdecode(np.frombuffer(read_artifact_bytes(after_path), dtype=np.uint8), cv2.IMREAD_COLOR)
+        except (OSError, cv2.error):
+            before = after = None
         if before is None or after is None:
             return {
                 "available": False,
@@ -304,8 +308,11 @@ class Verifier:
 
         regions.sort(key=lambda item: item["area"], reverse=True)
         diff_path = build_verification_image_path(action_name=action_name, suffix="diff")
-        diff_path.parent.mkdir(parents=True, exist_ok=True)
-        cv2.imwrite(str(diff_path), visual)
+        artifact_io_path(diff_path.parent).mkdir(parents=True, exist_ok=True)
+        encoded, png = cv2.imencode(".png", visual)
+        if not encoded:
+            raise OSError("verification image encoding failed")
+        artifact_io_path(diff_path).write_bytes(png.tobytes())
 
         return {
             "available": True,

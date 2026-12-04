@@ -110,6 +110,14 @@ class _CoordinatorProxy:
         goal = request.get("goal")
         if not isinstance(goal, str) or not goal.strip():
             raise AgentCommandError("recognition_goal_invalid")
+        from app.function_memory.automatic_step import prepare_automatic_step, standalone_command
+        original = getattr(job, "command", {})
+        automatic = (prepare_automatic_step(manager.coordinator, job.target, original)
+                     if standalone_command(original) else None)
+        if automatic is not None:
+            kwargs.update(automatic)
+            memory_target = kwargs.pop("memory_target")
+            return self._execute_memory(kwargs, memory_target)
         if request.get("target_memory") is not None:
             if job.workflow_bindings is not None:
                 kwargs["memory_bindings"] = deepcopy(job.workflow_bindings)
@@ -706,6 +714,11 @@ class AgentCommandJobs(PreActionReviewWait, FieldReviewWait):
                 command.get("kind") == "input_sequence" or
                 (command.get("kind") == "step" and
                  command.get("operation") == "execute_recognition_plan"))
+            if memory_reference is None and route.code == "capability_unknown":
+                from app.function_memory.automatic_step import automatic_step_candidate
+                automatic = automatic_step_candidate(self.coordinator, target, command)
+                if automatic is not None:
+                    memory_reference = automatic["definition"]["plan"]["steps"][0]["action"]["target_memory"]
             if route.code != "capability_unknown" or not memory_command:
                 raise AgentCommandVisionAdmissionError(command_id, command, self.configuration, capabilities, route.code)
             from app.learning_memory.target_recipe import validate_target_reference

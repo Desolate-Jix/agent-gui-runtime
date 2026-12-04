@@ -3,10 +3,12 @@ from __future__ import annotations
 
 from copy import deepcopy
 from hashlib import sha256
+from io import BytesIO
 from math import isfinite
 from pathlib import Path
 
 from PIL import Image
+from app.core.artifact_paths import read_artifact_bytes
 
 from .target_recipe import action_semantics_sha256, load_target_recipe, validate_editorial_action
 from .templates import match_template_frame
@@ -37,9 +39,10 @@ def _frame_valid(frame):
     if not isinstance(path, str) or not path or not isinstance(digest, str) or len(digest) != 64:
         return False
     try:
-        if sha256(Path(path).read_bytes()).hexdigest() != digest:
+        raw = read_artifact_bytes(path)
+        if sha256(raw).hexdigest() != digest:
             return False
-        with Image.open(path) as image:
+        with Image.open(BytesIO(raw)) as image:
             return size == {"width": image.width, "height": image.height}
     except (OSError, ValueError):
         return False
@@ -180,27 +183,34 @@ def _fixed_button_pair(library, recipe, action, viewport):
     a, b = pair[0][2], pair[1][2]
     if a == b:
         return None
-    if any(recorded_size != viewport for _, _, _, recorded_size in pair):
-        # Re-establish both identities and their relative positions on resize,
-        # including pairs with the anchor on another row (e.g. a chart gallery).
-        return pair
-    overlap_y = min(a["y"]+a["h"], b["y"]+b["h"]) - max(a["y"], b["y"])
-    if overlap_y >= min(a["h"], b["h"])/2 and (a["x"]+a["w"] <= b["x"] or b["x"]+b["w"] <= a["x"]):
-        return pair
-    return None
+    # Caption anchors can be above/below the command. Their relative position
+    # is part of the same function identity even when the viewport is unchanged.
+    # This uses the existing v1 descriptors, including already saved revisions.
+    if (all(recorded_size == viewport for _, _, _, recorded_size in pair)
+            and a["x"] < b["x"]+b["w"] and b["x"] < a["x"]+a["w"]
+            and a["y"] < b["y"]+b["h"] and b["y"] < a["y"]+a["h"]):
+        return None
+    return pair
 
 
 def _resolve_button_pair(library, reference, frame, goal, pair):
     # A width change can reveal same-name buttons with different styling.
     # Start with row-image and label checks when the visible row has changed.
     changed_width = any(size["width"] != frame["image_size"]["width"] for _, _, _, size in pair)
+    resized = any(size != frame["image_size"] for _, _, _, size in pair)
+    a, b = pair[0][2], pair[1][2]
+    overlap_y = min(a["y"]+a["h"], b["y"]+b["h"]) - max(a["y"], b["y"])
+    # Existing off-row v1 revisions used the ordinary two-axis local radius.
+    # Keep that supported search, but bind the two hits' relative positions.
+    local_off_row = not resized and overlap_y < min(a["h"], b["h"])/2
     for expanded in ((True,) if changed_width else (False, True)):
-        options = {"button_row": True} if expanded else {"near_button_row": True}
+        options = ({"button_row": True, "preserve_exact_pixels": resized} if expanded else
+                   {} if local_off_row else {"near_button_row": True})
         evidence, hits = {}, []
         for role, locator, original_box, _ in pair:
             match = _template_match(library, locator, reference, frame, **options)
             status = match["status"]
-            if not expanded and (status == "not_found" or status == "matched" and
+            if not expanded and (status == "not_found" or not local_off_row and status == "matched" and
                     (not match.get("pixels_exact") or match["candidate"]["bbox"] != original_box)):
                 # Moving or restyling one member requires checking both on the
                 # full original row, including differently styled duplicates.
@@ -223,23 +233,40 @@ def _resolve_button_pair(library, reference, frame, goal, pair):
                 evidence["anchors"] = [{**locator, "bbox": match["candidate"]["bbox"]}]
         else:
             anchor, target = hits
+            shifts = [hit["reference_geometry"]["translation"] for hit in hits]
+            recorded = [member[2] for member in pair]
+            current = [hit["candidate"]["bbox"] for hit in hits]
+            crossed = any(
+                recorded[i][axis] + recorded[i][extent] <= recorded[j][axis]
+                and current[i][axis] + current[i][extent] > current[j][axis]
+                for i, j in ((0, 1), (1, 0)) for axis, extent in (("x", "w"), ("y", "h"))
+            )
+            if (any(abs(shifts[0][axis] - shifts[1][axis]) > 8 for axis in ("x", "y"))
+                    or crossed or current[0] == current[1]):
+                size = [frame["image_size"][axis] for axis in ("width", "height")]
+                evidence["matcher_diagnostics"] = [{"role": "target",
+                    "matcher_status": "button_pair_geometry_changed", "template_id": pair[1][1]["template_id"],
+                    "expected_viewport": [pair[1][3][axis] for axis in ("width", "height")],
+                    "actual_viewport": size}]
+                return _result("miss", "button_pair_geometry_changed", reference, frame, goal, evidence=evidence)
             if expanded:
-                shifts = [hit["reference_geometry"]["translation"] for hit in hits]
-                recorded = [member[2] for member in pair]
-                current = [hit["candidate"]["bbox"] for hit in hits]
-                crossed = any(
-                    recorded[i][axis] + recorded[i][extent] <= recorded[j][axis]
-                    and current[i][axis] + current[i][extent] > current[j][axis]
-                    for i, j in ((0, 1), (1, 0)) for axis, extent in (("x", "w"), ("y", "h"))
-                )
-                if (any(abs(shifts[0][axis] - shifts[1][axis]) > 8 for axis in ("x", "y"))
-                        or crossed or current[0] == current[1]):
-                    size = [frame["image_size"][axis] for axis in ("width", "height")]
-                    evidence["matcher_diagnostics"] = [{"role": "target",
-                        "matcher_status": "button_pair_geometry_changed", "template_id": pair[1][1]["template_id"],
-                        "expected_viewport": [pair[1][3][axis] for axis in ("width", "height")],
-                        "actual_viewport": size}]
-                    return _result("miss", "button_pair_geometry_changed", reference, frame, goal, evidence=evidence)
+                if (any(hit.get("exact_pixels_preserved") or hit.get("glyphs_exact") for hit in hits)
+                        and not all(hit.get("pixels_exact") is True or hit.get("glyphs_exact") is True for hit in hits)):
+                    # An uncertain source label may retain exact visual proof,
+                    # but a single exact image cannot establish the pair's
+                    # identity when the other member needs a text fallback.
+                    role = "context_anchor" if not (anchor.get("pixels_exact") or anchor.get("glyphs_exact")) else "target"
+                    index = 0 if role == "context_anchor" else 1
+                    evidence["matcher_diagnostics"] = [{"role": role, "matcher_status": "not_found",
+                        "template_id": pair[index][1]["template_id"],
+                        "expected_viewport": [pair[index][3][axis] for axis in ("width", "height")],
+                        "actual_viewport": [frame["image_size"][axis] for axis in ("width", "height")]}]
+                    return _result("miss", "context_anchor_miss" if index == 0 else "target_not_found",
+                                   reference, frame, goal, evidence=evidence)
+                if any(hit.get("exact_pixels_preserved") for hit in hits):
+                    evidence["exact_pixel_pair_verified"] = True
+                if any(hit.get("glyphs_exact") for hit in hits):
+                    evidence["glyph_pixel_pair_verified"] = True
             source = "memory_" + target["match_method"] if expanded else "memory_template"
             candidate = _candidate(frame, target["candidate"]["bbox"], source, target["label"],
                                    "control", target["candidate"]["score"])

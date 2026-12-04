@@ -10,6 +10,7 @@ import re
 import struct
 from typing import Any
 from uuid import uuid4, uuid5, NAMESPACE_URL
+from app.core.artifact_paths import artifact_io_path, read_artifact_bytes, resolved_artifact_path
 
 from .external_mapping import (
     ExternalMappingError,
@@ -246,7 +247,7 @@ class InterfaceContentService:
         }
         marker["marker_sha256"] = hashlib.sha256(canonical_json_bytes(marker)).hexdigest()
         path = self._dir(interface) / "origin.json"
-        if path.exists():
+        if artifact_io_path(path).exists():
             existing = _json(path, "interface origin marker")
             if existing != marker:
                 raise DesktopReviewError("interface_origin_marker_invalid")
@@ -369,7 +370,7 @@ class InterfaceContentService:
             },
         )
         file = self.facade._artifact_file(path, "独立界面截图")
-        raw = file.read_bytes()
+        raw = read_artifact_bytes(file)
         if hashlib.sha256(raw).hexdigest() != source["screenshot_sha256"]:
             raise DesktopReviewError("interface_content_evidence_sha256_mismatch")
         return path, raw
@@ -405,7 +406,7 @@ class InterfaceContentService:
 
     def _origin_marker(self, interface_id: str) -> dict | None:
         path = self._dir(interface_id) / "origin.json"
-        if not path.exists():
+        if not artifact_io_path(path).exists():
             return None
         marker = _json(path, "interface origin marker")
         required = {"contract_version", "interface_id", "original_version_id", "original_content_sha256",
@@ -438,7 +439,7 @@ class InterfaceContentService:
 
     def _review(self, value: dict) -> dict | None:
         path = self._dir(value["interface_id"]) / "reviews" / f"{value['version_id']}.json"
-        if not path.exists():
+        if not artifact_io_path(path).exists():
             return None
         record = _json(path, "interface content review")
         if set(record) != {"contract_version", "interface_id", "version_id", "content_sha256", "application_binding", "review_sha256"} or record.get("contract_version") != _CONTRACT or record.get("interface_id") != value["interface_id"] or record.get("version_id") != value["version_id"] or record.get("content_sha256") != value["content_sha256"] or not _is_sha256(record.get("review_sha256")):
@@ -502,7 +503,7 @@ class InterfaceContentService:
         _atomic_write_bytes(self._dir(interface_id) / "current.json", canonical_json_bytes({"contract_version": _CURRENT, "interface_id": interface_id, "content_sha256": value["content_sha256"], "requests": requests}) + b"\n")
 
     def _registry(self) -> dict:
-        if not self.registry_path.exists():
+        if not artifact_io_path(self.registry_path).exists():
             return {"contract_version": _REGISTRY, "sources": {}, "interface_ids": []}
         value = _json(self.registry_path, "interface content registry")
         if value.get("contract_version") != _REGISTRY or not isinstance(value.get("sources"), dict) or not isinstance(value.get("interface_ids"), list):
@@ -530,9 +531,9 @@ class InterfaceContentService:
 
     def _dir(self, interface_id: str) -> Path:
         interface = _interface_id(interface_id)
-        path = (self.root / interface).resolve()
+        path = resolved_artifact_path(self.root / interface)
         try:
-            path.relative_to(self.root.resolve())
+            path.relative_to(resolved_artifact_path(self.root))
         except ValueError as error:
             raise DesktopReviewError("interface_content_path_invalid") from error
         return path
@@ -812,7 +813,7 @@ def _png_dimensions(value: bytes) -> tuple[int, int]:
 
 def _json(path: Path, label: str) -> dict:
     try:
-        value = json.loads(path.read_text(encoding="utf-8-sig"))
+        value = json.loads(read_artifact_bytes(path).decode("utf-8-sig"))
     except (OSError, json.JSONDecodeError) as error:
         raise DesktopReviewError(f"{label}_invalid") from error
     if not isinstance(value, dict):

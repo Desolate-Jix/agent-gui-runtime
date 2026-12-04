@@ -30,6 +30,11 @@
         <button type="button" data-action="refresh_windows" class="subtle"><span data-studio-copy="session.findWindows">查找窗口</span></button>
         <button type="button" data-action="select_window"><span data-studio-copy="session.selectWindow">使用此窗口</span></button>
       </div>
+      <div class="automation-choice">
+        <label for="learning-enabled"><input id="learning-enabled" type="checkbox" disabled aria-describedby="learning-help learning-status"><span data-studio-copy="automation.optIn">自动学习并复用已完成的固定操作</span></label>
+        <p id="learning-help" class="muted small-text"><span data-studio-copy="automation.help">任务成功后保存可重复的按钮步骤，下次遇到相同目标时先查找已学功能。每次的数据、选区和结果仍由助手核对。</span></p>
+        <p id="learning-status" class="muted small-text" role="status" aria-live="polite"></p>
+      </div>
     </section>
 
     <div class="studio-layout" id="workspace" tabindex="-1">

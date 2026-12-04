@@ -5,6 +5,7 @@ import json
 from pathlib import Path
 
 from app.core.json_snapshot import read_json_snapshot
+from app.core.artifact_paths import artifact_io_path, resolved_artifact_path
 
 
 class ExecutionReceiptPending(ValueError):
@@ -17,8 +18,13 @@ def resolve_execution_receipt(response, receipt_path, request_id, *, terminal_sn
         return response, None
     if result.get("command_id") != request_id:
         raise ValueError("learning async receipt identity mismatch")
-    path = Path(receipt_path).parent.parent / "agent-commands" / (request_id + ".json")
-    if terminal_snapshot is None and not path.is_file():
+    session = resolved_artifact_path(Path(receipt_path).parent.parent)
+    directory = session / "agent-commands"
+    path = resolved_artifact_path(directory / (request_id + ".json"))
+    if (not path.is_relative_to(session)
+            or path.parent != resolved_artifact_path(directory)):
+        raise ValueError("learning terminal receipt outside session")
+    if terminal_snapshot is None and not artifact_io_path(path).is_file():
         raise ExecutionReceiptPending("awaiting_execution_result")
     terminal = read_json_snapshot(path) if terminal_snapshot is None else deepcopy(terminal_snapshot)
     if terminal.get("contract_version") != "agent_command.v1" or terminal.get("command_id") != request_id:

@@ -5,6 +5,7 @@ from pathlib import Path
 from time import perf_counter_ns
 
 from app.core.json_snapshot import read_json_snapshot, write_json_snapshot
+from app.core.artifact_paths import artifact_io_path, read_artifact_bytes, resolved_artifact_path
 from app.learning_memory.receipt_adapter import resolve_execution_receipt
 from app.learning_memory.workflow_trial import (
     _actual_action_executed, _execution_identity, _receipt_state, _verified_observation,
@@ -18,10 +19,11 @@ from .task_plan_native_condition import native_mismatch_eligible
 
 
 def _reference(session, path):
-    path = Path(path).resolve(strict=True)
+    session = resolved_artifact_path(session)
+    path = resolved_artifact_path(path, strict=True)
     if not path.is_relative_to(session):
         raise ValueError("task_plan_evidence_outside_session")
-    return {"path": path.relative_to(session).as_posix(), "sha256": sha256(path.read_bytes()).hexdigest()}
+    return {"path": path.relative_to(session).as_posix(), "sha256": sha256(read_artifact_bytes(path)).hexdigest()}
 
 
 def _unchanged(session, references):
@@ -31,11 +33,11 @@ def _unchanged(session, references):
 
 
 def _save_once(path, value):
-    if path.is_file():
+    if artifact_io_path(path).is_file():
         if read_json_snapshot(path) != value:
             raise ValueError("task_plan_verification_artifact_conflict")
     else:
-        path.parent.mkdir(parents=True, exist_ok=True)
+        artifact_io_path(path.parent).mkdir(parents=True, exist_ok=True)
         write_json_snapshot(path, value)
 
 
@@ -82,7 +84,7 @@ def _native_success(rule, effective, frame):
 def verify_task_plan_step(backend, *, session_dir, run_id, request_id, execution_id,
                           decision_service=None, review=None, coordinator=None, target_identity=None, api_grounder=None,
                           grounding_prefetch=None):
-    session = Path(session_dir).resolve()
+    session = resolved_artifact_path(session_dir)
     _identifier(request_id, "request_id")
     _identifier(execution_id, "execution_request_id")
     backend.validate_resume(run_id, None)
@@ -93,7 +95,7 @@ def verify_task_plan_step(backend, *, session_dir, run_id, request_id, execution
     if prior is not None:
         if prior.get("execution_request_id") != execution_id:
             raise ValueError("task_plan_verification_idempotency_conflict")
-        if review is not None and (not review_path.is_file() or read_json_snapshot(review_path) != review
+        if review is not None and (not artifact_io_path(review_path).is_file() or read_json_snapshot(review_path) != review
                 or prior.get("judged_by") != "agent" or prior.get("step_id") != review["step_id"]
                 or prior.get("verdict") != review["verdict"] or prior.get("reason") != review["reason"]):
             raise ValueError("task_plan_review_idempotency_conflict")
@@ -169,6 +171,7 @@ def verify_task_plan_step(backend, *, session_dir, run_id, request_id, execution
     capture = effective.get("observation") or (effective.get("result") or {}).get("capture")
     frame = decision_frame({**capture, **observed}, identity, role="after")
     from .task_plan_adaptive_grace import adaptive_grace, semantic_nonpass
+    from app.function_memory.automatic_plan import preserves_requested_verification
     grace = (adaptive_grace(effective, frame) if source["plan"]["schema_version"] == "task_plan.v3"
         and step["action"]["kind"] in {"click", "input_sequence"} and step["verification"]["kind"] == "agent_judgment"
         and "wait_policy" not in step["verification"] else None)
@@ -177,8 +180,8 @@ def verify_task_plan_step(backend, *, session_dir, run_id, request_id, execution
     before = (effective.get("result") or {}).get("capture") or {}
     if step["action"]["kind"] != "read_text" and before.get("image_path"):
         before_path = Path(before["image_path"])
-        before_path = (before_path if before_path.is_absolute() else session / before_path).resolve()
-        if before_path == Path(frame["image_path"]).resolve():
+        before_path = resolved_artifact_path(before_path if before_path.is_absolute() else session / before_path)
+        if before_path == resolved_artifact_path(frame["image_path"]):
             raise ValueError("task_plan_post_action_capture_missing")
     if review is not None:
         reviewed_packet = None
@@ -225,7 +228,8 @@ def verify_task_plan_step(backend, *, session_dir, run_id, request_id, execution
                 driven = _finish(ledger, "task_plan_video_cancelled")
                 references[:] = driven["refs"]
                 video_playback = driven["video_playback"]
-    elif source["plan"].get("function_memory") is not None and step["verification"]["kind"] == "agent_judgment":
+    elif (source["plan"].get("function_memory") is not None and step["verification"]["kind"] == "agent_judgment"
+          and not preserves_requested_verification(backend, source["plan"])):
         # 函数记忆只检查本次输入的原后图；未命中直接交原 Main，不能隐式调用付费判断或重复输入。
         result.update(reason="function_memory_image_check_required")
         if "image_check" in step["verification"]:
@@ -285,7 +289,7 @@ def verify_task_plan_step(backend, *, session_dir, run_id, request_id, execution
         result.update(reason="agent_judgment_required")
         if v2 and condition and service_enabled(decision_service) and policy.get("contract_version") != "decision_profile.v2":
             result.update(reason="decision_profile_v2_required")
-        elif condition and service_enabled(decision_service) and not (session / "closing.json").exists():
+        elif condition and service_enabled(decision_service) and not artifact_io_path(session / "closing.json").exists():
             if condition_snapshot is not None:
                 current = backend.status(run_id)
                 rebuilt = semantic_binding(backend._source(current)["plan"], step)
@@ -313,7 +317,7 @@ def verify_task_plan_step(backend, *, session_dir, run_id, request_id, execution
                 observation = driven["observation"]
                 policy = driven["policy"]
                 observation_reason = driven["reason"]
-            elif decision_path.is_file():
+            elif artifact_io_path(decision_path).is_file():
                 saved = read_json_snapshot(decision_path)
                 from .task_result_annotation import task_result_click_action, task_result_decision_binding
                 binding = task_result_decision_binding(binding, task_result_click_action(step, effective, frame),
@@ -356,7 +360,7 @@ def verify_task_plan_step(backend, *, session_dir, run_id, request_id, execution
             if observation is None:
                 references.append(_reference(session, decision_path))
             assessment = decision
-            if (valid_decision and decision.get("adopted") is True
+            if (not always_main and valid_decision and decision.get("adopted") is True
                     and decision.get("verdict") in {"success", "failure"}
                     and (not v2 or decision.get("disposition") == "continue")):
                 result.update(verdict=decision["verdict"], judged_by="decision", reason="authenticated_decision")
@@ -366,7 +370,9 @@ def verify_task_plan_step(backend, *, session_dir, run_id, request_id, execution
                     "decision_requested_agent_review" if valid_decision and v2
                     and decision.get("disposition") == "review_required" else
                     decision.get("reason", "decision_requires_agent_review")))
-                if observation is not None:
+                if always_main:
+                    result["reason"] = "decision_always_main"
+                elif observation is not None:
                     result["reason"] = observation_reason
     if source["plan"]["schema_version"] == "task_plan.v3" and step["step_id"] == source["plan"]["completion"]["step_id"]:
         from .task_plan_contract import goal_completion_proof
@@ -380,7 +386,7 @@ def verify_task_plan_step(backend, *, session_dir, run_id, request_id, execution
     current = backend.status(run_id)
     if current.get("pending") != pending or current["status"] != state["status"]:
         raise ValueError("task_plan_changed_during_verification")
-    if (session / "closing.json").exists() and current["status"] != "cancel_requested":
+    if artifact_io_path(session / "closing.json").exists() and current["status"] != "cancel_requested":
         result.update(verdict="uncertain", judged_by="runtime", reason="session_closing")
     artifact = session / "task-plan-verifications" / (request_id + ".json")
     if observation is not None:

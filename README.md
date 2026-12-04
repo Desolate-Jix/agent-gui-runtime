@@ -28,7 +28,7 @@ Choose **Use the current Agent** to let your connected, image-capable agent loca
 
 ## Teach your agent a routine
 
-Open **Agent GUI Runtime Function Learning** from the Start menu and select **Automatically learn and reuse completed fixed actions**. Ask your agent to complete a task. Runtime uses the successful clicks and their screenshots to save reusable controls locally. On the next matching task in the same app, it locates the controls on a fresh screenshot and runs a trial. Passing the checks enables that revision for subsequent runs. You can inspect the steps and their original images in the workbench.
+Connect your agent to the local Runtime and open the workbench link it prints. Select **Automatically learn and reuse completed fixed actions**, then ask the agent to complete a task. The Start menu shortcut opens the workbench for browsing and editing. Runtime uses the successful clicks and their screenshots to save reusable controls locally. On the next matching task in the same app, it locates the controls on a fresh screenshot and runs a trial. Passing the checks enables that revision for subsequent runs. You can inspect the steps and their original images in the workbench.
 
 For example, when filtering another worksheet, the agent selects the new data, reuses the menu actions and checks the new column headers. If two buttons look alike or the outcome is unclear, the agent can inspect the evidence. The earlier Excel demonstration used a preview build. [Setup and usage](docs/releases/FUNCTION_LEARNING_0112.md#english) · [Excel test record](docs/verification/FUNCTION_LEARNING_PREVIEW_EXCEL_20261203.zh-CN.md)
 

@@ -1,3 +1,9 @@
+## Runtime 0.1.12 · Function Learning
+
+The Windows installer includes the bilingual learning workbench. Its opt-in preference lets the Runtime learn fixed controls from successful operations, trial a saved revision and reuse it on a subsequent matching task. [Release and installation](docs/releases/FUNCTION_LEARNING_0112.md#english)
+
+Windows 安装包包含双语学习工作台。勾选后，Runtime 根据成功操作学习固定控件，试运行已保存的修订，并在后续匹配任务中复用。[版本与安装说明](docs/releases/FUNCTION_LEARNING_0112.md#中文)
+
 ## 2026-10-28 执行 0.1.11 / Execution 0.1.11
 
 修复从未尝试启动 Runtime 的初始 HTTP 所有者在 `cleanup_verified=false` 时无法 DELETE 的问题。仅凭明确生命周期证明，确认从未尝试 start、未附着资源且无 pending 时才允许释放；原 `cleanup_verified=true` 路线保留，已启动、未知或未清理状态仍拒绝。连接器 0.0.8 仅更新包内推荐及说明，配置、权限、最低协议 0.1.6 和操作员恢复边界不变。具体验证结果见 [0.1.11 发布记录](docs/releases/EXECUTION_0111_20261028.md)，未完成结果不记为通过。 / Fix DELETE of an initial HTTP owner with `cleanup_verified=false` only when explicit lifecycle evidence proves no start attempt, attached resources or pending work. Retain the `cleanup_verified=true` path and block started, unknown or unclean sessions. Connector 0.0.8 updates the packaged recommendation and guidance without changing settings, permissions, the 0.1.6 protocol floor or operator-only recovery. Exact validation is recorded separately; incomplete checks are not passes.

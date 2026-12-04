@@ -12,7 +12,7 @@ RUNNER = Path(__file__).resolve().parents[1] / "scripts/run_local_step_session.p
 def run_lifecycle(parent_times):
     # 只执行真实循环的寿命条件、父进程检查和关闭分支，不加载桌面服务。
     tree = ast.parse(RUNNER.read_text(encoding="utf-8"))
-    main = next(n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == "main")
+    main = next(n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == "_run_session")
     loop = next(n for n in ast.walk(main) if isinstance(n, ast.While)
                 and any(isinstance(x, ast.Assign) and any(isinstance(t, ast.Name) and t.id == "paths"
                     for t in x.targets) for x in n.body))

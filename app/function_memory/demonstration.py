@@ -105,9 +105,9 @@ def validate_demonstration_action(receipt):
 
 
 def propose_demonstration_step(session_dir, library_root, request, *, observed=False):
-    required = {"recording_id", "event_id", "goal", "target_bbox", "anchor_bbox"}
+    required = {"recording_id", "event_id", "goal", "target_bbox"}
     if (type(request) is not dict or not required <= set(request)
-            or set(request) - required - {"after_bbox"}
+            or set(request) - required - {"anchor_bbox", "after_bbox"}
             or type(request["goal"]) is not str or not request["goal"].strip()
             or len(request["goal"]) > 2000):
         raise ValueError("function_demonstration_request_invalid")

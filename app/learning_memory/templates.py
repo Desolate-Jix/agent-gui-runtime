@@ -5,6 +5,7 @@ import hashlib
 import math
 import re
 
+from app.core.artifact_paths import artifact_io_path, read_artifact_bytes, resolved_artifact_path
 from app.core.json_snapshot import read_json_snapshot
 from app.desktop_review.external_mapping import canonical_json_bytes
 from app.desktop_review.workspace import _write_immutable
@@ -69,7 +70,7 @@ def save_template(library, request):
     if len(matches) != 1:
         raise ValueError("region is absent or ambiguous in this interface version")
     evidence = library.load_interface_content_evidence(content["interface_id"], content["version_id"])
-    raw = library._artifact_file(evidence["image_path"], "模板原图").read_bytes()
+    raw = read_artifact_bytes(library._artifact_file(evidence["image_path"], "模板原图"))
     if hashlib.sha256(raw).hexdigest() != evidence["sha256"]:
         raise ValueError("template source image changed")
     x, y, w, h = matches[0]["bbox"]
@@ -103,7 +104,7 @@ def save_template(library, request):
 
 def list_templates(library, request):
     values = []
-    for path in sorted(_root(library).glob("template-*.json")):
+    for path in sorted(artifact_io_path(_root(library)).glob("template-*.json")):
         value = _load(library, path.stem)
         if (value["interface_id"], value["version_id"]) == (request["interface_id"], request["version_id"]):
             values.append({"template_id": path.stem, "region_id": value["region_id"], "label": value["label"]})
@@ -132,7 +133,7 @@ def _template_evidence(library, identity, value, content):
     if not isinstance(digest, str) or not re.fullmatch(r"[0-9a-f]{64}", digest):
         raise ValueError("invalid template image digest")
     path = _root(library) / (digest + ".png")
-    raw = path.read_bytes()
+    raw = read_artifact_bytes(path)
     if not raw.startswith(b"\x89PNG\r\n\x1a\n") or hashlib.sha256(raw).hexdigest() != digest:
         raise ValueError("template PNG changed or is invalid")
     return {"template_id": identity, **value,
@@ -145,8 +146,8 @@ def locate_template(library, events, learning_id, request):
     if not frame.get("image_path"):
         raise ValueError("selected event has no image")
     path = Path(frame["image_path"])
-    path = (path if path.is_absolute() else events.session / path).resolve()
-    path.relative_to(events.session.resolve())
+    path = resolved_artifact_path(path if path.is_absolute() else events.session / path)
+    path.relative_to(resolved_artifact_path(events.session))
     return match_template_frame(library, request, path, frame)
 
 
@@ -156,7 +157,7 @@ def _button_label_match(library, value, current_raw, band):
     from .button_text import match_button_text
 
     ref = library.load_interface_content_evidence(value["interface_id"], value["version_id"])
-    source = library._artifact_file(ref["image_path"], "按钮原图").read_bytes()
+    source = read_artifact_bytes(library._artifact_file(ref["image_path"], "按钮原图"))
     if hashlib.sha256(source).hexdigest() != value["source_image_sha256"]:
         raise ValueError("button label source image changed")
     cx, cy, _, _ = value["crop_bbox"]
@@ -208,7 +209,7 @@ def _label_agrees_with_image(geometry, recorded_target, current_target):
 
 
 def match_template_frame(library, request, path, frame, *, button_row=False, near_button_row=False,
-                         require_recorded_viewport=False):
+                         require_recorded_viewport=False, preserve_exact_pixels=False):
     from PIL import Image
     from app.core.image_pixels import decode_pixels
     from app.operation.visual_asset_matching import match_visual_asset
@@ -226,11 +227,11 @@ def match_template_frame(library, request, path, frame, *, button_row=False, nea
         return {**base, "status": "interface_mismatch", "candidate": None}
     if frame.get("sha256") != request["frame_sha256"] or not frame.get("image_path"):
         raise ValueError("frame binding is missing or differs from selected evidence")
-    raw = path.read_bytes()
+    raw = read_artifact_bytes(path)
     if hashlib.sha256(raw).hexdigest() != request["frame_sha256"]:
         raise ValueError("current frame digest mismatch")
     template_path = _root(library) / (value["png_sha256"] + ".png")
-    png = template_path.read_bytes()
+    png = read_artifact_bytes(template_path)
     if hashlib.sha256(png).hexdigest() != value["png_sha256"]:
         raise ValueError("template PNG digest mismatch")
     with Image.open(BytesIO(raw)) as image:
@@ -278,7 +279,7 @@ def match_template_frame(library, request, path, frame, *, button_row=False, nea
     bbox = {"x": box["x"]+ox, "y": box["y"]+oy, "w": tw, "h": th} if box is not None else None
     if bbox is not None:
         base["reference_geometry"] = _correspondence(recorded_target, bbox)
-    if near_button_row:
+    if near_button_row or button_row and preserve_exact_pixels and size != value["viewport_size"]:
         base["pixels_exact"] = False
         if box is not None:
             with Image.open(BytesIO(raw)) as current, Image.open(BytesIO(png)) as original:
@@ -305,15 +306,56 @@ def match_template_frame(library, request, path, frame, *, button_row=False, nea
                     score = min(score, reading["confidence"]) if box is not None else reading["confidence"]
                     base["label"] = reading["label"]
             elif text_status != "absent" or reading["status"] != "not_matched":
-                bbox = None
+                # An uncertain reading of the teaching image cannot disprove
+                # a byte-identical current control. This evidence is available
+                # only to resized function pairs: their caller must establish
+                # two independent exact matches and unchanged relative geometry.
+                # Never use it to override ambiguous text or a failed current
+                # reading of a confidently established original label.
+                source_unreadable = reading.get("reason") in {
+                    "recorded_label_uncertain", "recorded_label_unreadable"} or (
+                    reading.get("reason") == "local_ocr_failed" and text_status == "unknown")
+                if preserve_exact_pixels and size != value["viewport_size"] and not ambiguous and source_unreadable:
+                    from .button_glyphs import match_button_glyphs
+                    with Image.open(BytesIO(raw)) as current:
+                        band = BytesIO()
+                        current.crop((roi["x"], roi["y"], roi["x"]+roi["w"], roi["y"]+roi["h"])).save(band, format="PNG")
+                    glyphs = match_button_glyphs(png, band.getvalue(), recorded_to_current_y=y-roi["y"])
+                    base["glyph_identity"] = {key: glyphs[key] for key in ("status", "reason")}
+                    if glyphs["status"] == "matched":
+                        gx, gy, gw, gh = glyphs["recorded_bbox"]
+                        bx, by, bw, bh = glyphs["current_bbox"]
+                        recorded_glyph = {"x": x+gx, "y": y+gy, "w": gw, "h": gh}
+                        current_glyph = {"x": roi["x"]+bx, "y": roi["y"]+by, "w": bw, "h": bh}
+                        if not (recorded_target["x"] <= recorded_glyph["x"]
+                                and recorded_glyph["x"]+gw <= recorded_target["x"]+recorded_target["w"]
+                                and recorded_target["y"] <= recorded_glyph["y"]
+                                and recorded_glyph["y"]+gh <= recorded_target["y"]+recorded_target["h"]):
+                            bbox = None
+                        else:
+                            base["glyphs_exact"] = True
+                            if base.get("pixels_exact"):
+                                base["exact_pixels_preserved"] = True
+                            else:
+                                bbox, score = current_glyph, 1.0
+                                base["match_method"] = "row_glyphs"
+                                base["reference_geometry"] = _correspondence(recorded_glyph, current_glyph)
+                    else:
+                        ambiguous = glyphs["status"] == "ambiguous"
+                        if base.get("pixels_exact") and not ambiguous:
+                            base["exact_pixels_preserved"] = True
+                        else:
+                            bbox = None
+                else:
+                    bbox = None
             if bbox is None:
                 base.pop("reference_geometry", None)
             if label is not None:
                 base["label"] = reading["label"]
     # 匹配使用已核验的 bytes 快照；结束后仍检查文件变化，不把过期结果绑定到原事件。
-    if hashlib.sha256(path.read_bytes()).hexdigest() != request["frame_sha256"]:
+    if hashlib.sha256(read_artifact_bytes(path)).hexdigest() != request["frame_sha256"]:
         raise ValueError("frame changed during matching")
-    if hashlib.sha256(template_path.read_bytes()).hexdigest() != value["png_sha256"]:
+    if hashlib.sha256(read_artifact_bytes(template_path)).hexdigest() != value["png_sha256"]:
         raise ValueError("template changed during matching")
     candidate = None
     if bbox is not None:

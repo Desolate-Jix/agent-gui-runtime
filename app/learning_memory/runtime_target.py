@@ -1,6 +1,6 @@
 """从宿主记忆库解析当前目标，交还原动作执行器。"""
 from copy import deepcopy
-from pathlib import Path
+from app.core.artifact_paths import artifact_io_path, resolved_artifact_path
 
 from app.core.memory_grounding_target import MemoryGroundingTarget
 from .target_recipe import action_semantics_sha256, load_target_recipe, validate_target_reference
@@ -13,9 +13,9 @@ def prepare_memory_grounding(coordinator, *, request, handle, pid, action=None, 
     from .memory_observation import capture_memory_observation
 
     root = getattr(coordinator, "_memory_library_root", None)
-    if root is None or not Path(root).is_dir():
+    if root is None or not artifact_io_path(root).is_dir():
         raise ValueError("memory_library_unavailable")
-    root = Path(root).resolve()
+    root = resolved_artifact_path(root)
     reference = validate_target_reference(request.get("target_memory"))
     if memory_bindings is not None:
         from .workflow_target_bindings import contextual_target_goal
@@ -92,7 +92,11 @@ def prepare_memory_grounding(coordinator, *, request, handle, pid, action=None, 
     target = (MemoryGroundingTarget(reference, resolution, read_current=read_current,
               **({"prepared_capture": prepared_capture} if prepared_capture else {}),
               **({'selection_request': request, 'selection_bindings': {**memory_bindings,
-                  'session_directory': str(Path(coordinator._runtime_output_root).resolve().parent)}}
+                  'session_directory': str(resolved_artifact_path(coordinator._runtime_output_root).parent)}}
                  if request.get('selection_intent') is not None else {}))
               if resolution["status"] == "matched" else None)
+    if target is not None and memory_bindings is not None:
+        from app.function_memory.automatic_plan import bind_automatic_plan_admission
+        bind_automatic_plan_admission(coordinator, target, memory_bindings,
+                                     window_identity=resolution["frame"].get("window_identity"))
     return target, resolution

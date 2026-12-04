@@ -13,6 +13,7 @@ from PIL import Image
 
 from app.agent.native_identity import WindowsNativeIdentityReader
 from app.core.screenshot import ScreenshotService
+from app.core.artifact_paths import artifact_io_path, read_artifact_bytes, resolved_artifact_path
 from app.operation.screen_reading.uia_provider import WindowsUIAProvider
 
 
@@ -53,11 +54,11 @@ def _identity(reader, handle, pid):
 
 
 def _image(path, geometry):
-    file = Path(path).resolve()
-    raw = file.read_bytes()
+    file = resolved_artifact_path(path)
+    raw = read_artifact_bytes(file)
     if not raw.startswith(b"\x89PNG\r\n\x1a\n"):
         raise ValueError("memory_observation_png_required")
-    with Image.open(file) as image:
+    with Image.open(artifact_io_path(file)) as image:
         size = {"width": image.width, "height": image.height}
     if size != {"width": geometry[2] - geometry[0], "height": geometry[3] - geometry[1]}:
         raise ValueError("memory_observation_viewport_changed")
@@ -128,7 +129,7 @@ def capture_memory_observation(coordinator, handle, pid, *, image_path=None, rec
     if (after_geometry != geometry or after_identity != identity or after_executable != executable
             or _window_class(handle) != window_class):
         raise ValueError("memory_observation_identity_changed")
-    if sha256(Path(path).read_bytes()).hexdigest() != digest:
+    if sha256(read_artifact_bytes(path)).hexdigest() != digest:
         raise ValueError("memory_observation_capture_changed")
     check_cancelled()
     if capture_out is not None and capture is not None:

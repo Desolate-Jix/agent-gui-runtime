@@ -47,6 +47,12 @@ tmp_*.ps1
 logs/*.log
 logs/*.json
 *.png
+!tests/fixtures/function_memory_resize/learn-before.png
+!tests/fixtures/function_memory_resize/learn-after.png
+!tests/fixtures/function_memory_resize/resized-before.png
+!tests/fixtures/function_memory_resize/hover-learn-before.png
+!tests/fixtures/function_memory_resize/hover-learn-after.png
+!tests/fixtures/function_memory_resize/hover-resized-before.png
 !docs/images/native-review-node.png
 !docs/images/native-review-edge.png
 !docs/media/private-prototype-learn-mode.png

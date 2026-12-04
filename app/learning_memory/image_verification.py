@@ -9,6 +9,7 @@ from time import monotonic, sleep
 import cv2
 import numpy as np
 from app.core.image_pixels import decode_pixels
+from app.core.artifact_paths import read_artifact_bytes, resolved_artifact_path
 from app.desktop_review.external_mapping import canonical_json_bytes
 
 
@@ -53,11 +54,11 @@ def load_reference_image(library, check) -> bytes:
     root = getattr(library, "_artifact_root", None)
     if root is None:
         raise ValueError("workflow_image_artifact_root_missing")
-    root = Path(root).resolve()
+    root = resolved_artifact_path(root)
     path = root / "desktop-review" / "evidence-objects" / (check["reference_sha256"] + ".png")
-    if not path.resolve().is_relative_to(root):
+    if not resolved_artifact_path(path).is_relative_to(root):
         raise ValueError("workflow_image_reference_outside_library")
-    raw = path.read_bytes()
+    raw = read_artifact_bytes(path)
     _pixels(raw, check)
     return raw
 
@@ -132,7 +133,7 @@ def match_image_check(check, reference_raw, current_frame, *, current_raw=None) 
              "matched": False, "ambiguous": False, "bbox": None, "score": None, "reason": "image_unavailable"}
     try:
         reference = _pixels(reference_raw, check)
-        raw = Path(current_frame["image_path"]).read_bytes() if current_raw is None else current_raw
+        raw = read_artifact_bytes(current_frame["image_path"]) if current_raw is None else current_raw
         size = [current_frame["image_size"][key] for key in ("width", "height")]
         if any(type(n) is not int or n <= 0 for n in size):
             raise ValueError("workflow_image_current_size_changed")

@@ -3,11 +3,11 @@ from contextlib import contextmanager
 from contextvars import ContextVar
 from copy import deepcopy
 from hashlib import sha256
-from pathlib import Path
 from threading import get_ident
 from time import monotonic
 
 from PIL import Image
+from app.core.artifact_paths import artifact_io_path, read_artifact_bytes, resolved_artifact_path
 
 
 _SCOPE = ContextVar("memory_grounding_target", default=None)
@@ -31,6 +31,15 @@ class MemoryGroundingTarget:
         self._selection_before = None
         self._prepared_capture = deepcopy(prepared_capture)
         self._capture_owner = get_ident()
+        self._admission_validator = None
+
+    def bind_admission_validator(self, validator):
+        """Bind a host admission check before planning; recheck at actual dispatch."""
+        if (not callable(validator) or self._planned or self._claimed
+                or self._admission_validator is not None):
+            raise ValueError("memory_grounding_admission_binding_invalid")
+        validator()
+        self._admission_validator = validator
 
     def take_prepared_capture(self, *, manager, identity, goal):
         """Use this step's recent full frame once; dispatch still takes a new frame.
@@ -67,9 +76,9 @@ class MemoryGroundingTarget:
                 or capture.get("capture_id") != frame["capture_id"]
                 or capture.get("window_rect") != frame.get("window_rect")
                 or capture.get("image_size") != frame["image_size"]
-                or Path(capture.get("image_path", "")).resolve() != Path(frame["image_path"]).resolve()):
+                or resolved_artifact_path(capture.get("image_path", "")) != resolved_artifact_path(frame["image_path"])):
             return None
-        if sha256(Path(frame["image_path"]).read_bytes()).hexdigest() != frame["sha256"]:
+        if sha256(read_artifact_bytes(frame["image_path"])).hexdigest() != frame["sha256"]:
             raise ValueError("memory_grounding_source_hash_changed")
         capture["memory_capture_reuse"] = {"scope": "same_step_preparation", "max_age_ms": 1000,
             "dispatch_requires_fresh_capture": True}
@@ -121,6 +130,8 @@ class MemoryGroundingTarget:
         return self._claimed
 
     def _identity(self, identity):
+        if self._admission_validator is not None:
+            self._admission_validator()
         expected = self._resolution["frame"]["window_identity"]
         if (not isinstance(identity, dict)
                 or identity.get("target_window_handle") != expected["handle"]
@@ -135,7 +146,7 @@ class MemoryGroundingTarget:
         if goal != self.goal:
             raise ValueError("memory_grounding_goal_changed")
         original = self._resolution["frame"]
-        if sha256(Path(original["image_path"]).read_bytes()).hexdigest() != original["sha256"]:
+        if sha256(read_artifact_bytes(original["image_path"])).hexdigest() != original["sha256"]:
             raise ValueError("memory_grounding_source_hash_changed")
         current = self._read_current(image_path)
         if (not isinstance(current, dict) or current.get("status") != "matched"
@@ -145,12 +156,12 @@ class MemoryGroundingTarget:
         frame, candidate = current["frame"], current["candidate"]
         if frame["window_identity"] != original["window_identity"]:
             raise ValueError("memory_grounding_identity_changed")
-        if Path(frame["image_path"]).resolve() != Path(image_path).resolve():
+        if resolved_artifact_path(frame["image_path"]) != resolved_artifact_path(image_path):
             raise ValueError("memory_grounding_current_capture_mismatch")
-        digest = sha256(Path(image_path).read_bytes()).hexdigest()
+        digest = sha256(read_artifact_bytes(image_path)).hexdigest()
         if digest != frame["sha256"]:
             raise ValueError("memory_grounding_current_hash_changed")
-        with Image.open(image_path) as image:
+        with Image.open(artifact_io_path(image_path)) as image:
             size = {"width": image.width, "height": image.height}
         old = self._resolution["candidate"]
         if (size != candidate["viewport_size"] or size != old["viewport_size"]
@@ -189,6 +200,7 @@ class MemoryGroundingTarget:
                     "validation_scope": "memory_context_and_geometry_common_gate_still_required"},
                 "memory_evidence": {"reference": deepcopy(self.reference), "context_verified": True,
                     "capture_id": frame["capture_id"], "sha256": digest,
+                    "image_path": str(image_path), "click_point": deepcopy(point), "bbox": deepcopy(box),
                     "evidence": deepcopy(current.get("evidence", {})), "task_effect_verified": None},
                 "execution_path": {"vision_model_used": False,
                                    "local_model_used": any(res.get("evidence", {}).get("local_ocr_used") is True

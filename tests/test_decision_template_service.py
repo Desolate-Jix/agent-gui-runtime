@@ -237,7 +237,8 @@ def test_approved_auto_template_adopts_and_preserves_provider_protocol(tmp_path)
     assert result["condition_snapshot"] == snapshot and not result["authorizes_action"]
     assert len(provider.calls) == 1
     assert set(provider.calls[0]) == {"condition", "phase", "frames", "action", "request_sha256",
-                                     "schema_version", "enabled_predicates", "review_context"}
+                                     "schema_version", "enabled_predicates", "review_context", "request_timeout_seconds"}
+    assert 0 < provider.calls[0]["request_timeout_seconds"] <= runtime.profile.timeout_seconds
     assert provider.calls[0]["condition"] == snapshot["condition"]
     assert provider.calls[0]["request_sha256"] == result["request_sha256"]
 

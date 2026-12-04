@@ -61,14 +61,28 @@ def test_overlapping_periodic_targets_are_not_merged_by_bbox_overlap(original, t
     assert result["status"] == "ambiguous" and result["candidate"] is None
 
 
-@pytest.mark.parametrize("move", [0, 13])
-def test_single_current_target_still_matches_after_movement(original, tmp_path, move):
+@pytest.mark.parametrize("move", [0, 8, 13])
+def test_independent_target_movement_stays_within_its_fixed_context(original, tmp_path, move):
     icon = np.random.default_rng(9).integers(0, 256, (12, 12, 3), dtype=np.uint8)
     background, _source, resolve = remember(original, tmp_path, icon, [30, 20, 12, 12])
     background[20:32, 30 + move:42 + move] = icon
     result = resolve(background)
+    if move <= 8:
+        assert result["status"] == "matched" and result["context_verified"] is True
+        assert result["candidate"]["bbox"] == {"x": 30 + move, "y": 20, "w": 12, "h": 12}
+    else:
+        assert result["reason"] == "button_pair_geometry_changed"
+        assert result["candidate"] is None and result["context_verified"] is False
+
+
+def test_shared_context_and_target_translation_still_matches(original, tmp_path):
+    icon = np.random.default_rng(9).integers(0, 256, (12, 12, 3), dtype=np.uint8)
+    _, source, resolve = remember(original, tmp_path, icon, [30, 20, 12, 12])
+    current = np.full_like(source, 235)
+    current[:, 13:] = source[:, :-13]
+    result = resolve(current)
     assert result["status"] == "matched" and result["context_verified"] is True
-    assert result["candidate"]["bbox"] == {"x": 30 + move, "y": 20, "w": 12, "h": 12}
+    assert result["candidate"]["bbox"] == {"x": 43, "y": 20, "w": 12, "h": 12}
 
 
 def test_one_target_across_methods_and_scales_is_not_ambiguous(tmp_path):

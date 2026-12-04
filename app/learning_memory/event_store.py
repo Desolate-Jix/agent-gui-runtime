@@ -5,6 +5,7 @@ from pathlib import Path
 import re
 
 from app.core.json_snapshot import read_json_snapshot, write_json_snapshot
+from app.core.artifact_paths import artifact_io_path, resolved_artifact_path
 from .receipt_adapter import RECORDED_KINDS, content_hash, project_receipt, ExecutionReceiptPending
 from .projector import project_segment, validate_review, validate_event_review
 
@@ -419,11 +420,11 @@ class LearningEventStore:
             path = Path(event[view]["image_path"])
             if not path.is_absolute():
                 path = self.session / path
-            path = path.resolve()
-            if not path.is_relative_to(self.session):
+            path = resolved_artifact_path(path)
+            if not path.is_relative_to(resolved_artifact_path(self.session)):
                 raise ValueError("learning evidence must belong to the recorded session")
             digest = hashlib.sha256()
-            with path.open("rb") as stream:
+            with artifact_io_path(path).open("rb") as stream:
                 for chunk in iter(lambda: stream.read(1024 * 1024), b""):
                     digest.update(chunk)
             if digest.hexdigest() != review[view]["frame_sha256"]:

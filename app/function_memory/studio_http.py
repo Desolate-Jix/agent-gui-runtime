@@ -123,6 +123,23 @@ def create_studio_app(studio, *, origin, token=None):
         except (ValueError, OSError, KeyError) as error:
             raise HTTPException(status_code=404, detail="原图不可用或已改变，请保留原记录。") from error
 
+    @app.post("/api/automation-settings")
+    async def automation_settings(request: Request):
+        from starlette.concurrency import run_in_threadpool
+        body = bytearray()
+        async for chunk in request.stream():
+            body.extend(chunk)
+            if len(body) > 1024:
+                raise HTTPException(status_code=413, detail="学习设置过大。")
+        try:
+            value = json.loads(body)
+            if (type(value) is not dict or set(value) != {"learning_enabled"}
+                    or type(value["learning_enabled"]) is not bool):
+                raise ValueError("function_memory_learning_enabled_invalid")
+            return await run_in_threadpool(studio.set_learning_enabled, value["learning_enabled"])
+        except (ValueError, TypeError, OSError) as error:
+            raise HTTPException(status_code=409, detail="学习设置未保存，请刷新后重试。") from error
+
     @app.post("/api/actions")
     async def action(request: Request):
         # Parse a bounded body; no filesystem paths or commands are accepted by

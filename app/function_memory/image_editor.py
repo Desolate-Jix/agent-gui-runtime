@@ -12,6 +12,7 @@ from math import isfinite
 from PIL import Image
 
 from app.core.json_snapshot import read_json_snapshot
+from app.core.artifact_paths import read_artifact_bytes
 from app.desktop_review.external_mapping import canonical_json_bytes
 from app.desktop_review.workspace import DesktopReviewError, _write_immutable
 from app.learning_memory.content_source import descriptor_path
@@ -27,7 +28,7 @@ from .catalog import _definition
 
 def _frame(library, digest, size=None):
     path = library._artifact_file("desktop-review/evidence-objects/" + digest + ".png", "原存档图")
-    raw = path.read_bytes()
+    raw = read_artifact_bytes(path)
     if sha256(raw).hexdigest() != digest:
         raise ValueError("function_memory_edit_original_image_changed")
     with Image.open(BytesIO(raw)) as image:

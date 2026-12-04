@@ -245,13 +245,14 @@ def test_capture_binding_drift_is_rejected_before_recognition(monkeypatch, harne
     assert "wait" not in events
 
 
-@pytest.mark.parametrize("mode", ["ready", "timeout", "bad_scan", "final_loss", "model_error"])
-def test_real_action_route_prepares_before_capture_and_pins_only_final_generation(monkeypatch, harness, tmp_path, mode):
+@pytest.mark.parametrize("mode", ["ready", "timeout", "bad_scan", "final_loss", "model_error", "missing_capture", "changed_capture"])
+def test_normal_visual_route_uses_current_pixels_without_waiting_for_a_browser_tree(monkeypatch, harness, tmp_path, mode):
     from app.api import action
     from app.api.models.request import ExecuteRecognitionPlanRequest
     from app.api.models.response import APIResponse
-    from app.operation.screen_reading.uia_provider import _PINNED_UIA_SNAPSHOT, uia_provider
+    from app.operation.screen_reading.uia_provider import _PINNED_UIA_SNAPSHOT
     from tests.test_local_recognition_policy import plan_fixture
+    from PIL import Image
 
     values = [snapshot(False), snapshot(), snapshot()]
     if mode == "timeout": values = [snapshot(False)] * 20
@@ -259,6 +260,8 @@ def test_real_action_route_prepares_before_capture_and_pins_only_final_generatio
     elif mode == "final_loss": values[-1] = snapshot(False)
     events = source(monkeypatch, values)
     image = str((tmp_path / "fresh.png").resolve())
+    if mode != "missing_capture":
+        Image.new("RGB", (1000, 690), "white").save(image)
     monkeypatch.setattr(action, "window_manager", harness.manager)
     def capture(**kwargs):
         events.append("capture")
@@ -267,10 +270,14 @@ def test_real_action_route_prepares_before_capture_and_pins_only_final_generatio
     def recognize(request):
         events.append("model")
         assert request.image_path == image
-        assert _PINNED_UIA_SNAPSHOT.get() is not None
-        assert uia_provider.snapshot_bound_window()["controls"] == snapshot()["controls"]
+        # Ordinary execute was moved to direct_visual. Readiness scans remain
+        # independently covered above; this route must not depend on UIA/DOM.
+        assert _PINNED_UIA_SNAPSHOT.get() is None
+        assert request.metadata["execution_grounding"] == "direct_visual"
         if mode == "model_error":
             raise RuntimeError("model failed")
+        if mode == "changed_capture":
+            Image.new("RGB", (1000, 690), "black").save(image)
         return APIResponse(success=True, message="fixture", data={"result": plan_fixture(image)})
     monkeypatch.setattr(action, "_run_recognition_plan_for_execution", recognize)
     monkeypatch.setattr(action, "_render_recognition_plan_overlay_for_execution", lambda p: None)
@@ -288,17 +295,16 @@ def test_real_action_route_prepares_before_capture_and_pins_only_final_generatio
         else:
             response = action.execute_recognition_plan(request)
     assert _PINNED_UIA_SNAPSHOT.get() is None
-    if mode == "ready":
-        assert response.success, response
-        assert events == ["sample", "wait", "sample", "capture", "sample", "model", "click"]
-        report = response.data["result"]["live_capture"]["browser_content_readiness"]
-        assert report["samples"][0]["document_count"] == 0
-        assert report["capture_binding"]["image_path"] == image
-    elif mode == "model_error":
-        assert events == ["sample", "wait", "sample", "capture", "sample", "model"]
-    else:
+    if mode == "missing_capture":
+        assert not response.success and response.error.code == "direct_visual_capture_invalid"
+        assert events == ["capture"]
+    elif mode == "changed_capture":
         assert not response.success
-        assert response.data["action_executed"] is False
-        assert response.data["browser_content_readiness"]["status"] == "unavailable"
-        assert "model" not in events and "click" not in events
-        assert events.count("capture") == (1 if mode == "final_loss" else 0)
+        assert events == ["capture", "model"]
+    elif mode != "model_error":
+        assert response.success, response
+        assert events == ["capture", "model", "click"]
+        assert "browser_content_readiness" not in response.data["result"]["live_capture"]
+        assert response.data["result"]["direct_visual_capture_check"]["source"] == "direct_visual"
+    else:
+        assert events == ["capture", "model"]

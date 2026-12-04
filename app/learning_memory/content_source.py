@@ -4,6 +4,7 @@ import hashlib
 import re
 
 from app.core.json_snapshot import read_json_snapshot
+from app.core.artifact_paths import read_artifact_bytes
 from .receipt_adapter import content_hash
 from .projector import validate_event_review
 
@@ -73,7 +74,7 @@ def validate_binding(facade, source):
 
 def read_image(facade, source):
     relative = image_path(source)
-    raw = facade._artifact_file(relative, "执行来源原图").read_bytes()
+    raw = read_artifact_bytes(facade._artifact_file(relative, "执行来源原图"))
     if hashlib.sha256(raw).hexdigest() != source["screenshot_sha256"]:
         raise ValueError("execution-memory image digest mismatch")
     return relative, raw

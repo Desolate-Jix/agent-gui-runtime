@@ -316,8 +316,11 @@ internal static class ComponentInstaller {
         foreach(string leaf in dirs) { string directory=leaf; while(directory.StartsWith(root,StringComparison.OrdinalIgnoreCase)) { NoReparse(directory); if(Directory.Exists(directory) && !Directory.EnumerateFileSystemEntries(directory).Any()) Directory.Delete(directory); if(Same(directory,root)) break; directory=Path.GetDirectoryName(directory); } }
         if(Directory.Exists(root) && !Directory.EnumerateFileSystemEntries(root).Any()) Directory.Delete(root);
     }
-    // 执行组件沿用旧快捷方式名称，避免正式升级新增第二个入口。
+    // Preserve the execution shortcut identity; learning has its own explicit entry.
     static string ShortcutPath { get { return Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Programs),(Identity.component=="execution"?"Agent GUI Runtime Execution Preview":Identity.display_name)+".lnk"); } }
+    static string LearningShortcutPath { get { return Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Programs),"Agent GUI Runtime Function Learning.lnk"); } }
+    static string LearningArguments(string root) { return "-NoProfile -ExecutionPolicy Bypass -File \""+Path.Combine(root,"scripts","setup_function_learning.ps1")+"\""; }
+    static bool HasLearning(string root) { return Identity.component=="execution" && File.Exists(Path.Combine(root,"scripts","setup_function_learning.ps1")); }
     static string DataDirectory { get { return Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"AgentGUIRuntime","data"); } }
     static string ShortcutTarget(string root) {
         return Identity.component=="execution" ? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.System),"WindowsPowerShell","v1.0","powershell.exe") : Path.Combine(root,Identity.entrypoint);
@@ -325,12 +328,12 @@ internal static class ComponentInstaller {
     static string ShortcutArguments(string root) {
         return Identity.component=="execution" ? "-NoProfile -ExecutionPolicy Bypass -File \""+Path.Combine(root,Identity.entrypoint.Replace('/',Path.DirectorySeparatorChar))+"\" -RecognitionSource agent_current -DataDirectory \""+DataDirectory+"\"" : "";
     }
-    static void VerifyShortcut(object link,string root) {
+    static void VerifyShortcut(object link,string root,bool learning=false) {
         Type type=link.GetType();
         string target=(string)type.InvokeMember("TargetPath",BindingFlags.GetProperty,null,link,null);
         string arguments=(string)type.InvokeMember("Arguments",BindingFlags.GetProperty,null,link,null);
         string directory=(string)type.InvokeMember("WorkingDirectory",BindingFlags.GetProperty,null,link,null);
-        if(!Same(target,ShortcutTarget(root)) || arguments!=ShortcutArguments(root) || !Same(directory,root)) Fail("Shortcut target/arguments/working directory belong to another launch contract");
+        if(!Same(target,ShortcutTarget(root)) || arguments!=(learning?LearningArguments(root):ShortcutArguments(root)) || !Same(directory,root)) Fail("Shortcut target/arguments/working directory belong to another launch contract");
     }
     static void IntegrationPreflight(string root) {
         NoReparse(ShortcutPath);
@@ -342,9 +345,19 @@ internal static class ComponentInstaller {
             object link=type.InvokeMember("CreateShortcut",BindingFlags.InvokeMethod,null,shell,new object[]{ShortcutPath});
             VerifyShortcut(link,root);
         }
+        if(Identity.component=="execution") {
+            NoReparse(LearningShortcutPath);
+            if(File.Exists(LearningShortcutPath)) {
+                Type type=Type.GetTypeFromProgID("WScript.Shell");object shell=Activator.CreateInstance(type);
+                object link=type.InvokeMember("CreateShortcut",BindingFlags.InvokeMethod,null,shell,new object[]{LearningShortcutPath});
+                try {VerifyShortcut(link,root,true);}
+                finally {System.Runtime.InteropServices.Marshal.FinalReleaseComObject(link);System.Runtime.InteropServices.Marshal.FinalReleaseComObject(shell);}
+            }
+        }
     }
     abstract class IntegrationBackend {
         internal abstract string Shortcut {get;}
+        internal virtual IEnumerable<string> Shortcuts {get{return new[]{Shortcut};}}
         internal abstract object CaptureRegistry();
         internal abstract void RestoreRegistry(object snapshot);
         internal abstract void ChangeShortcut(string root,bool install);
@@ -354,6 +367,7 @@ internal static class ComponentInstaller {
     sealed class RegistrySnapshot { internal bool existed; internal Dictionary<string,RegistryValueSnapshot> values=new Dictionary<string,RegistryValueSnapshot>(); }
     sealed class NormalIntegrationBackend:IntegrationBackend {
         internal override string Shortcut {get{return ShortcutPath;}}
+        internal override IEnumerable<string> Shortcuts {get{return Identity.component=="execution"?new[]{ShortcutPath,LearningShortcutPath}:new[]{ShortcutPath};}}
         internal override object CaptureRegistry() {
             var snapshot=new RegistrySnapshot();
             using(var key=Registry.CurrentUser.OpenSubKey(RegistryKey)) if(key!=null) {
@@ -371,16 +385,20 @@ internal static class ComponentInstaller {
             }
         }
         internal override void ChangeShortcut(string root,bool install) {
-            if(!install) {if(File.Exists(Shortcut)) File.Delete(Shortcut);return;}
+            foreach(string path in Shortcuts) {
+                bool learning=Same(path,LearningShortcutPath);
+                if(!install) {if(File.Exists(path)) File.Delete(path);continue;}
+                if(learning&&!HasLearning(root)) continue;
             Type type=Type.GetTypeFromProgID("WScript.Shell"); object shell=Activator.CreateInstance(type);
-            object link=type.InvokeMember("CreateShortcut",BindingFlags.InvokeMethod,null,shell,new object[]{Shortcut}); Type linkType=link.GetType();
-            if(File.Exists(Shortcut)) VerifyShortcut(link,root);
+            object link=type.InvokeMember("CreateShortcut",BindingFlags.InvokeMethod,null,shell,new object[]{path}); Type linkType=link.GetType();
+            if(File.Exists(path)) VerifyShortcut(link,root,learning);
             linkType.InvokeMember("TargetPath",BindingFlags.SetProperty,null,link,new object[]{ShortcutTarget(root)});
             linkType.InvokeMember("WorkingDirectory",BindingFlags.SetProperty,null,link,new object[]{root});
-            linkType.InvokeMember("Arguments",BindingFlags.SetProperty,null,link,new object[]{ShortcutArguments(root)});
+            linkType.InvokeMember("Arguments",BindingFlags.SetProperty,null,link,new object[]{learning?LearningArguments(root):ShortcutArguments(root)});
             linkType.InvokeMember("Save",BindingFlags.InvokeMethod,null,link,null);
             System.Runtime.InteropServices.Marshal.FinalReleaseComObject(link);
             System.Runtime.InteropServices.Marshal.FinalReleaseComObject(shell);
+            }
         }
         internal override void ChangeRegistry(string root,bool install) {
             if(!install) {Registry.CurrentUser.DeleteSubKey(RegistryKey,false);return;}
@@ -394,13 +412,16 @@ internal static class ComponentInstaller {
     sealed class IsolatedIntegrationBackend:IntegrationBackend {
         internal string directory; internal string failure;
         internal override string Shortcut {get{return Path.Combine(directory,"shortcut.bin");}}
+        internal override IEnumerable<string> Shortcuts {get{return Identity.component=="execution"?new[]{Shortcut,Path.Combine(directory,"learning-shortcut.bin")}:new[]{Shortcut};}}
         string RegistryFile {get{return Path.Combine(directory,"registry.json");}}
         internal override object CaptureRegistry() {return File.Exists(RegistryFile)?File.ReadAllBytes(RegistryFile):null;}
         internal override void RestoreRegistry(object snapshot) {if(snapshot==null) {if(File.Exists(RegistryFile)) File.Delete(RegistryFile);} else File.WriteAllBytes(RegistryFile,(byte[])snapshot);}
         internal override void ChangeShortcut(string root,bool install) {
-            if(install) WriteJson(Shortcut,new {target=ShortcutTarget(root),arguments=ShortcutArguments(root),directory=root});
-            else if(File.Exists(Shortcut)) File.Delete(Shortcut);
-            if(failure=="shortcut") Fail("Injected isolated shortcut write failure");
+            foreach(string path in Shortcuts) {
+                if(install) WriteJson(path,new {target=ShortcutTarget(root),arguments=Same(path,Shortcut)?ShortcutArguments(root):LearningArguments(root),directory=root});
+                else if(File.Exists(path)) File.Delete(path);
+                if(failure=="shortcut") Fail("Injected isolated shortcut write failure");
+            }
         }
         internal override void ChangeRegistry(string root,bool install) {
             if(install) WriteJson(RegistryFile,new {DisplayName=Identity.display_name,DisplayVersion=Identity.version,InstallLocation=root});
@@ -409,13 +430,14 @@ internal static class ComponentInstaller {
         }
     }
     static void Integration(string root,bool install,IntegrationBackend backend=null) {
-        backend=backend??new NormalIntegrationBackend(); NoReparse(backend.Shortcut);
-        byte[] shortcut=File.Exists(backend.Shortcut)?File.ReadAllBytes(backend.Shortcut):null;
+        backend=backend??new NormalIntegrationBackend();
+        var shortcuts=new Dictionary<string,byte[]>();
+        foreach(string path in backend.Shortcuts) {NoReparse(path);shortcuts[path]=File.Exists(path)?File.ReadAllBytes(path):null;}
         object registry=backend.CaptureRegistry();
         try {backend.ChangeShortcut(root,install);backend.ChangeRegistry(root,install);}
         catch(Exception original) {
             var errors=new List<string>();
-            try {NoReparse(backend.Shortcut);if(shortcut==null) {if(File.Exists(backend.Shortcut)) File.Delete(backend.Shortcut);} else File.WriteAllBytes(backend.Shortcut,shortcut);} catch(Exception error) {errors.Add("shortcut restore: "+error.Message);}
+            foreach(var shortcut in shortcuts) try {NoReparse(shortcut.Key);if(shortcut.Value==null) {if(File.Exists(shortcut.Key)) File.Delete(shortcut.Key);} else File.WriteAllBytes(shortcut.Key,shortcut.Value);} catch(Exception error) {errors.Add("shortcut restore: "+error.Message);}
             try {backend.RestoreRegistry(registry);} catch(Exception error) {errors.Add("registry restore: "+error.Message);}
             if(errors.Count>0) throw new InvalidOperationException("Integration failed and rollback is incomplete: "+string.Join("; ",errors),original);
             throw new InvalidOperationException("Integration write failed; previous integration state restored: "+original.Message,original);
@@ -430,29 +452,29 @@ internal static class ComponentInstaller {
         byte[] oldRegistry=Encoding.UTF8.GetBytes("{\"InstallLocation\":\"old\",\"UnknownString\":\"retain\",\"UnknownBinary\":[0,255],\"UnknownDword\":42}");
         foreach(bool existed in new[]{false,true}) foreach(string fault in new[]{"shortcut","registry"}) {
             string registry=Path.Combine(directory,"registry.json");
-            if(existed) {File.WriteAllBytes(backend.Shortcut,oldShortcut);File.WriteAllBytes(registry,oldRegistry);}
-            else {if(File.Exists(backend.Shortcut)) File.Delete(backend.Shortcut);if(File.Exists(registry)) File.Delete(registry);}
+            foreach(string path in backend.Shortcuts) {if(existed) File.WriteAllBytes(path,oldShortcut);else if(File.Exists(path)) File.Delete(path);}
+            if(existed) File.WriteAllBytes(registry,oldRegistry);else if(File.Exists(registry)) File.Delete(registry);
             backend.failure=fault;bool failed=false;
             try {Install(root,true,rows,backend);} catch(InvalidOperationException error) {if(!error.Message.StartsWith("Integration write failed; previous integration state restored")) throw;failed=true;}
             if(!failed) Fail("Isolated injected integration failure did not execute");
-            if(existed) {if(!File.ReadAllBytes(backend.Shortcut).SequenceEqual(oldShortcut)||!File.ReadAllBytes(registry).SequenceEqual(oldRegistry)) Fail("Isolated old integration state was not restored");}
-            else if(File.Exists(backend.Shortcut)||File.Exists(registry)) Fail("Isolated new integration state was not removed");
+            if(existed) {if(backend.Shortcuts.Any(path=>!File.ReadAllBytes(path).SequenceEqual(oldShortcut))||!File.ReadAllBytes(registry).SequenceEqual(oldRegistry)) Fail("Isolated old integration state was not restored");}
+            else if(backend.Shortcuts.Any(File.Exists)||File.Exists(registry)) Fail("Isolated new integration state was not removed");
             if(!File.ReadAllBytes(marker).SequenceEqual(originalMarker) || hashes.Any(entry=>HashFile(Target(root,entry.Key,true))!=entry.Value)) Fail("Payload rollback differs from original");
         }
         foreach(string fault in new[]{"shortcut","registry"}) {
-            string registry=Path.Combine(directory,"registry.json");File.WriteAllBytes(backend.Shortcut,oldShortcut);File.WriteAllBytes(registry,oldRegistry);backend.failure=fault;bool failed=false;
+            string registry=Path.Combine(directory,"registry.json");foreach(string path in backend.Shortcuts) File.WriteAllBytes(path,oldShortcut);File.WriteAllBytes(registry,oldRegistry);backend.failure=fault;bool failed=false;
             try {Uninstall(root,true,backend);} catch(InvalidOperationException error) {if(!error.Message.StartsWith("Integration write failed; previous integration state restored")) throw;failed=true;}
-            if(!failed || !File.ReadAllBytes(backend.Shortcut).SequenceEqual(oldShortcut)||!File.ReadAllBytes(registry).SequenceEqual(oldRegistry)||!File.ReadAllBytes(marker).SequenceEqual(originalMarker)||hashes.Any(entry=>HashFile(Target(root,entry.Key,true))!=entry.Value)) Fail("Uninstall integration/payload rollback was incomplete");
+            if(!failed || backend.Shortcuts.Any(path=>!File.ReadAllBytes(path).SequenceEqual(oldShortcut))||!File.ReadAllBytes(registry).SequenceEqual(oldRegistry)||!File.ReadAllBytes(marker).SequenceEqual(originalMarker)||hashes.Any(entry=>HashFile(Target(root,entry.Key,true))!=entry.Value)) Fail("Uninstall integration/payload rollback was incomplete");
         }
         string newRoot=Path.Combine(Path.GetDirectoryName(root),"first-install",Identity.product_id);
         foreach(string fault in new[]{"shortcut","registry"}) {
-            if(File.Exists(backend.Shortcut)) File.Delete(backend.Shortcut);string registry=Path.Combine(directory,"registry.json");if(File.Exists(registry)) File.Delete(registry);
+            foreach(string path in backend.Shortcuts) if(File.Exists(path)) File.Delete(path);string registry=Path.Combine(directory,"registry.json");if(File.Exists(registry)) File.Delete(registry);
             backend.failure=fault;bool failed=false;
             try {Install(newRoot,true,rows,backend);} catch(InvalidOperationException error) {if(!error.Message.StartsWith("Integration write failed; previous integration state restored")) throw;failed=true;}
-            if(!failed || File.Exists(backend.Shortcut)||File.Exists(registry)||Directory.Exists(newRoot)&&Directory.GetFiles(newRoot,"*",SearchOption.AllDirectories).Length!=0) Fail("First install rollback left integration or payload files");
+            if(!failed || backend.Shortcuts.Any(File.Exists)||File.Exists(registry)||Directory.Exists(newRoot)&&Directory.GetFiles(newRoot,"*",SearchOption.AllDirectories).Length!=0) Fail("First install rollback left integration or payload files");
             if(Directory.Exists(newRoot)) RemoveStage(newRoot);
         }
-        Console.WriteLine(Json.Serialize(new {ok=true,backend="isolated-files",integration_written=false,shortcut_rollback=true,registry_rollback=true,payload_rollback=true,new_integration_removed=true,first_install_payload_removed=true,uninstall_payload_rollback=true}));
+        Console.WriteLine(Json.Serialize(new {ok=true,backend="isolated-files",integration_written=false,shortcut_rollback=true,learning_shortcut_rollback=Identity.component=="execution",registry_rollback=true,payload_rollback=true,new_integration_removed=true,first_install_payload_removed=true,uninstall_payload_rollback=true}));
     }
     sealed class CleanupInfo {public int helper_pid {get;set;} public long helper_start_ticks {get;set;} public string helper_path {get;set;} public string worker_path {get;set;} public string error_path {get;set;} }
     static string PowerShellPath {get{return Path.Combine(Environment.GetEnvironmentVariable("SystemRoot"),"System32","WindowsPowerShell","v1.0","powershell.exe");}}
@@ -523,7 +545,7 @@ internal static class ComponentInstaller {
                 }
                 string workerPath=null;
                 if(args[0]=="--check-install") Install(root,true,rows); else workerPath=CheckUninstallWorker(args[1],root);
-                Console.WriteLine(Json.Serialize(new {ok=true,command=args[0],component=Identity.component,root=root,shortcut_target=ShortcutTarget(root),shortcut_arguments=ShortcutArguments(root),shortcut_working_directory=root,data_directory=DataDirectory,integration_written=false,worker_cleanup_complete=workerPath!=null,worker_path=workerPath})); return 0;
+                Console.WriteLine(Json.Serialize(new {ok=true,command=args[0],component=Identity.component,root=root,shortcut_target=ShortcutTarget(root),shortcut_arguments=ShortcutArguments(root),shortcut_working_directory=root,data_directory=DataDirectory,learning_shortcut=HasLearning(root)?LearningShortcutPath:null,learning_arguments=HasLearning(root)?LearningArguments(root):null,integration_written=false,worker_cleanup_complete=workerPath!=null,worker_path=workerPath})); return 0;
             }
             if(args.Length==1 && args[0]=="--remove-confirmed") {
                 string temporary=Canonical(Path.GetTempPath());

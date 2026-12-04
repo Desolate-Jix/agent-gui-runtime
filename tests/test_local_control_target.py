@@ -4,6 +4,7 @@ from copy import deepcopy
 from threading import Thread
 from types import SimpleNamespace
 
+from PIL import Image
 import pytest
 
 from tests.test_form_fill import control, option, ReadError
@@ -142,10 +143,12 @@ def test_real_recognition_route_checks_control_before_input_controller(monkeypat
         rect=SimpleNamespace(left=100, top=200, right=1100, bottom=890))
     manager = SimpleNamespace(get_bound_window=lambda: bound)
     monkeypatch.setattr(action, "window_manager", manager)
+    image_path = tmp_path / "capture.png"
+    Image.new("RGB", (1000, 690), "white").save(image_path)
     monkeypatch.setattr(action.screenshot_service, "capture_window", lambda **kw: {
-        "image_path": "capture.png", "window_size": {"width": 1000, "height": 690}, "roi": None})
+        "image_path": str(image_path), "window_size": {"width": 1000, "height": 690}, "roi": None})
     monkeypatch.setattr(action, "_run_recognition_plan_for_execution", lambda req:
-        APIResponse(success=True, message="fixture", data={"result": plan_fixture()}))
+        APIResponse(success=True, message="fixture", data={"result": plan_fixture(str(image_path))}))
     monkeypatch.setattr(action, "_render_recognition_plan_overlay_for_execution", lambda p: None)
     monkeypatch.setattr(action, "write_trace", lambda **kw: str(tmp_path / "trace.json"))
     monkeypatch.setattr(action, "_rewrite_execute_trace_result", lambda **kw: None)
@@ -235,7 +238,7 @@ def test_coordinator_enters_scope_only_on_owner_and_clears_between_steps(monkeyp
             pass
         def _require_host_ready(self, **kwargs):
             pass
-        def _perform_local_step_on_owner(self, *args):
+        def _perform_local_step_on_owner(self, *args, shared_observation=False):
             calls.append(api().check_local_control_target({"x": 10, "y": 20}))
             return {"phase": "returned"}
 

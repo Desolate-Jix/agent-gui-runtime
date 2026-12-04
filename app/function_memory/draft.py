@@ -6,7 +6,7 @@ or recording snapshot is accepted here. Saving/reviewing/trial remain explicit.
 """
 from copy import deepcopy
 
-from .authoring import _box, _distinct_target_anchor, inspect_runtime_step, propose_step
+from .authoring import _automatic_anchor, _box, _distinct_target_anchor, _image, inspect_runtime_step, propose_step
 from .capability import validate_function_contract
 from .catalog import _copy, _definition, _identifier, _text
 from .result_review import apply_result_instruction
@@ -40,9 +40,9 @@ def propose_sequence(session_dir, library_root, request):
         raise ValueError("function_memory_sequence_steps_required")
     sources, step_ids, input_names = set(), set(), set()
     for index, row in enumerate(rows):
-        required = {"execution_request_id", "target_bbox", "anchor_bbox"}
+        required = {"execution_request_id", "target_bbox"}
         if (type(row) is not dict or not required <= set(row)
-                or set(row) - required - {"after_bbox", "step_id", "parameter_name", "label", "result_instruction"}):
+                or set(row) - required - {"anchor_bbox", "after_bbox", "step_id", "parameter_name", "label", "result_instruction"}):
             raise ValueError("function_memory_sequence_step_invalid")
         # Let authoring enforce its narrower original-request ID grammar too.
         source = _identifier(row["execution_request_id"], "source_id")
@@ -69,7 +69,12 @@ def propose_sequence(session_dir, library_root, request):
         before = inspected["frames"]["before"]
         before_size = [before["width"], before["height"]]
         target = _box(row["target_bbox"], before_size, "target_bbox")
-        anchor = _box(row["anchor_bbox"], before_size, "anchor_bbox")
+        if "anchor_bbox" in row:
+            anchor = _box(row["anchor_bbox"], before_size, "anchor_bbox")
+        else:
+            before_raw, _ = _image(inspected["session"], inspected["event"]["before"])
+            after_raw, _ = _image(inspected["session"], inspected["event"]["after"])
+            anchor = _automatic_anchor(inspected["action"], target, before_raw, after_raw)
         _distinct_target_anchor(target, anchor)
         if "after_bbox" in row:
             after = inspected["frames"]["after"]
@@ -96,14 +101,15 @@ def propose_sequence(session_dir, library_root, request):
             raise ValueError("function_memory_sequence_parameter_without_input")
         if "result_instruction" in row and (inspected["action"]["kind"] != "click" or "after_bbox" not in row):
             raise ValueError("function_memory_result_instruction_requires_click_after_evidence")
-        inspected_sources.append(inspected)
+        inspected_sources.append((inspected, anchor))
 
     candidates, steps, parameters, provenance, unresolved = [], [], {}, [], []
     labels, step_evidence = {}, {}
-    for index, (row, inspected) in enumerate(zip(rows, inspected_sources)):
+    for index, (row, (inspected, anchor)) in enumerate(zip(rows, inspected_sources)):
         candidate = propose_step(session_dir, library_root,
             {key: value for key, value in row.items() if key not in {"step_id", "parameter_name", "label", "result_instruction"}},
-            expected_source_fingerprint=inspected["source_fingerprint"])
+            expected_source_fingerprint=inspected["source_fingerprint"],
+            **({"prepared_anchor": anchor} if "anchor_bbox" not in row else {}))
         step = deepcopy(candidate["step"])
         step["step_id"] = row.get("step_id", "step-" + str(index + 1))
         if "label" in row:

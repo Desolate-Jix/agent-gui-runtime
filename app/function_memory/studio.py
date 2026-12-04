@@ -18,6 +18,7 @@ from .image_editor import read_step_edit_context, propose_step_edit
 from .result_review import apply_result_instruction
 from .service import FunctionMemoryService
 from .studio_shortcuts import RecordingShortcut
+from .automation_settings import learning_enabled, set_learning_enabled
 
 
 def _same_application(left, right):
@@ -91,6 +92,12 @@ class FunctionStudio:
                         {"recording_id": recording_id, "ui_language": language})
                     published = True
             return {"ui_language": language, "recording_indicator_updated": published}
+
+    def set_learning_enabled(self, enabled):
+        """Persist the shared opt-in without editing drafts or submitting input."""
+        with self.lock:
+            set_learning_enabled(self.library_root, enabled)
+            return {"automation": {"learning_enabled": learning_enabled(self.library_root)}}
 
     def _recording_language_fields(self):
         # An attached older executor must keep receiving its original protocol.
@@ -624,6 +631,27 @@ class FunctionStudio:
             row["teaching"] = teaching
             if proposed_boxes is not None:
                 row["boxes"] = proposed_boxes
+        return bool(updates)
+
+    def _prepare_runtime_rows(self, rows):
+        """Suggest boxes from pinned history; never replace a manual or partial edit."""
+        updates = []
+        for row in rows:
+            source, boxes = row.get("source") or {}, row.get("boxes")
+            if (source.get("kind") != "runtime_receipt" or row.get("kind") != "click"
+                    or "teaching" in row or type(boxes) is not dict
+                    or set(boxes) != {"target_bbox", "anchor_bbox", "after_bbox"}
+                    or any(value is not None for value in boxes.values())):
+                continue
+            from .automatic import suggest_runtime_click
+            proposal = suggest_runtime_click(self.data_root / source["session_id"], source["execution_request_id"],
+                expected_source_fingerprint=source["source_fingerprint"])
+            teaching = {"status": proposal["status"], "reason": proposal.get("reason", "")}
+            updates.append((row, teaching, deepcopy(proposal.get("boxes"))))
+        for row, teaching, boxes in updates:
+            row["teaching"] = teaching
+            if teaching["status"] == "suggested":
+                row["boxes"] = boxes
         return bool(updates)
 
     def _prepare_pending_teaching(self):
@@ -1232,8 +1260,10 @@ class FunctionStudio:
                             (row.get("source") or {}).get("recording_id")
                             and ((row.get("source") or {}).get("kind") is None
                                  or row.get("replay_status") == "candidate")]
+                        teachable = manual + [row for row in self.draft["steps"]
+                            if (row.get("source") or {}).get("kind") == "runtime_receipt" and row.get("kind") == "click"]
                         if any("teaching" not in row and type(row.get("boxes")) is dict
-                                and all(value is None for value in row["boxes"].values()) for row in manual):
+                                and all(value is None for value in row["boxes"].values()) for row in teachable):
                             actions.append("prepare_recording")
                         if (manual or self.draft.get("teaching_decisions")
                                 or any((row.get("source") or {}).get("kind") == "observed_input"
@@ -1296,6 +1326,7 @@ class FunctionStudio:
                 "draft": deepcopy(self.draft), "working_drafts": working_drafts,
                 "recording": recording, "run": deepcopy(self.run), "actions": actions,
                 "activity": self._activity(),
+                "automation": {"learning_enabled": learning_enabled(self.library_root)},
                 "recording_shortcut": shortcut,
                 "run_fields": self._fields(), "runtime_import": deepcopy(self.runtime_import),
                 "error": self.error or self._pending_error() or ("原示范尚未完成核对。请检查原会话是否已结束录制，并在原始记录完整后继续编辑。" if other_recording else None),
@@ -1458,14 +1489,18 @@ class FunctionStudio:
             elif action == "update_draft":
                 self._update(request)
             elif action == "prepare_recording":
-                rows = [row for row in self.draft["steps"] if (row.get("source") or {}).get("recording_id")
+                draft = deepcopy(self.draft)
+                rows = [row for row in draft["steps"] if (row.get("source") or {}).get("recording_id")
                     and (row.get("source") or {}).get("kind") in (None, "observed_input")]
                 verified_recordings = {}
                 for row in rows:
                     self._teaching_recording(row["source"], verified_recordings=verified_recordings)
-                if self._prepare_teaching_rows(rows, verified_recordings=verified_recordings):
-                    self.draft["dirty"] = True
-                    self._persist()
+                changed = self._prepare_teaching_rows(rows, verified_recordings=verified_recordings)
+                changed = self._prepare_runtime_rows(draft["steps"]) or changed
+                if changed:
+                    draft["dirty"] = True
+                    self._persist(draft=draft)
+                    self.draft = draft
             elif action == "apply_teaching_decision":
                 self._apply_teaching_decision(request)
             elif action == "list_runtime_sessions":
@@ -1727,6 +1762,7 @@ class FunctionStudio:
         self._runtime_combination(self.draft["steps"] + rows)
         for row, source in zip(rows, observed):
             row.update(before=self._image(source["before"]), after=self._image(source["after"]))
+        self._prepare_runtime_rows(rows)
         self.draft["steps"].extend(rows)
         self.draft.update(draft_id="draft-" + uuid4().hex, dirty=True)
         self._persist()

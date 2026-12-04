@@ -128,6 +128,7 @@ class InstantAttachmentTransport:
                 "api_profile": self.api_profile,
                 "decision_service": decision_status,
                 "learning_enabled": learning_state.get("recording_enabled") if alive else False,
+                "function_learning_enabled": report.get("function_learning_enabled", False),
                 "legacy_learning_executor_enabled": False,
                 "learning_recording": learning_state,
                 "learning_recording_error": report.get("learning_recording_error"),
@@ -222,6 +223,17 @@ class InstantAttachmentTransport:
                 return pending
             response = read_json(path)
             original_command = response.get("command")
+            learning = response.get("automatic_learning")
+            if isinstance(learning, dict) and learning.get("enabled") is True:
+                # Project the host's outcome without modifying the original click receipt.
+                try:
+                    summary = read_json(self.session / "report.json")
+                    recorded = summary.get("automatic_function_memory") if isinstance(summary, dict) else None
+                    learned = recorded.get(request_id) if isinstance(recorded, dict) else None
+                    if isinstance(learned, dict):
+                        response["automatic_learning"] = {**learning, **deepcopy(learned)}
+                except (OSError, ValueError):
+                    pass
             # 此处只读取宿主发布的学习状态，绝不把轮询当成新的学习事件。
             recording_path = self.session / "learning-status" / path.name
             if recording_path.is_file():

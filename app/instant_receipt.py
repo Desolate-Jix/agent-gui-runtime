@@ -63,7 +63,8 @@ def compact_receipt(receipt, *, full_receipt_path=None):
         "input_route_succeeded", "task_effect_verified", "automatic_retry_allowed",
         "observation_status", "started_at", "finished_at", "command_wall_ms", "error", "error_type",
         "diagnostics", "desktop_context", "agent_review", "decision_judgment", "decision_validation", "next", "accepted", "action_executed",
-        "wait_expired", "command_cancelled", "partial_execution", "next_action", "learning_recording", "learning_recording_error", "learning_binding", "learning_control")
+        "wait_expired", "command_cancelled", "partial_execution", "next_action", "learning_recording", "learning_recording_error", "learning_binding", "learning_control",
+        "function_learning_enabled", "automatic_learning")
     value = {key: deepcopy(receipt[key]) for key in keys if key in receipt}
     pre_action = _pre_action_packet(result.get('review_packet') or result.get('pending_pre_action_review')
         or (result.get('pre_action_review') or {}).get('packet'))
@@ -131,7 +132,7 @@ def compact_receipt(receipt, *, full_receipt_path=None):
         if pre_action is not None:
             value['result'] = {key: deepcopy(result[key]) for key in ('run_id', 'status', 'runner_state',
                 'wait_reason', 'wait', 'pending', 'allowed_controls', 'review_required', 'review_scope',
-                'invocation_contract', 'function_outcome') if key in result}
+                'invocation_contract', 'function_outcome', 'automatic_learning') if key in result}
         elif result:
             value["result"] = deepcopy(result)
     assessment = result.get("action_assessment", action.get("action_assessment"))

@@ -4,12 +4,12 @@ from contextvars import ContextVar
 from copy import deepcopy
 from hashlib import sha256
 from io import BytesIO
-from pathlib import Path
 from threading import get_ident
 import time
 
 from PIL import Image, ImageChops
 
+from app.core.artifact_paths import artifact_io_path, read_artifact_bytes, resolved_artifact_path
 from app.vision.grounding_contract import validate_grounding_result
 
 
@@ -129,17 +129,17 @@ class AgentGroundingTarget:
         frame, action = envelope["frame"], envelope["action"]
         context, service = pending["context"], pending["service"]
         step = next(row for row in context["plan"]["steps"] if row["step_id"] == context["step_id"])
-        original = Path(self._state["capture"]["image_path"]).read_bytes()
+        original = read_artifact_bytes(self._state["capture"]["image_path"])
         if sha256(original).hexdigest() != self._state["capture"]["sha256"]:
             raise ValueError("agent_grounding_source_hash_mismatch")
-        if (Path(frame["image_path"]).resolve() != pending["image_path"] or frame["sha256"] != pending["sha256"]
+        if (resolved_artifact_path(frame["image_path"]) != pending["image_path"] or frame["sha256"] != pending["sha256"]
                 or action.get("operation") != "execute_recognition_plan" or action.get("goal") != self.goal
                 or action.get("source_candidate") != pending["candidate"]
                 or action.get("permitted_action") != step["action"]
                 or action.get("click_kind") != step["action"].get("click_kind", "single")
                 or decision_profile_sha256(service.profile) != pending["profile_sha256"]):
             raise ValueError("agent_grounding_candidate_review_binding_invalid")
-        with Image.open(frame["image_path"]) as image:
+        with Image.open(artifact_io_path(frame["image_path"])) as image:
             if image.size != pending["dimensions"]:
                 raise ValueError("agent_grounding_viewport_changed")
         selected = {**deepcopy(pending["candidate"]), "capture_id": frame["capture_id"]}
@@ -165,10 +165,10 @@ class AgentGroundingTarget:
         capture = self._state["capture"]
         baseline = (self._main_pre_action.source.envelope['frame']
             if self._main_pre_action is not None else capture)
-        original = Path(baseline["image_path"]).read_bytes()
+        original = read_artifact_bytes(baseline["image_path"])
         if sha256(original).hexdigest() != baseline["sha256"]:
             raise ValueError("agent_grounding_source_hash_mismatch")
-        current_bytes = Path(image_path).read_bytes()
+        current_bytes = read_artifact_bytes(image_path)
         review_scope = None
         with Image.open(BytesIO(original)) as source, Image.open(BytesIO(current_bytes)) as current:
             expected_size = (self._result.image_size.width, self._result.image_size.height)
@@ -216,7 +216,7 @@ class AgentGroundingTarget:
                 "cancelled": review_scope["cancelled"],
                 "profile_sha256": decision_profile_sha256(review_scope["service"].profile),
                 "state": deepcopy(self._state), "original_candidate": self._candidate.model_dump(),
-                "candidate": _candidate(candidate, point), "image_path": Path(image_path).resolve(),
+                "candidate": _candidate(candidate, point), "image_path": resolved_artifact_path(image_path),
                 "sha256": sha256(current_bytes).hexdigest(), "dimensions": expected_size}
         self._planned = True
         if self._main_pre_action is not None and main_capture_completed_ns is not None:
@@ -225,7 +225,7 @@ class AgentGroundingTarget:
                     or not main_capture_completed_ns <= time.perf_counter_ns()
                     or time.perf_counter_ns() - main_capture_completed_ns >= 2_000_000_000):
                 raise ValueError('main_pre_action_fresh_capture_expired')
-            self._main_fresh = {'image_path': str(Path(image_path).resolve()),
+            self._main_fresh = {'image_path': str(resolved_artifact_path(image_path)),
                 'sha256': sha256(current_bytes).hexdigest(), 'checked_ns': main_capture_completed_ns,
                 'region_changed_fraction': changed}
         return {"image_path": str(image_path), "goal": goal, "target_text": self._candidate.label,
@@ -262,7 +262,7 @@ class AgentGroundingTarget:
         self._main_pre_action.validate()
         fresh = self._main_fresh
         if (fresh is None or time.perf_counter_ns() - fresh['checked_ns'] >= 2_000_000_000
-                or sha256(Path(fresh['image_path']).read_bytes()).hexdigest() != fresh['sha256']):
+                or sha256(read_artifact_bytes(fresh['image_path'])).hexdigest() != fresh['sha256']):
             raise ValueError('main_pre_action_fresh_capture_expired')
         return True
 

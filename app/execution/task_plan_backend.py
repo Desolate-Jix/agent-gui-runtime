@@ -9,6 +9,7 @@ from pathlib import Path
 import re
 from threading import Lock, RLock
 from uuid import uuid4
+from app.core.artifact_paths import artifact_io_path, read_artifact_bytes, resolved_artifact_path
 
 from .task_plan_contract import _identifier, resolve_action_text, validate_task_plan, validate_task_plan_target, completion_snapshot, goal_completion_proof
 from .task_plan_conditions import condition_snapshots, effective_plan_review_policy, semantic_binding, validate_source_conditions
@@ -41,7 +42,7 @@ def _unique(pairs):
 
 
 def _read(path):
-    value = json.loads(path.read_text(encoding="utf-8"), object_pairs_hook=_unique,
+    value = json.loads(artifact_io_path(path).read_text(encoding="utf-8"), object_pairs_hook=_unique,
                        parse_constant=lambda _: (_ for _ in ()).throw(ValueError("task_plan_nonfinite_json")))
     if not isinstance(value, dict):
         raise ValueError("task_plan_snapshot_invalid")
@@ -50,20 +51,20 @@ def _read(path):
 
 def _write(path, value):
     temporary = path.with_name(path.name + "." + uuid4().hex + ".tmp")
-    with temporary.open("xb") as stream:
+    with artifact_io_path(temporary).open("xb") as stream:
         stream.write(_canonical(value) + b"\n")
         stream.flush()
         os.fsync(stream.fileno())
-    os.replace(temporary, path)
+    os.replace(artifact_io_path(temporary), artifact_io_path(path))
 
 
 class TaskPlanBackend:
     source_kind = "caller_plan"
 
     def __init__(self, session_dir, *, owner_id=None, function_memory_library_root=None):
-        self.session = Path(session_dir).resolve()
+        self.session = resolved_artifact_path(session_dir)
         self.root = self.session / "task-plans"
-        self.function_memory_library_root = (Path(function_memory_library_root).resolve()
+        self.function_memory_library_root = (resolved_artifact_path(function_memory_library_root)
             if function_memory_library_root is not None else self.session.parent / "memory-library")
         if owner_id is not None and (not isinstance(owner_id, str) or not owner_id.strip() or len(owner_id) > 160):
             raise ValueError("task_plan_owner_invalid")
@@ -78,10 +79,10 @@ class TaskPlanBackend:
     @contextmanager
     def _locked(self):
         with self._mutex:
-            self.root.mkdir(parents=True, exist_ok=True)
-            if not self.root.resolve().is_relative_to(self.session):
+            artifact_io_path(self.root).mkdir(parents=True, exist_ok=True)
+            if not resolved_artifact_path(self.root).is_relative_to(self.session):
                 raise ValueError("task_plan_backend_outside_session")
-            with (self.root / "backend.lock").open("a+b") as stream:
+            with artifact_io_path(self.root / "backend.lock").open("a+b") as stream:
                 stream.seek(0)
                 if not stream.read(1):
                     stream.write(b"0")
@@ -110,7 +111,8 @@ class TaskPlanBackend:
         if not isinstance(run_id, str) or not _RUN.fullmatch(run_id):
             raise ValueError("task_plan_run_id_invalid")
         path = self.root / (run_id + ".json")
-        if path.resolve().parent != self.root.resolve() or not path.resolve().is_relative_to(self.session):
+        if (resolved_artifact_path(path).parent != resolved_artifact_path(self.root)
+                or not resolved_artifact_path(path).is_relative_to(self.session)):
             raise ValueError("task_plan_run_outside_session")
         return path
 
@@ -118,7 +120,8 @@ class TaskPlanBackend:
         if not isinstance(plan_id, str) or not _PLAN.fullmatch(plan_id):
             raise ValueError("task_plan_id_invalid")
         path = self.root / (plan_id + ".json")
-        if path.resolve().parent != self.root.resolve() or not path.resolve().is_relative_to(self.session):
+        if (resolved_artifact_path(path).parent != resolved_artifact_path(self.root)
+                or not resolved_artifact_path(path).is_relative_to(self.session)):
             raise ValueError("task_plan_source_outside_session")
         return path
 
@@ -127,7 +130,7 @@ class TaskPlanBackend:
             raise ValueError("task_plan_read_only_owner")
         if state is not None and state.get("owner_id") != self.owner_id:
             raise ValueError("task_plan_owner_mismatch_read_only")
-        if admit and (self.session / "closing.json").exists():
+        if admit and artifact_io_path(self.session / "closing.json").exists():
             raise ValueError("task_plan_session_closing")
 
     def _source(self, state):
@@ -250,7 +253,7 @@ class TaskPlanBackend:
                     or any(result.get(key) != value for key, value in bindings.items())
                     or verdict not in {"success", "failure", "cancelled"}
                     or verdict != "cancelled" and verdict != result.get("verdict")
-                    or verdict == "cancelled" and not (state.get("cancel_requests") or (self.session / "closing.json").exists())
+                    or verdict == "cancelled" and not (state.get("cancel_requests") or artifact_io_path(self.session / "closing.json").exists())
                     or index < len(history) - 1 and verdict != "success"):
                 raise ValueError("task_plan_settlement_binding_invalid")
         terminal_verdict = history[-1]["verdict"] if history else None
@@ -308,10 +311,10 @@ class TaskPlanBackend:
 
     def _same_memory_files(self, files):
         for path, expected in files:
-            if not path.resolve().is_relative_to(self.function_memory_library_root):
+            if not resolved_artifact_path(path).is_relative_to(self.function_memory_library_root):
                 return False
             try:
-                raw = path.read_bytes()
+                raw = read_artifact_bytes(path)
             except FileNotFoundError:
                 raw = None
             if raw != expected:
@@ -359,7 +362,7 @@ class TaskPlanBackend:
                 files = []
                 for path in paths:
                     try:
-                        raw = path.read_bytes()
+                        raw = read_artifact_bytes(path)
                     except FileNotFoundError:
                         raw = None
                     files.append((path, raw))
@@ -438,7 +441,7 @@ class TaskPlanBackend:
             binding.append({"recovery_policy": recovery_policy})
         request_hash = _digest(binding)
         path = self._path(run_id)
-        if path.exists():
+        if artifact_io_path(path).exists():
             state = self._load(run_id)
             self._require_owner(state)
             if state.get("start_request_id") != request_id or state.get("start_request_sha256") != request_hash:
@@ -448,7 +451,7 @@ class TaskPlanBackend:
         if any(value.get("status") == "reserved" and key != request_id
                 for key, value in self._lineage()["requests"].items()):
             raise ValueError("task_plan_successor_admission_pending")
-        for existing in self.root.glob("trial-*.json"):
+        for existing in artifact_io_path(self.root).glob("trial-*.json"):
             if self._load(existing.stem)["status"] not in _TERMINAL:
                 raise ValueError("task_plan_session_active")
         identity = [str(self.session), self.owner_id, plan, target]
@@ -478,11 +481,11 @@ class TaskPlanBackend:
             source["successor"] = deepcopy(successor)
             source["start_transport_request_id"] = transport_request_id
         source_path = self._source_path(plan_id)
-        if source_path.exists():
+        if artifact_io_path(source_path).exists():
             if _read(source_path) != source:
                 raise ValueError("task_plan_immutable_source_conflict")
         else:
-            with source_path.open("xb") as stream:
+            with artifact_io_path(source_path).open("xb") as stream:
                 stream.write(_canonical(source) + b"\n")
                 stream.flush()
                 os.fsync(stream.fileno())
@@ -515,7 +518,7 @@ class TaskPlanBackend:
 
     def _lineage(self):
         path = self.root / "successor-admissions.json"
-        value = _read(path) if path.is_file() else {"schema": "task_plan_successors.v1", "requests": {}, "parents": {}}
+        value = _read(path) if artifact_io_path(path).is_file() else {"schema": "task_plan_successors.v1", "requests": {}, "parents": {}}
         if (set(value) != {"schema", "requests", "parents"} or value["schema"] != "task_plan_successors.v1"
                 or not isinstance(value["requests"], dict) or not isinstance(value["parents"], dict)):
             raise ValueError("task_plan_successor_admission_corrupt")
@@ -534,7 +537,7 @@ class TaskPlanBackend:
                     + ([{"recovery_policy": recovery_policy}] if recovery_policy != "legacy" else [])):
                     raise ValueError("task_plan_successor_idempotency_conflict")
                 path = self._path(prior["run_id"])
-                if path.is_file():
+                if artifact_io_path(path).is_file():
                     state = self._load(prior["run_id"])
                     self._require_owner(state)
                     if (state.get("successor") != successor or state["plan_sha256"] != _digest(plan)
@@ -588,7 +591,7 @@ class TaskPlanBackend:
                 raise ValueError("task_plan_successor_completed_input_replay_forbidden")
             if prior is None:
                 run_id = "trial-" + _digest([str(self.session), key])
-                if self._path(run_id).exists():
+                if artifact_io_path(self._path(run_id)).exists():
                     raise ValueError("task_plan_successor_run_id_conflict")
                 records["requests"][key] = {"binding_sha256": binding_hash, "run_id": run_id,
                     "parent_run_id": parent_id, "lineage_generation": successor["lineage_generation"], "status": "reserved"}
@@ -636,8 +639,8 @@ class TaskPlanBackend:
             "after_artifact": next((ref for ref in reversed(refs) if ref["path"].startswith("task-plan-verifications/")), None)}
         try:
             evidence_available = bool(refs and evidence["original_receipt"] and evidence["after_artifact"]
-                and all((self.session / ref["path"]).resolve().is_relative_to(self.session)
-                    and (self.session / ref["path"]).is_file() for ref in refs))
+                and all(resolved_artifact_path(self.session / ref["path"]).is_relative_to(self.session)
+                    and artifact_io_path(self.session / ref["path"]).is_file() for ref in refs))
         except (KeyError, TypeError, OSError):
             evidence_available = False
         if completed and not evidence_available:
@@ -725,14 +728,14 @@ class TaskPlanBackend:
                     or not isinstance(ref["sha256"], str) or not _HASH.fullmatch(ref["sha256"])):
                 raise ValueError("task_plan_verification_evidence_invalid")
             relative = Path(ref["path"])
-            path = (self.session / relative).resolve()
+            path = resolved_artifact_path(self.session / relative)
             if relative.is_absolute() or not path.is_relative_to(self.session) or path == self.session or path in seen:
                 raise ValueError("task_plan_verification_evidence_outside_session")
             seen.add(path)
-            raw = path.read_bytes()
+            raw = read_artifact_bytes(path)
             if sha256(raw).hexdigest() != ref["sha256"]:
                 raise ValueError("task_plan_verification_evidence_changed")
-            if path == expected.resolve():
+            if path == resolved_artifact_path(expected):
                 original = json.loads(raw.decode("utf-8"), object_pairs_hook=_unique)
         if (not isinstance(original, dict) or original.get("command") != pending["suggested_command"]
                 or original.get("status") not in {"returned", "failed"}):
@@ -745,11 +748,11 @@ class TaskPlanBackend:
         from .task_plan_verification import _native_success
 
         command_path = self.session / "commands" / (pending["execution_request_id"] + ".json")
-        if command_path.resolve() not in seen:
+        if resolved_artifact_path(command_path) not in seen:
             raise ValueError("task_plan_verification_command_evidence_missing")
         succeeded, terminal, _ = _receipt_state(original, expected, pending["execution_request_id"], pending["suggested_command"])
         effective, resolved_terminal = resolve_execution_receipt(original, expected, pending["execution_request_id"])
-        if terminal != resolved_terminal or terminal is not None and Path(terminal["path"]).resolve() not in seen:
+        if terminal != resolved_terminal or terminal is not None and resolved_artifact_path(terminal["path"]) not in seen:
             raise ValueError("task_plan_verification_terminal_evidence_mismatch")
         step = self.pinned_step(state["run_id"], pending["step_id"])
         actual = False if step["action"]["kind"] == "read_text" else _actual_action_executed(effective.get("result"), terminal)
@@ -790,7 +793,7 @@ class TaskPlanBackend:
         observed = _verified_observation(effective, self.session)
         capture = effective.get("observation") or (effective.get("result") or {}).get("capture")
         frame = decision_frame({**capture, **observed}, identity, role="after")
-        if Path(frame["image_path"]).resolve() not in seen:
+        if resolved_artifact_path(frame["image_path"]) not in seen:
             raise ValueError("task_plan_verification_image_evidence_missing")
         ledger = None
         if result.get("observation") is not None:
@@ -816,15 +819,15 @@ class TaskPlanBackend:
             decision_path = (self.session / evidence_ledger.summary()["assessment_ref"]["path"] if evidence_ledger is not None
                 and evidence_ledger.summary()["assessment_ref"] is not None else
                 self.session / "task-plan-decisions" / (pending["execution_request_id"] + ".json"))
-            if decision_path.resolve() in seen:
+            if resolved_artifact_path(decision_path) in seen:
                 saved = _read(decision_path)
                 if packet["assessment"] != assessment_summary(saved["result"]) or packet["policy_snapshot"] != saved.get("policy_snapshot", {}):
                     raise ValueError("task_plan_review_packet_assessment_mismatch")
         before = (effective.get("result") or {}).get("capture") or {}
         if step["action"]["kind"] != "read_text" and before.get("image_path"):
             before_path = Path(before["image_path"])
-            before_path = (before_path if before_path.is_absolute() else self.session / before_path).resolve()
-            if before_path == Path(frame["image_path"]).resolve():
+            before_path = resolved_artifact_path(before_path if before_path.is_absolute() else self.session / before_path)
+            if before_path == resolved_artifact_path(frame["image_path"]):
                 raise ValueError("task_plan_verification_post_action_capture_missing")
         judged_by = result["judged_by"]
         if "function_memory_proof" in result or judged_by == "function_memory":
@@ -870,7 +873,7 @@ class TaskPlanBackend:
             decision_path = (self.session / evidence_ledger.summary()["assessment_ref"]["path"] if evidence_ledger is not None
                 and evidence_ledger.summary()["assessment_ref"] is not None else
                 self.session / "task-plan-decisions" / (pending["execution_request_id"] + ".json"))
-            if not condition or decision_path.resolve() not in seen or decision_service is None:
+            if not condition or resolved_artifact_path(decision_path) not in seen or decision_service is None:
                 raise ValueError("task_plan_verification_decision_evidence_missing")
             saved = _read(decision_path)
             binding = {"request_id": "task-decision-" + sha256(pending["execution_request_id"].encode()).hexdigest()[:32],
@@ -910,7 +913,7 @@ class TaskPlanBackend:
                 assert_no_queued_plan_cancel(self.session, state["run_id"])
         elif judged_by == "agent":
             review_path = self.session / "task-plan-reviews" / (request_id + ".json")
-            if review_path.resolve() not in seen:
+            if resolved_artifact_path(review_path) not in seen:
                 raise ValueError("task_plan_verification_agent_evidence_missing")
             review = _read(review_path)
             if self._source(state)["plan"]["schema_version"] in {"task_plan.v2", "task_plan.v3"}:
@@ -988,7 +991,7 @@ class TaskPlanBackend:
                 # 不确定不消耗原票据；明确 Agent 复核必须使用新的结算请求 ID。
                 _write(self._path(run_id), state)
                 return {**deepcopy(state), "status": "verification_required", "reason": result.get("reason", "uncertain")}
-            verdict = "cancelled" if state["status"] == "cancel_requested" or (self.session / "closing.json").exists() else result["verdict"]
+            verdict = "cancelled" if state["status"] == "cancel_requested" or artifact_io_path(self.session / "closing.json").exists() else result["verdict"]
             steps = self._source(state)["plan"]["steps"]
             index = next(i for i, step in enumerate(steps) if step["step_id"] == result["step_id"])
             from .task_plan_cancellation import assert_no_queued_plan_cancel

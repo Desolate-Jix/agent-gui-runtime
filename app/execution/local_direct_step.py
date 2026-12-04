@@ -14,6 +14,8 @@ from uuid import uuid4
 from app.agent.native_identity import WindowsNativeIdentityReader, validate_native_identity_fact
 from app.core.local_input_policy import _local_operator_input_scope, _local_operator_step_scope, _window_rect
 from app.core.runtime_artifacts import RuntimeTimer
+from app.core.artifact_paths import (artifact_io_path, read_artifact_bytes,
+    resolved_artifact_path, unique_image_artifact_path)
 from app.core.screenshot import ScreenshotService, CaptureVisibilityError
 from app.core.observation_policy import local_action_observation_kind, resolve_render_grace_ms
 from app.execution.conditional_observation import UIATextConditionProbe, observe_until_condition, validate_condition
@@ -504,7 +506,7 @@ class LocalDirectStepMixin:
                         roi=roi, focus_window=False, purpose="local-direct-no-learning")
                     _validate_coordinates(request, capture)
                     image_path = Path(capture["image_path"])
-                    report["capture"] = {**capture, "sha256": sha256(image_path.read_bytes()).hexdigest(),
+                    report["capture"] = {**capture, "sha256": sha256(read_artifact_bytes(image_path)).hexdigest(),
                         "frame_id": "before_input", "observation_stage": "before_input"}
             if timing_context.get("function_memory_grounding_blocked"):
                 from app.function_memory.grounding import reject_memory_grounding
@@ -745,10 +747,10 @@ def _copy_before_capture(capture, output, request, identity, window_rect):
             or (capture.get('capture_visibility') or {}).get('bound_window_handle') != identity['target_window_handle']):
         raise ValueError('before_capture window binding invalid')
     _validate_coordinates(request, capture)
-    source = Path(capture['image_path']).resolve(strict=True)
-    if source.stat().st_size > 20 * 1024 * 1024:
+    source = resolved_artifact_path(capture['image_path'], strict=True)
+    if artifact_io_path(source).stat().st_size > 20 * 1024 * 1024:
         raise ValueError('before_capture image too large')
-    data = source.read_bytes()
+    data = read_artifact_bytes(source)
     digest = sha256(data).hexdigest()
     if len(data) > 20 * 1024 * 1024 or capture.get('sha256') not in (None, digest):
         raise ValueError('before_capture hash mismatch')
@@ -756,14 +758,14 @@ def _copy_before_capture(capture, output, request, identity, window_rect):
         if image.format != 'PNG' or image.size != (width, height) or getattr(image, 'is_animated', False):
             raise ValueError('before_capture PNG binding invalid')
         image.verify()
-    target = output / 'captures' / ('before-input-' + digest + '.png')
-    target.parent.mkdir(parents=True, exist_ok=True)
+    target = unique_image_artifact_path(output / 'captures', ['before-input', digest])
+    artifact_io_path(target.parent).mkdir(parents=True, exist_ok=True)
     # 不重编码；独立步骤保留原字节，避免公共截图目录的保留上限删掉前图。
-    with target.open('xb') as stream:
+    with artifact_io_path(target).open('xb') as stream:
         stream.write(data)
         stream.flush()
         os.fsync(stream.fileno())
-    return {**deepcopy(capture), 'image_path': str(target.resolve()), 'sha256': digest,
+    return {**deepcopy(capture), 'image_path': str(target), 'sha256': digest,
         'frame_id': 'before_input', 'observation_stage': 'before_input',
         'source_image_path': str(source), 'source': 'same_invocation_live_capture'}
 
@@ -780,7 +782,7 @@ def _capture_observation(manager, reader, identity, handle, pid, output, roi):
     capture = ScreenshotService(window_manager=manager, capture_dir=output / "observations").capture_window(
         roi=roi, focus_window=False, purpose="local-direct-post-action")
     check_identity()
-    return {**capture, "sha256": sha256(Path(capture["image_path"]).read_bytes()).hexdigest(),
+    return {**capture, "sha256": sha256(read_artifact_bytes(capture["image_path"])).hexdigest(),
             "observed_at": _now()}
 
 

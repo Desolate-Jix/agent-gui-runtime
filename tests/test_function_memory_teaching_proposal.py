@@ -3,7 +3,7 @@ from copy import deepcopy
 from hashlib import sha256
 
 import numpy as np
-from PIL import Image
+from PIL import Image, ImageDraw
 import pytest
 
 from app.core.json_snapshot import write_json_snapshot
@@ -152,3 +152,108 @@ def test_untrustworthy_original_evidence_never_returns_boxes(recorded, change, t
 
 def test_missing_source_is_a_review_request(tmp_path):
     assert propose_recorded_click(tmp_path, "recording-one", "absent")["status"] == "needs_review"
+
+
+@pytest.mark.parametrize("click_kind", ["single", "double"])
+def test_extracted_stable_context_is_preferred_using_original_click_evidence(recorded, monkeypatch, click_kind):
+    session, path, receipt, _, _, _ = recorded
+    if click_kind == "double":
+        from tests.test_function_memory_demonstration import as_double
+        as_double(receipt)
+        write_json_snapshot(path, receipt)
+    originals = {str(file): file.read_bytes() for file in session.rglob("*") if file.is_file()}
+    calls = []
+    anchor = {"x": 78, "y": 60, "w": 36, "h": 20}
+
+    def extract(before_png, after_png, **options):
+        calls.append((before_png, after_png, options))
+        return {"status": "ready", "candidates": [{"bbox": anchor}]}
+
+    monkeypatch.setattr("app.function_memory.teaching_proposal.extract_button_contexts", extract)
+    result = propose_recorded_click(session, "recording-one", "click-one")
+    assert result["status"] == "suggested"
+    assert result["boxes"]["anchor_bbox"] == [78, 60, 36, 20]
+    assert len(calls) == 1
+    assert calls[0] == ((session / "before.png").read_bytes(), (session / "after.png").read_bytes(),
+                        {"target_bbox": [144, 58, 32, 24], "limit": 3})
+    assert {str(file): file.read_bytes() for file in session.rglob("*") if file.is_file()} == originals
+    assert receipt["action"]["click_kind"] == click_kind
+
+
+def test_extracted_candidates_still_require_independent_stable_production_match(recorded, monkeypatch):
+    session, _, _, _, _, _ = recorded
+    monkeypatch.setattr("app.function_memory.teaching_proposal.extract_button_contexts", lambda *args, **kwargs: {
+        "status": "ready", "candidates": [
+            {"bbox": {"x": 144, "y": 58, "w": 32, "h": 24}},  # clicked target
+            {"bbox": {"x": 250, "y": 60, "w": 40, "h": 24}},  # changed after region
+            {"bbox": {"x": 78, "y": 60, "w": 36, "h": 20}}]})
+    result = propose_recorded_click(session, "recording-one", "click-one")
+    assert result["status"] == "suggested"
+    assert result["boxes"]["anchor_bbox"] == [78, 60, 36, 20]
+
+
+def test_real_caption_extraction_flows_into_the_automatic_proposal(recorded):
+    from app.learning_memory.button_contexts import extract_button_contexts
+    session, _, _, before, after, persist = recorded
+    for pixels in (before, after):
+        pixels[60:80, 78:114] = 235
+        image = Image.fromarray(pixels)
+        ImageDraw.Draw(image).text((78, 12), "Record tools", fill=(20, 20, 20))
+        pixels[:] = np.array(image)
+    persist(before, after)
+    contexts = extract_button_contexts((session / "before.png").read_bytes(), (session / "after.png").read_bytes(),
+        target_bbox=[144, 58, 32, 24])
+    assert contexts["status"] == "ready"
+    result = propose_recorded_click(session, "recording-one", "click-one")
+    assert result["status"] == "suggested"
+    assert result["boxes"]["anchor_bbox"] == [contexts["candidates"][0]["bbox"][key]
+        for key in ("x", "y", "w", "h")]
+    x, y, width, height = result["boxes"]["anchor_bbox"]
+    assert y+height < result["boxes"]["target_bbox"][1]
+    assert np.array_equal(before[y:y+height, x:x+width], after[y:y+height, x:x+width])
+
+
+@pytest.mark.parametrize("status", ["not_found", "unavailable"])
+def test_extractor_miss_only_keeps_independently_verified_existing_context(recorded, monkeypatch, status):
+    session, _, _, before, after, persist = recorded
+    monkeypatch.setattr("app.function_memory.teaching_proposal.extract_button_contexts", lambda *args, **kwargs: {
+        "status": status, "candidates": []})
+    assert propose_recorded_click(session, "recording-one", "click-one")["status"] == "suggested"
+    before[60:80, 78:114] = 235
+    after[60:80, 78:114] = 235
+    persist(before, after)
+    result = propose_recorded_click(session, "recording-one", "click-one")
+    assert result["status"] == "needs_review"
+    assert all(value is None for value in result["boxes"].values())
+
+
+@pytest.mark.parametrize("bbox", [None, [-1, 20, 20, 20], [350, 20, 30, 20],
+    {"x": True, "y": 60, "w": 36, "h": 20}, [144, 58, 32, 24], [250, 60, 40, 24], [10, 10, 30, 20]])
+def test_unusable_extracted_context_never_turns_missing_evidence_into_a_suggestion(recorded, monkeypatch, bbox):
+    session, _, _, before, after, persist = recorded
+    before[60:80, 78:114] = 235
+    after[60:80, 78:114] = 235
+    persist(before, after)
+    monkeypatch.setattr("app.function_memory.teaching_proposal.extract_button_contexts", lambda *args, **kwargs: {
+        "status": "ready", "candidates": [{"bbox": bbox}]})
+    result = propose_recorded_click(session, "recording-one", "click-one")
+    assert result["status"] == "needs_review"
+    assert all(value is None for value in result["boxes"].values())
+
+
+@pytest.mark.parametrize("change", ["receipt", "image"])
+def test_source_rewritten_during_context_extraction_is_not_suggested(recorded, monkeypatch, change):
+    session, path, receipt, _, _, _ = recorded
+
+    def extract(*args, **kwargs):
+        if change == "receipt":
+            receipt["action"]["position"][0] += 1
+            write_json_snapshot(path, receipt)
+        else:
+            (session / "before.png").write_bytes(b"rewritten")
+        return {"status": "ready", "candidates": [{"bbox": [78, 60, 36, 20]}]}
+
+    monkeypatch.setattr("app.function_memory.teaching_proposal.extract_button_contexts", extract)
+    result = propose_recorded_click(session, "recording-one", "click-one")
+    assert result["status"] == "needs_review"
+    assert all(value is None for value in result["boxes"].values())

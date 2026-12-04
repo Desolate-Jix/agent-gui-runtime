@@ -165,6 +165,7 @@ def test_real_action_route_only_forwards_fixed_matched_option_popup(monkeypatch,
     from app.core.local_input_policy import _local_operator_input_scope
     from app.core.local_control_target import local_control_target_scope
     from tests.test_local_recognition_policy import plan_fixture
+    from PIL import Image
     identity={"contract_version":"windows_native_identity_observation_v1","provider":"windows_native_identity",
         "status":"observed","target_window_handle":321,"process_id":12,"process_create_time":123.5,
         "executable_path":"c:\\fixture\\editor.exe"}
@@ -172,10 +173,12 @@ def test_real_action_route_only_forwards_fixed_matched_option_popup(monkeypatch,
         rect=NS(left=100,top=200,right=1100,bottom=890))
     manager=NS(get_bound_window=lambda:bound)
     monkeypatch.setattr(action,"window_manager",manager)
+    image=str((tmp_path/"capture.png").resolve())
+    Image.new("RGB",(1000,690),"white").save(image)
     monkeypatch.setattr(action.screenshot_service,"capture_window",lambda **kw:{
-        "image_path":"capture.png","window_size":{"width":1000,"height":690},"roi":None})
+        "image_path":image,"window_size":{"width":1000,"height":690},"roi":None})
     monkeypatch.setattr(action,"_run_recognition_plan_for_execution",lambda req:
-        APIResponse(success=True,message="fixture",data={"result":deepcopy(plan_fixture())}))
+        APIResponse(success=True,message="fixture",data={"result":deepcopy(plan_fixture(image))}))
     monkeypatch.setattr(action,"_render_recognition_plan_overlay_for_execution",lambda p:None)
     monkeypatch.setattr(action,"write_trace",lambda **kw:str(tmp_path/"trace.json"))
     monkeypatch.setattr(action,"_rewrite_execute_trace_result",lambda **kw:None)

@@ -265,6 +265,9 @@ class TaskPlanRuntime(WorkflowRuntime):
 
     def _remember_active(self, snapshot):
         snapshot = self._review_snapshot(snapshot)
+        if snapshot.get("status") == "completed":
+            from app.function_memory.automatic_plan import finish_plan
+            finish_plan(self.backend, snapshot)
         self._pending_execution_id = snapshot.get("active_command_id")
         if (snapshot.get("field_review_pending_settlement") is True
                 or snapshot.get('pre_action_review_pending_settlement') is True):
@@ -329,6 +332,8 @@ class TaskPlanRuntime(WorkflowRuntime):
         if controls:
             value["caller_controls"] = controls
         value.update(self.backend.function_snapshot(value))
+        from app.function_memory.automatic_plan import project_learning
+        project_learning(self.backend, value)
         return value
 
     def _successor(self, request):
@@ -521,6 +526,10 @@ class TaskPlanRuntime(WorkflowRuntime):
         self._control_id = request_id
         try:
             if action == "start":
+                if "successor" not in request and "function_memory" not in request["plan"]:
+                    from app.function_memory.automatic_plan import select_plan
+                    run_id = "trial-" + _digest([str(self.session), request_id])
+                    request["plan"] = select_plan(self.backend, run_id, request["plan"], self._target_identity)
                 if (self.requires_client_vision and "vision_capabilities" not in request
                         and any(step["action"]["kind"] in {"click", "input_sequence"}
                                 and not ("function_memory" in request["plan"] and "target_memory" in step["action"])

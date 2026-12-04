@@ -40,6 +40,56 @@ def service_for(original):
     return FunctionMemoryService(SimpleNamespace(data_root=session.parent, session=session))
 
 
+def test_remember_sequence_freezes_selected_context_and_preserves_explicit_anchor(original, monkeypatch):
+    from app.learning_memory import button_contexts
+    from app.learning_memory.target_recipe import load_target_recipe
+    from app.learning_memory.workspace import MemoryWorkspace
+
+    service = service_for(original)
+    request = sequence_request(original)
+    del request["steps"][0]["anchor_bbox"]
+    selected = [42, 10, 14, 8]
+    calls = []
+
+    def select_context(before, after, *, target_bbox, limit):
+        assert before != after and target_bbox == request["steps"][0]["target_bbox"]
+        calls.append(limit)
+        return {"status": "ready", "candidates": [{"bbox": dict(zip(("x", "y", "w", "h"), selected))}]}
+
+    monkeypatch.setattr(button_contexts, "extract_button_contexts", select_context)
+    result = service.handle({"action": "remember_sequence", **request})
+    assert calls == [1] and result["status"] == "saved" and result["review_required"]
+    assert result["sources"][0]["automatic_anchor_bbox"] == selected
+    assert "automatic_anchor_bbox" not in result["sources"][1]
+    saved = service.catalog.get(request["memory_id"], result["memory"]["revision_sha256"])
+    with MemoryWorkspace(service.library_root) as library:
+        for candidate, step, expected in zip(result["candidates"], saved["definition"]["plan"]["steps"],
+                (selected, request["steps"][1]["anchor_bbox"])):
+            recipe = load_target_recipe(library, step["action"]["target_memory"])
+            template = candidate["templates"]["anchor"]
+            assert template["crop_bbox"] == expected
+            assert recipe["scope"]["anchors"] == [{"kind": "template", "template_id": template["template_id"]}]
+
+
+@pytest.mark.parametrize("case,error", [
+    ("no_stable_context", "no_stable_anchor_supply_anchor_bbox"),
+    ("explicit_null", "anchor_bbox_invalid"),
+    ("input_sequence", "anchor_bbox_required_for_action"),
+])
+def test_unresolved_later_context_does_not_import_any_step(original, case, error):
+    service = service_for(original)
+    request = sequence_request(original, inputs=case == "input_sequence")
+    row = request["steps"][1]
+    if case == "explicit_null":
+        row["anchor_bbox"] = None
+    else:
+        del row["anchor_bbox"]
+    # The original fixture contains two completely different random screenshots.
+    with pytest.raises(ValueError, match=error):
+        service.handle({"action": "remember_sequence", **request})
+    assert not service.library_root.exists()
+
+
 def test_real_sources_create_unsaved_draft_graph_then_reviewed_trial_compiles(original):
     service = service_for(original)
     request = sequence_request(original, count=3)

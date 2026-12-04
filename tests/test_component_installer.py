@@ -211,6 +211,33 @@ def test_execution_uses_fixed_powershell_contract_and_external_data(tmp_path):
     assert not (installed / 'AgentGUIRuntime.exe').exists()
 
 
+def test_execution_installer_exposes_learning_entry_without_changing_execution_contract(tmp_path):
+    source = tmp_path / 'formal-payload'
+    (source / 'scripts').mkdir(parents=True)
+    for name in ('setup_instant.ps1', 'setup_function_learning.ps1'):
+        (source / 'scripts' / name).write_text('# isolated packaging fixture')
+    manifest = tmp_path / 'formal-manifest.json'
+    manifest.write_text(json.dumps({'files': [
+        {'path': p.relative_to(source).as_posix(), 'size': p.stat().st_size,
+         'sha256': hashlib.sha256(p.read_bytes()).hexdigest()}
+        for p in source.rglob('*') if p.is_file()]}))
+    result = builder().build(component='execution', version='0.1.12', payload_dir=source,
+        manifest=manifest, output_dir=tmp_path / 'formal-installer')
+    installed = run(result['setup_path'], '--check-install', tmp_path / 'formal-install')
+    assert installed.returncode == 0, installed.stderr
+    contract = json.loads(installed.stdout)
+    root = tmp_path / 'formal-install/AgentGUIRuntimeExecutionPreview'
+    assert Path(contract['learning_shortcut']).name == 'Agent GUI Runtime Function Learning.lnk'
+    assert contract['learning_arguments'] == (
+        '-NoProfile -ExecutionPolicy Bypass -File "' + str(root / 'scripts/setup_function_learning.ps1') + '"')
+    assert '-RecognitionSource agent_current' in contract['shortcut_arguments']
+    assert contract['integration_written'] is False
+    rollback = run(result['setup_path'], '--check-integration-failure', tmp_path / 'formal-install')
+    assert rollback.returncode == 0, rollback.stderr
+    assert json.loads(rollback.stdout)['learning_shortcut_rollback'] is True
+    assert run(result['setup_path'], '--check-uninstall', tmp_path / 'formal-install').returncode == 0
+
+
 @pytest.mark.parametrize('path', ['../escape', '/absolute', 'a/../escape', 'CON', 'a:stream', 'a\\b', 'trailing.'])
 def test_manifest_rejects_unsafe_windows_paths_before_output(tmp_path, path):
     source = tmp_path / 'source'

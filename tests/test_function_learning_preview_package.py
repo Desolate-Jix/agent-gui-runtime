@@ -32,10 +32,25 @@ def test_component_preflight_rejects_network_calls_and_restores_socket_functions
     assert socket.socket.bind is original
 
 
-def test_real_studio_payload_preflight_uses_in_process_asgi_under_network_guard():
-    from scripts.check_execution_component import check_function_studio, offline_socket_guard
-    with offline_socket_guard():
-        result = check_function_studio(ROOT)
+def test_real_studio_payload_preflight_uses_isolated_interpreter_under_network_guard(tmp_path, monkeypatch):
+    # A full pytest run can already have imported the retired Qt workbench.
+    # Release preflight must test its own imports in the same clean interpreter
+    # boundary as the real component builder, preserving the strict Qt guard.
+    marker = "PySide6.parent_preload_fixture"
+    monkeypatch.setitem(sys.modules, marker, object())
+    script = (
+        "import json,sys; from pathlib import Path; sys.path.insert(0,sys.argv[1]); "
+        "from scripts.check_execution_component import check_function_studio,offline_socket_guard; "
+        "\nwith offline_socket_guard():\n result=check_function_studio(Path(sys.argv[1]))"
+        "\nprint(json.dumps(result))\n")
+    environment = dict(os.environ)
+    environment.pop("PYTHONPATH", None)
+    environment.pop("PYTHONHOME", None)
+    completed = subprocess.run([sys.executable, "-I", "-B", "-X", "utf8", "-c", script, str(ROOT)],
+        cwd=tmp_path, env=environment, capture_output=True, text=True, encoding="utf-8", timeout=60)
+    assert completed.returncode == 0, completed.stdout + completed.stderr
+    result = json.loads(completed.stdout)
+    assert marker in sys.modules
     assert result["passed"] and result["offline_edit_completed"]
     assert result["desktop_factory_calls"] == 0
     assert result["network_used"] is result["host_started"] is result["input_executed"] is False
@@ -58,7 +73,8 @@ def test_default_paths_survive_candidate_relocation_and_checks_start_no_service(
 
 
 @pytest.mark.parametrize("authorized", [False, True])
-def test_agent_launch_shares_exact_data_root_and_requires_explicit_input(tmp_path, monkeypatch, authorized):
+@pytest.mark.parametrize("explicit_decision", [False, True])
+def test_agent_launch_shares_exact_data_root_and_requires_explicit_input(tmp_path, monkeypatch, authorized, explicit_decision):
     from scripts import start_instant_mcp_http
     from app import instant_mcp_http, runtime_lifecycle, runtime_update_schedule
     calls = []
@@ -86,13 +102,26 @@ def test_agent_launch_shares_exact_data_root_and_requires_explicit_input(tmp_pat
     arguments = ["--mode", "agent", "--data-root", str(tmp_path / "existing-data")]
     if authorized:
         arguments.append("--allow-local-input")
+    profile_args = ["--decision-profile", str(ROOT / "configs/decision-profile.example.json")] if explicit_decision else []
+    arguments.extend(profile_args)
     launcher.main(arguments)
     expected = ["--data-dir", str((tmp_path / "existing-data").resolve()), "--port", "17675",
                 "--token-env", "AGENT_GUI_MCP_TOKEN", "--recognition-source", "agent_current", "--learning-studio"]
     assert calls == [("token", "AGENT_GUI_MCP_TOKEN"),
-                     ("start", expected + (["--allow-local-input"] if authorized else []))]
+                     ("start", expected + (["--allow-local-input"] if authorized else []) + profile_args)]
     assert leases == [("acquire", launcher.ROOT), ("release", launcher.ROOT)]
     assert os.environ["AGENT_GUI_DECISION_PROFILE"] == "unrelated-profile.json"
+
+
+@pytest.mark.parametrize("mode,profile", [("studio", "valid"), ("agent", "invalid"), ("agent", "missing")])
+def test_explicit_decision_profile_rejected_before_any_service_starts(tmp_path, mode, profile):
+    path = tmp_path / "profile.json"
+    if profile == "valid":
+        path = ROOT / "configs/decision-profile.example.json"
+    elif profile == "invalid":
+        path.write_text('{"mode":"unsupported"}', encoding="utf-8")
+    with pytest.raises(SystemExit):
+        launcher.main(["--mode", mode, "--decision-profile", str(path), "--show-paths"])
 
 
 def test_editor_uses_same_explicit_data_directory_without_connecting(tmp_path, monkeypatch):

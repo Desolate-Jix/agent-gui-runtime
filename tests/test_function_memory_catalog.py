@@ -8,6 +8,26 @@ from threading import Timer
 import pytest
 
 from app.function_memory import FunctionMemoryCatalog
+from app.core.artifact_paths import artifact_io_path
+
+
+def test_long_windows_root_shares_revisions_and_preserves_immutable_content(tmp_path):
+    root = tmp_path
+    while len(str(root)) < 280:
+        root /= "ordinary-directory-segment"
+    catalog = FunctionMemoryCatalog(root)
+    shared = FunctionMemoryCatalog(artifact_io_path(root))
+    entry = catalog.save(definition())
+    revision = entry["revision_sha256"]
+    assert shared.root == catalog.root
+    assert shared.list_revisions(entry["memory_id"]) == [entry]
+    assert shared.browse_revisions() == ([[entry]], [])
+    assert shared.list() == [entry]
+    reviewed = shared.review(entry["memory_id"], revision, reviewer_kind="agent",
+                             reviewer_id="test", reason="Checked the source evidence.")
+    assert catalog.get(entry["memory_id"], revision) == reviewed
+    with pytest.raises(ValueError, match="activation_required"):
+        catalog.compile(entry["memory_id"], revision, {"query": "new"}, mode="reuse")
 
 
 def definition():
@@ -28,6 +48,28 @@ def reviewed(catalog, value=None):
     entry = catalog.save(definition() if value is None else value)
     return catalog.review(entry["memory_id"], entry["revision_sha256"], reviewer_kind="user",
                           reviewer_id="owner", reason="Reviewed each action and final condition.")
+
+
+def test_automatic_save_publishes_one_reviewed_revision_and_respects_ownership(tmp_path):
+    from app.function_memory.automation_settings import set_learning_enabled
+    catalog = FunctionMemoryCatalog(tmp_path / "function-memory")
+    review = {"reviewer_kind": "runtime", "reviewer_id": "verified-plan-learning",
+              "reason": "Verified the original screenshot-backed task."}
+    original = definition()
+    with pytest.raises(ValueError, match="automatic_learning_disabled"):
+        catalog.save(original, automatic_review=review)
+    assert catalog.list() == []
+    set_learning_enabled(tmp_path, True)
+    entry = catalog.save(original, automatic_review=review)
+    assert entry["status"] == "reviewed" and entry["review"] == review
+    assert catalog.save(original, automatic_review=review) == entry
+    edited = deepcopy(original)
+    edited["title"] = "Edited by the operator"
+    draft = catalog.save(edited, parent_revision_sha256=entry["revision_sha256"])
+    for value in (original, edited):
+        with pytest.raises(ValueError, match="automatic_revision_changed"):
+            catalog.save(value, automatic_review=review)
+    assert catalog.get(original["memory_id"]) == draft
 
 
 def activate(catalog, entry):

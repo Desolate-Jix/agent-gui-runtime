@@ -14,9 +14,10 @@ from PIL import Image
 
 from app.agent.native_identity import validate_native_identity_fact
 from app.core.json_snapshot import read_json_snapshot
+from app.learning_memory.button_contexts import _grid_at, extract_button_contexts
 from app.learning_memory.image_verification import match_image_check
 from app.operation.visual_asset_matching import match_visual_asset
-from .authoring import _image
+from .authoring import _box, _image
 from .demonstration import read_demonstration, validate_demonstration_action, validate_observed_click
 from .recording import _identity
 
@@ -84,35 +85,6 @@ def _crop(pixels, box):
     return pixels[y:y+h, x:x+w]
 
 
-def _grid_at(pixels, point):
-    """A repeated two-axis grid needs task/selection semantics from the Agent."""
-    x, y = point
-    height, width = pixels.shape[:2]
-    area = pixels[max(0, y-100):min(height, y+101), max(0, x-220):min(width, x+221)]
-    if min(area.shape[:2]) < 60:
-        return False
-    gray = cv2.cvtColor(area, cv2.COLOR_RGB2GRAY)
-    edges = cv2.Canny(gray, 30, 90)
-    horizontal = cv2.morphologyEx(edges, cv2.MORPH_OPEN, np.ones((1, 50), np.uint8))
-    vertical = cv2.morphologyEx(edges, cv2.MORPH_OPEN, np.ones((40, 1), np.uint8))
-    rows = (horizontal > 0).sum(axis=1) >= area.shape[1] * .6
-    # Header cells sit at the edge of the grid; their crop also includes the
-    # toolbar above it. A vertical line need not occupy that unrelated portion.
-    columns = (vertical > 0).sum(axis=0) >= area.shape[0] * .4
-    def lines(mask):
-        positions = np.flatnonzero(mask)
-        return [int(group.mean()) for group in np.split(positions,
-            np.flatnonzero(np.diff(positions) > 3)+1) if len(group)]
-
-    # Toolbar separators can also form two axes. A cell grid additionally has
-    # a run of regularly spaced rows; merge the two edges of each thin line.
-    gaps = np.diff(lines(rows))
-    regular_rows = any(8 <= min(run) <= max(run) <= 80
-        and max(run)-min(run) <= max(3, float(np.mean(run))*.15)
-        for run in (gaps[index:index+2] for index in range(len(gaps)-1)))
-    return regular_rows and len(lines(columns)) >= 2
-
-
 def _unique(before, raw, frame, box):
     template = _crop(before, box)
     if float(cv2.cvtColor(template, cv2.COLOR_RGB2GRAY).std()) < 5:
@@ -149,21 +121,50 @@ def _overlap(first, second):
     return x < sx+sw and sx < x+w and y < sy+sh and sy < y+h
 
 
-def _anchor(before, after, raw, frame, point, target):
+def _verified_anchor(before, after, raw, frame, target, value):
+    """Recheck extracted geometry against the proposal's original safeguards."""
+    if type(value) is dict and set(value) == {"x", "y", "w", "h"}:
+        value = [value[key] for key in ("x", "y", "w", "h")]
+    try:
+        box = _box(value, [before.shape[1], before.shape[0]], "anchor_bbox")
+    except ValueError:
+        return None
+    center = (box[0]+box[2]//2, box[1]+box[3]//2)
+    if _overlap(box, target) or _grid_at(before, center):
+        return None
+    delta = np.abs(_crop(before, box).astype(np.int16) - _crop(after, box).astype(np.int16))
+    if float((delta.max(axis=2) > 12).mean()) > .005:
+        return None
+    return box if _unique(before, raw, frame, box) else None
+
+
+def _anchor(before, after, raw, frame, point, target, *, after_raw):
+    # The extractor only proposes source-pixel context, never command meaning.
+    # Its candidates still pass the same stability and production uniqueness
+    # checks as the existing local search before being shown to the Agent.
+    contexts = extract_button_contexts(raw, after_raw, target_bbox=target, limit=3)
+    if type(contexts) is dict and contexts.get("status") == "ready":
+        candidates = contexts.get("candidates")
+        if type(candidates) is list:
+            for candidate in candidates[:3]:
+                if type(candidate) is not dict:
+                    continue
+                box = _verified_anchor(before, after, raw, frame, target, candidate.get("bbox"))
+                if box is not None:
+                    return box
     # Nearby independent visual context, ordered by distance from the command.
+    # Preserve a previously supported proposal only when it independently
+    # passes all original checks; an extractor miss is never evidence itself.
     offsets = ((-64, 0), (64, 0), (0, -48), (0, 48), (-112, 0), (112, 0),
                (-80, -48), (80, -48), (-80, 48), (80, 48), (0, -96), (0, 96))
     for size in ((40, 24), (64, 32), (80, 48)):
         for dx, dy in offsets:
             center = (point[0]+dx, point[1]+dy)
             box = _centered(center, size, before.shape)
-            if box is None or _overlap(box, target) or _grid_at(before, center):
-                continue
-            delta = np.abs(_crop(before, box).astype(np.int16) - _crop(after, box).astype(np.int16))
-            if float((delta.max(axis=2) > 12).mean()) > .005:
-                continue
-            if _unique(before, raw, frame, box):
-                return box
+            if box is not None:
+                verified = _verified_anchor(before, after, raw, frame, target, box)
+                if verified is not None:
+                    return verified
     return None
 
 
@@ -223,7 +224,8 @@ def propose_recorded_click(session_dir, recording_id, event_id, *, observed=Fals
         target = _target(before, raws["before"], frames["before"], point)
         if target is None:
             return _review("点击附近图像缺少可唯一定位的稳定细节，需 Agent 判断目标控件。")
-        anchor = _anchor(before, after, raws["before"], frames["before"], point, target)
+        anchor = _anchor(before, after, raws["before"], frames["before"], point, target,
+            after_raw=raws["after"])
         if anchor is None:
             return _review("未找到与目标分离且前后稳定的局部参照，需 Agent 选择功能上下文。")
         completion = _after_box(frames, raws, pixels, point, target)

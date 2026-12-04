@@ -85,22 +85,23 @@ def test_active_job_blocks_other_input_before_coordinator_dispatch():
 
 
 @pytest.mark.parametrize('action', ['takeover_preview', 'takeover_commit'])
-def test_active_job_allows_takeover_readonly_retry_but_keeps_run_start_gate(action):
+def test_retired_workflow_controls_are_rejected_while_original_agent_status_remains_readable(action):
     from scripts.run_local_step_session import check_agent_command_admission
     jobs = SimpleNamespace(active=True)
     request = ({'action': action, 'admission_request_id': 'epoch-admission',
                 'source_run_id': 'trial-' + 'a' * 64} if action == 'takeover_preview' else
                {'action': action, 'preview_request_id': 'takeover-preview',
                 'preview_sha256': 'a' * 64, 'mode': 'until_wait'})
-    command = InstantCommand.model_validate({'kind': 'learning_workflow', 'request': request}).command()
-    check_agent_command_admission(jobs, command['kind'], command)
-    check_agent_command_admission(jobs, command['kind'], command)
-    for blocked in ({'action': 'run', 'run_id': 'trial-' + 'a' * 64, 'mode': 'until_wait'},
+    # The public learning_workflow protocol was retired. Its old takeover
+    # controls must not become an alternate public input/control entrance.
+    for retired in (request, {'action': 'run', 'run_id': 'trial-' + 'a' * 64, 'mode': 'until_wait'},
                     {'action': 'start', 'workflow_id': 'workflow-' + 'a' * 64,
                      'program_id': 'program-' + 'b' * 64, 'start_step_id': 'search', 'inputs': {'query': 'test'}}):
-        blocked_command = InstantCommand.model_validate({'kind': 'learning_workflow', 'request': blocked}).command()
-        with pytest.raises(ValueError, match='agent_command_in_progress'):
-            check_agent_command_admission(jobs, 'learning_workflow', blocked_command)
+        with pytest.raises(ValueError, match='kind'):
+            InstantCommand.model_validate({'kind': 'learning_workflow', 'request': retired})
+    command = InstantCommand.model_validate({'kind': 'agent_command_status', 'request': {'command_id': 'batch-1'}}).command()
+    check_agent_command_admission(jobs, command['kind'], command)
+    check_agent_command_admission(jobs, command['kind'], command)
     with pytest.raises(ValueError, match='agent_command_in_progress'):
         check_agent_command_admission(jobs, 'learning_workflow')
 

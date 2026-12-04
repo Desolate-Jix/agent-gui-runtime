@@ -3,6 +3,7 @@ from copy import deepcopy
 from hashlib import sha256
 import json
 from pathlib import Path
+from app.core.artifact_paths import read_artifact_bytes, resolved_artifact_path
 
 from .task_plan_conditions import semantic_binding, validate_packet_condition
 
@@ -227,7 +228,7 @@ def make_packet(backend, state, step, result, frame, *, assessment=None, policy=
     refs = deepcopy(result["evidence_refs"])
     source_path = backend._source_path(state["plan_id"])
     source_ref = {"path": source_path.relative_to(backend.session).as_posix(),
-        "sha256": sha256(source_path.read_bytes()).hexdigest()}
+        "sha256": sha256(read_artifact_bytes(source_path)).hexdigest()}
     source = backend._source(state)
     semantic = semantic_binding(source["plan"], step)
     context = review_context(source["plan"], step,
@@ -331,6 +332,7 @@ def caller_controls(state):
 
 
 def validate_packet(packet, state, session, *, artifacts=None):
+    session = resolved_artifact_path(session)
     body = {key: value for key, value in packet.items() if key != "packet_sha256"}
     v2 = packet.get("schema") in {"review_packet.v2", "review_packet.v3", "review_packet.v4"}
     if (packet.get("schema") not in {"review_packet.v1", "review_packet.v2", "review_packet.v3", "review_packet.v4"} or packet.get("packet_sha256") != digest(body)
@@ -346,10 +348,10 @@ def validate_packet(packet, state, session, *, artifacts=None):
         validate_manual_packet(packet, state, session)
     verified_artifacts = {}
     for item in [packet["source_ref"], *packet["evidence_refs"]]:
-        path = (session / item["path"]).resolve(strict=True)
+        path = resolved_artifact_path(session / item["path"], strict=True)
         if not path.is_relative_to(session):
             raise ValueError("task_plan_review_packet_evidence_changed")
-        raw = path.read_bytes()
+        raw = read_artifact_bytes(path)
         if sha256(raw).hexdigest() != item["sha256"]:
             raise ValueError("task_plan_review_packet_evidence_changed")
         if artifacts is not None and item["path"] in artifacts:

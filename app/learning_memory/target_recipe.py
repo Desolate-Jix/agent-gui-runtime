@@ -5,6 +5,7 @@ from copy import deepcopy
 import hashlib
 import json
 import re
+from app.core.artifact_paths import read_artifact_bytes
 
 from app.desktop_review.external_mapping import canonical_json_bytes
 from app.desktop_review.workspace import _write_immutable
@@ -203,7 +204,7 @@ def _check_evidence(library, recipe):
             or any(source.get(key) != scope[key] for key in ("task_id", "interface_key", "state_key"))):
         raise ValueError("target_recipe_interface_evidence_mismatch")
     evidence = library.load_interface_content_evidence(recipe["interface_id"], recipe["interface_version_id"])
-    raw = library._artifact_file(evidence["image_path"], "目标原图").read_bytes()
+    raw = read_artifact_bytes(library._artifact_file(evidence["image_path"], "目标原图"))
     digest = recipe["evidence_refs"][0]["source_image_sha256"]
     if evidence.get("sha256") != digest or hashlib.sha256(raw).hexdigest() != digest:
         raise ValueError("target_recipe_image_evidence_mismatch")
@@ -248,7 +249,7 @@ def load_target_recipe(library, reference: dict) -> dict:
     if isinstance(library, TargetReadSnapshot):
         return library.load_recipe(ref)
     try:
-        value = json.loads((_root(library) / (ref["recipe_id"] + ".json")).read_text(encoding="utf-8-sig"))
+        value = json.loads(read_artifact_bytes(_root(library) / (ref["recipe_id"] + ".json")).decode("utf-8-sig"))
     except (OSError, ValueError) as error:
         raise ValueError("target_recipe_file_invalid") from error
     recipe = _validate_recipe(value)

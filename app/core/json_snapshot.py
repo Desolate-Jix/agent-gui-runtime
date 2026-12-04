@@ -5,11 +5,12 @@ import errno
 import os
 import time
 from uuid import uuid4
+from app.core.artifact_paths import artifact_io_path
 
 
 def read_json_snapshot(path):
     # 先关闭文件再解析，缩短占用时间；读到的字节始终属于同一已发布版本。
-    path = Path(path)
+    path = artifact_io_path(path)
     deadline = time.monotonic() + .5
     while True:
         try:
@@ -28,7 +29,8 @@ def read_json_snapshot(path):
 
 def write_json_snapshot(path, value):
     path = Path(path)
-    temporary = path.with_name(path.name + "." + uuid4().hex + ".tmp")
+    temporary = artifact_io_path(path.with_name(path.name + "." + uuid4().hex + ".tmp"))
+    path = artifact_io_path(path)
     temporary.write_text(json.dumps(value, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
     deadline = time.monotonic() + .5
     while True:

@@ -8,7 +8,8 @@ param(
     [string]$DataDirectory,
     [ValidateSet('3.11', '3.12')][string]$PythonVersion,
     [switch]$DownloadModel,
-    [switch]$SkipEnvironment
+    [switch]$SkipEnvironment,
+    [switch]$SkipConfiguration
 )
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
@@ -77,11 +78,13 @@ try {
         & $hf download inclusionAI/VISTA-4B --local-dir $ModelDirectory --include '*.json' --include '*.safetensors' --include '*.jinja'
         if ($LASTEXITCODE -ne 0) { throw 'Model download incomplete; configuration was not generated.' }
     }
-    $configuration = @{RecognitionSource = $RecognitionSource; DataDirectory = $DataDirectory; Python = $python}
-    if ($ModelDirectory) { $configuration.ModelDirectory = $ModelDirectory }
-    if ($DelegateProfile) { $configuration.DelegateProfile = $DelegateProfile }
-    if ($ApiProfile) { $configuration.ApiProfile = $ApiProfile }
-    & (Join-Path $PSScriptRoot 'configure_instant.ps1') @configuration -WhatIf:$WhatIfPreference
+    if (-not $SkipConfiguration) {
+        $configuration = @{RecognitionSource = $RecognitionSource; DataDirectory = $DataDirectory; Python = $python}
+        if ($ModelDirectory) { $configuration.ModelDirectory = $ModelDirectory }
+        if ($DelegateProfile) { $configuration.DelegateProfile = $DelegateProfile }
+        if ($ApiProfile) { $configuration.ApiProfile = $ApiProfile }
+        & (Join-Path $PSScriptRoot 'configure_instant.ps1') @configuration -WhatIf:$WhatIfPreference
+    }
 } finally {
     Pop-Location
     if ($null -ne $maintenanceLease) { $maintenanceLease.Dispose() }

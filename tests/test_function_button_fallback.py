@@ -160,6 +160,63 @@ def test_resized_window_resolves_current_button_and_anchor(button_scene, size, o
     assert result["evidence"]["sha256"] == frame["sha256"]
 
 
+@pytest.mark.parametrize("button_scene", ["labelled"], indirect=True)
+@pytest.mark.parametrize("offset", [0, 300])
+@pytest.mark.parametrize("source", ["uncertain", "unsupported", "unavailable"])
+def test_resize_preserves_unique_exact_pair_without_promoting_uncertain_source_text(
+        button_scene, monkeypatch, offset, source):
+    def read_rows(png, *_):
+        with Image.open(BytesIO(png)) as image:
+            if image.width == 54:
+                return ()
+            assert image.width == 48  # Untrusted teaching text never authorizes a current label.
+        if source == "unavailable":
+            raise RuntimeError("local OCR unavailable")
+        return (("Open" if source == "uncertain" else "AZ", .70 if source == "uncertain" else .99,
+                 (10., 12., 24., 11.)),)
+
+    monkeypatch.setattr("app.learning_memory.button_text._read_rows", read_rows)
+    scene = button_scene
+    result, _ = scene["resolve"](scene["pixels"](
+        targets=((118+offset, 54),), anchors=((30+offset, 54),), size=(800, 240)))
+    assert result["status"] == "matched" and result["context_verified"]
+    assert result["candidate"]["bbox"] == {"x": 118+offset, "y": 54, "w": 34, "h": 24}
+    assert result["candidate"]["source"] == "memory_row_image"
+    assert result["evidence"]["exact_pixel_pair_verified"] is True
+
+
+@pytest.mark.parametrize("button_scene", ["labelled"], indirect=True)
+@pytest.mark.parametrize("change", ["target_pixels", "anchor_pixels", "inconsistent_shift", "duplicate", "missing"])
+def test_resized_uncertain_text_requires_both_exact_independent_images(button_scene, monkeypatch, change):
+    def read_rows(png, *_):
+        with Image.open(BytesIO(png)) as image:
+            return () if image.width == 54 else (("Open", .70, (10., 12., 24., 11.)),)
+    monkeypatch.setattr("app.learning_memory.button_text._read_rows", read_rows)
+    scene = button_scene
+    image = scene["pixels"](targets=((418, 54), (518, 54)) if change == "duplicate" else ((418, 54),),
+        anchors=() if change == "missing" else ((230 if change == "inconsistent_shift" else 330, 54),),
+        target_patch=scene["target"]//2 if change == "target_pixels" else None, size=(800, 240))
+    if change == "anchor_pixels":
+        image[54:78, 330:370] = scene["anchor"]//2  # Same correlation; different RGB pixels.
+    result, _ = scene["resolve"](image)
+    assert result["status"] != "matched"
+    assert result["candidate"] is None and not result["context_verified"]
+
+
+@pytest.mark.parametrize("button_scene", ["labelled"], indirect=True)
+def test_resized_exact_images_cannot_override_failed_current_text_read(button_scene, monkeypatch):
+    def read_rows(png, *_):
+        with Image.open(BytesIO(png)) as image:
+            if image.width == 54:
+                return ()
+            if image.width == 48:
+                return (("Open", .99, (10., 12., 24., 11.)),)
+        raise RuntimeError("current label coverage unavailable")
+    monkeypatch.setattr("app.learning_memory.button_text._read_rows", read_rows)
+    result, _ = button_scene["resolve"](button_scene["pixels"](size=(800, 240)))
+    assert result["reason"] == "target_not_found" and result["candidate"] is None
+
+
 @pytest.mark.parametrize(("targets", "anchors", "size", "reason", "status"), [
     (((118, 54), (720, 54)), ((30, 54),), (800, 240), "target_ambiguous", "ambiguous"),
     (((118, 54),), ((30, 54), (700, 54)), (800, 240), "context_anchor_ambiguous", "ambiguous"),
@@ -200,6 +257,28 @@ def test_resized_separate_rows_require_consistent_anchor_translation(button_scen
         assert result["candidate"]["bbox"]["x"] == target_x
     else:
         assert result["reason"] == "button_pair_geometry_changed" and result["candidate"] is None
+
+
+@pytest.mark.parametrize("button_scene", ["different_rows"], indirect=True)
+@pytest.mark.parametrize("anchor_shift,target_shift", [
+    ((0, 0), (0, 0)), ((20, 20), (20, 20)), ((20, 0), (28, 0)),
+    ((20, 0), (29, 0)), ((40, 0), (0, 0)), ((0, 0), (0, 20)),
+])
+def test_same_viewport_existing_off_row_revision_binds_both_current_positions(
+        button_scene, anchor_shift, target_shift):
+    scene = button_scene
+    result, _ = scene["resolve"](scene["pixels"](
+        anchors=((30+anchor_shift[0], 105+anchor_shift[1]),),
+        targets=((118+target_shift[0], 54+target_shift[1]),)))
+    matched = all(abs(anchor_shift[axis]-target_shift[axis]) <= 8 for axis in (0, 1))
+    assert (result["status"] == "matched") is matched
+    if matched:
+        assert result["candidate"]["bbox"] == {
+            "x": 118+target_shift[0], "y": 54+target_shift[1], "w": 34, "h": 24}
+        assert result["context_verified"] is True
+    else:
+        assert result["reason"] == "button_pair_geometry_changed"
+        assert result["candidate"] is None and not result["context_verified"]
 
 
 @pytest.mark.parametrize("case", ["mixed", "self"])

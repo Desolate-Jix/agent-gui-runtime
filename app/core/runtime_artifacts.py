@@ -12,6 +12,8 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any, Iterator, Optional
 
+from app.core.artifact_paths import artifact_io_path, unique_image_artifact_path
+
 
 LOGS_DIR = Path("logs")
 TRACES_DIR = LOGS_DIR / "traces"
@@ -57,7 +59,7 @@ def runtime_output_directory(relative_path: str | Path, *, legacy_path: Path | N
     root = _runtime_output_root.get()
     directory = root / relative if root is not None else (legacy_path if legacy_path is not None else relative)
     if create:
-        directory.mkdir(parents=True, exist_ok=True)
+        artifact_io_path(directory).mkdir(parents=True, exist_ok=True)
     return directory
 
 def slugify(value: Optional[str], *, fallback: str = "item", max_length: int = 80) -> str:
@@ -117,6 +119,7 @@ def build_screenshot_path(
     purpose: str,
     roi: Optional[dict[str, Any]],
     name_hint: Optional[str] = None,
+    directory: Path | None = None,
 ) -> Path:
     parts = [
         window_label(title=title, process_name=process_name, handle=handle),
@@ -126,7 +129,9 @@ def build_screenshot_path(
         parts.append(slugify(name_hint, fallback="target"))
     parts.append(roi_label(roi))
     parts.append(timestamp_label())
-    return runtime_output_directory("artifacts/screenshots", legacy_path=SCREENSHOTS_DIR, create=True) / ("__".join(parts) + ".png")
+    destination = directory if directory is not None else runtime_output_directory(
+        "artifacts/screenshots", legacy_path=SCREENSHOTS_DIR)
+    return unique_image_artifact_path(destination, parts)
 
 
 def build_verification_image_path(*, action_name: str, suffix: str = "diff") -> Path:

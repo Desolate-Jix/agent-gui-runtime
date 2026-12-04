@@ -8,6 +8,7 @@ from pathlib import Path
 import re
 from threading import get_ident
 from time import perf_counter_ns
+from app.core.artifact_paths import artifact_io_path, read_artifact_bytes, resolved_artifact_path
 
 
 _SCOPE = ContextVar("execution_decision_check", default=None)
@@ -102,8 +103,8 @@ def decision_frame(capture, identity, *, role):
     declared = capture.get("window_identity")
     if declared is not None and _identity(declared) != bound:
         raise ValueError("decision_check capture window identity mismatch")
-    image_path = Path(capture["image_path"]).resolve()
-    digest = sha256(image_path.read_bytes()).hexdigest()
+    image_path = resolved_artifact_path(capture["image_path"])
+    digest = sha256(read_artifact_bytes(image_path)).hexdigest()
     if capture.get("sha256") is not None and capture["sha256"] != digest:
         raise ValueError("decision_check capture hash mismatch")
     # 相同像素可来自不同采集；缺省身份绑定规范文件路径及内容，同一文件重复读取保持稳定。
@@ -219,17 +220,17 @@ def _before_evidence(scope, capture, identity, candidate, point):
         if (root.is_symlink() or (service_root is not None
                 and not root.resolve().is_relative_to(Path(service_root).resolve()))):
             raise ValueError("decision_check owned evidence root invalid")
-        root.mkdir(parents=True, exist_ok=True)
+        artifact_io_path(root).mkdir(parents=True, exist_ok=True)
         owned = root / (frame["sha256"] + Path(frame["image_path"]).suffix)
         if owned.is_symlink():
             raise ValueError("decision_check owned evidence path invalid")
-        payload = Path(frame["image_path"]).read_bytes()
+        payload = read_artifact_bytes(frame["image_path"])
         if sha256(payload).hexdigest() != frame["sha256"]:
             raise ValueError("decision_check original capture changed before transfer")
-        if owned.exists() and owned.read_bytes() != payload:
+        if artifact_io_path(owned).exists() and read_artifact_bytes(owned) != payload:
             raise ValueError("decision_check owned evidence conflicts")
-        if not owned.exists():
-            owned.write_bytes(payload)
+        if not artifact_io_path(owned).exists():
+            artifact_io_path(owned).write_bytes(payload)
         frame["image_path"] = str(owned)
     return frame, selected
 
@@ -259,7 +260,7 @@ def evaluate_before_action(scope, *, capture, identity, candidate, point, goal, 
     try:
         adopted = gate and result.get("adopted") is True and result.get("verdict") == "success"
         if adopted:
-            if sha256(Path(frame["image_path"]).read_bytes()).hexdigest() != frame["sha256"]:
+            if sha256(read_artifact_bytes(frame["image_path"])).hexdigest() != frame["sha256"]:
                 raise ValueError("decision_check reviewed source changed")
             current_identity, current_candidate = validate_binding()
             if _identity(current_identity) != frame["window_identity"] or _candidate(current_candidate, point) != selected:

@@ -1,3 +1,9 @@
+## Function Learning 0.1.12 / 功能学习 0.1.12
+
+Install Runtime, open **Agent GUI Runtime Function Learning** in the Start menu, and turn on automatic learning in the workbench. Use agent mode if your MCP client will operate the application. [Setup and usage](docs/releases/FUNCTION_LEARNING_0112.md#english)
+
+安装 Runtime 后，从开始菜单打开 **Agent GUI Runtime Function Learning** 并勾选自动学习。需要 MCP 客户端实际操作应用时，使用共享的 Agent 模式。[安装与使用](docs/releases/FUNCTION_LEARNING_0112.md#中文)
+
 > **执行 0.1.8 / Execution 0.1.8:** 当前安装和配置见[中文执行指南](docs/EXECUTION_GUIDE.zh-CN.md#安装与配置)或 [English guide](docs/EXECUTION_GUIDE.md#install-and-configure)。0.1.7 及更早版本须先手动安装本版，之后可使用[确认后更新](docs/RUNTIME_UPDATES.zh-CN.md)。后文保留早期执行源码包说明。默认视觉组合输入需要 Decision auto；无 Decision 时使用显式原生组合输入或基础单步。 / Follow the linked execution guide for current setup. Install 0.1.8 manually from 0.1.7 or earlier to enable [confirmed updates](docs/RUNTIME_UPDATES.md). The sections below retain earlier execution source-package instructions. Default visual sequences require Decision auto; explicit native sequences and basic actions remain available without it.
 
 **Execution 0.1.6 / 执行版 0.1.6:** API/Agent setup recommends Python 3.12; local-model setup below remains Python 3.11. / API／Agent 路线推荐 Python 3.12，下方本地模型路线仍用 3.11。 [English execution setup](docs/EXECUTION_GUIDE.md#install-and-configure) · [中文执行安装](docs/EXECUTION_GUIDE.zh-CN.md#安装与配置) · [Amadeus HTTP MCP 0.0.4](integrations/amadeus/agent-review-instant/README.zh-CN.md). Runtime and Amadeus use separate environments. / Runtime 与 Amadeus 环境分开。

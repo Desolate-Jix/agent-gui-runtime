@@ -8,6 +8,7 @@ from hashlib import sha256
 from pathlib import Path
 
 from app.desktop_review.external_mapping import canonical_json_bytes
+from app.core.artifact_paths import read_artifact_bytes
 from .binding import validate_function_memory_binding
 
 
@@ -159,7 +160,7 @@ def memory_grounding_rejection_verified(receipt, operation=None, *, command=None
                 or proof["identity_sha256"] != _digest(identity)
                 or proof["resolution_sha256"] != _digest(resolution)
                 or proof["capture_sha256"] != capture["sha256"]
-                or sha256(Path(capture["image_path"]).read_bytes()).hexdigest() != capture["sha256"]):
+                or sha256(read_artifact_bytes(capture["image_path"])).hexdigest() != capture["sha256"]):
             return False
         observed, response = receipt.get("observation"), receipt.get("response")
         return (isinstance(observed, dict) and observed.get("status") == "captured"

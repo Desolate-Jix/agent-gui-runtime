@@ -50,6 +50,10 @@ def scenario(monkeypatch):
         monkeypatch.setattr(reader, "_finite_children", lambda node: node.nodes)
         monkeypatch.setattr(reader, "WindowsNativeIdentityReader", lambda **kw: NS(read_identity=identity))
         monkeypatch.setattr(reader, "_same_element", lambda left, right: left is right)
+        # Top-level identity is now read through the native GA_ROOT boundary;
+        # the synthetic HWND must not reach the real desktop API.
+        from app.agent import windows_text_field_reader as text_reader
+        monkeypatch.setattr(text_reader, "_native_root_handle", lambda hwnd: {10: 10}.get(hwnd))
         coordinator = NS(_owner=NS(call=call), _windows=lambda: NS(get_bound_window=bound))
         return coordinator, clock
     return build
@@ -72,6 +76,15 @@ def test_empty_chromium_content_becomes_ready_without_replaying_input(scenario):
     assert ready["elapsed_ms"] == 100.0
     assert [s["document_count"] for s in ready["samples"]] == [0, 1]
     assert [s["match_count"] for s in ready["samples"]] == [0, 1]
+
+
+def test_unavailable_native_root_stops_before_any_content_sampling(scenario, monkeypatch):
+    from app.agent import windows_text_field_reader as text_reader
+    co, clock = scenario([root()])
+    monkeypatch.setattr(text_reader, "_native_root_handle", lambda hwnd: None)
+    with pytest.raises(reader.FormControlReadError, match="form_control_window_mismatch"):
+        read(co)
+    assert clock.reads == 1 and clock.waits == []
 
 
 def test_empty_chromium_content_budget_exhaustion_is_explicit(scenario):

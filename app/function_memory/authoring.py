@@ -15,6 +15,7 @@ import math
 from PIL import Image
 
 from app.core.json_snapshot import read_json_snapshot
+from app.core.artifact_paths import read_artifact_bytes, resolved_artifact_path
 from app.desktop_review.external_mapping import canonical_json_bytes
 from app.learning_memory.event_store import LearningEventStore
 from app.learning_memory.image_verification import _pixels, validate_image_check
@@ -47,10 +48,10 @@ def _image(session, frame):
     if type(source) is not str or not source:
         raise ValueError("function_memory_original_frame_missing")
     path = Path(source)
-    path = (path if path.is_absolute() else session / path).resolve()
-    if not path.is_relative_to(session):
+    path = resolved_artifact_path(path if path.is_absolute() else session / path)
+    if not path.is_relative_to(resolved_artifact_path(session)):
         raise ValueError("function_memory_original_frame_outside_session")
-    raw = path.read_bytes()
+    raw = read_artifact_bytes(path)
     if sha256(raw).hexdigest() != frame.get("sha256"):
         raise ValueError("function_memory_original_frame_changed")
     with Image.open(BytesIO(raw)) as image:
@@ -231,16 +232,16 @@ def inspect_runtime_step(session_dir, execution_request_id):
     if (type(execution_request_id) is not str
             or re.fullmatch(r"[a-z0-9][a-z0-9_-]{0,79}", execution_request_id) is None):
         raise ValueError("function_memory_step_candidate_request_invalid")
-    session = Path(session_dir).resolve()
+    session = resolved_artifact_path(session_dir)
     identity = execution_request_id
     receipt_path = session / "responses" / (identity + ".json")
-    if not receipt_path.resolve().is_relative_to(session):
+    if not resolved_artifact_path(receipt_path).is_relative_to(session):
         raise ValueError("function_memory_original_receipt_outside_session")
     response = read_json_snapshot(receipt_path)
     receipt_sha = content_hash(response)
     if (response.get("result") or {}).get("contract_version") == "agent_command.v1":
         terminal_path = session / "agent-commands" / (identity + ".json")
-        if not terminal_path.resolve().is_relative_to(session):
+        if not resolved_artifact_path(terminal_path).is_relative_to(session):
             raise ValueError("function_memory_original_receipt_outside_session")
     effective, terminal = resolve_execution_receipt(response, receipt_path, identity)
     source_id = "learning-" + content_hash([session.name, identity, receipt_sha])[:32]
@@ -266,7 +267,7 @@ def inspect_runtime_step(session_dir, execution_request_id):
         frame = event[view]
         _, size = _image(session, frame)
         path = Path(frame["image_path"])
-        path = (path if path.is_absolute() else session / path).resolve()
+        path = resolved_artifact_path(path if path.is_absolute() else session / path)
         frames[view] = {"image_path": str(path), "sha256": frame["sha256"],
                         "width": size[0], "height": size[1]}
     # A terminal may be published while inspection is reading its images. Do
@@ -292,15 +293,26 @@ def inspect_runtime_step(session_dir, execution_request_id):
         "source_fingerprint": fingerprint}
 
 
-def propose_step(session_dir, library_root, request, *, expected_source_fingerprint=None):
+def _automatic_anchor(action, target_box, before_raw, after_raw):
+    if action["kind"] != "click":
+        raise ValueError("function_memory_anchor_bbox_required_for_action")
+    from app.learning_memory.button_contexts import extract_button_contexts
+    selection = extract_button_contexts(before_raw, after_raw, target_bbox=target_box, limit=1)
+    if selection["status"] != "ready" or not selection["candidates"]:
+        raise ValueError("function_memory_no_stable_anchor_supply_anchor_bbox")
+    box = selection["candidates"][0]["bbox"]
+    return [box[key] for key in ("x", "y", "w", "h")]
+
+
+def propose_step(session_dir, library_root, request, *, expected_source_fingerprint=None, prepared_anchor=None):
     """Import a draft target/anchor and optional after-image verification rule.
 
     Boxes are integer [x, y, width, height] in the original capture. Supplied
     application must equal captured metadata. Inspection itself writes nothing.
     """
-    required = {"execution_request_id", "target_bbox", "anchor_bbox"}
+    required = {"execution_request_id", "target_bbox"}
     if (type(request) is not dict or not required <= set(request)
-            or set(request) - required - {"after_bbox", "application"}):
+            or set(request) - required - {"anchor_bbox", "after_bbox", "application"}):
         raise ValueError("function_memory_step_candidate_request_invalid")
     inspected = inspect_runtime_step(session_dir, request["execution_request_id"])
     if expected_source_fingerprint is not None:
@@ -317,7 +329,7 @@ def propose_step(session_dir, library_root, request, *, expected_source_fingerpr
     if "application" in request and request["application"] != application:
         raise ValueError("function_memory_captured_application_mismatch")
     return _build_candidate(session, library_root, request, identity=identity, event=event,
-        receipt_sha=receipt_sha, source_id=source_id, action=action, parameters=parameters,
+        receipt_sha=receipt_sha, source_id=source_id, action=action, parameters=parameters, prepared_anchor=prepared_anchor,
         application=application, source_window_identity=source_window_identity,
         source_factory=lambda record: _ReceiptSource(session, event, record, receipt_sha),
         source_details={"execution_request_id": identity, "receipt_sha256": receipt_sha,
@@ -329,12 +341,15 @@ def propose_step(session_dir, library_root, request, *, expected_source_fingerpr
 
 def _build_candidate(session, library_root, request, *, identity, event, receipt_sha,
                      source_id, action, parameters, application, source_window_identity,
-                     source_factory, source_details):
+                     source_factory, source_details, prepared_anchor=None):
     """Shared image authoring; callers retain their distinct original provenance."""
-    _, before_size = _image(session, event["before"])
+    before_raw, before_size = _image(session, event["before"])
     after_raw, after_size = _image(session, event["after"])
     target_box = _box(request["target_bbox"], before_size, "target_bbox")
-    anchor_box = _box(request["anchor_bbox"], before_size, "anchor_bbox")
+    automatic = "anchor_bbox" not in request
+    if automatic and prepared_anchor is None:
+        prepared_anchor = _automatic_anchor(action, target_box, before_raw, after_raw)
+    anchor_box = _box(prepared_anchor if automatic else request["anchor_bbox"], before_size, "anchor_bbox")
     _distinct_target_anchor(target_box, anchor_box)
     check = None
     if "after_bbox" in request:
@@ -344,6 +359,8 @@ def _build_candidate(session, library_root, request, *, identity, event, receipt
             "template_bbox": box, "search_roi": box, "threshold": .95})
         _pixels(after_raw, check)
     candidate_key = [session.name, identity, receipt_sha, target_box, anchor_box, request.get("after_bbox"), action]
+    if automatic:
+        candidate_key.append("automatic_visual_context.v1")
     if "projection_version" in event:
         candidate_key.append({"source_projection": event["projection_version"]})
     candidate_sha = content_hash(candidate_key)
@@ -359,6 +376,8 @@ def _build_candidate(session, library_root, request, *, identity, event, receipt
     regions = [{"region_id": name, "bbox": box, "name": name, "kind": "control" if name == "target" else "image",
                 "meaning": "Draft " + name + " template candidate.", "recognition_text": ""}
                for name, box in (("target", target_box), ("anchor", anchor_box))]
+    if automatic:
+        regions[1]["meaning"] = "Context selected automatically from the original before and after screenshots."
     with MemoryWorkspace(library_root) as library:
         before = library.import_observation(source, source_id, identity, "before", regions=regions)
         if before["content"]["regions"] != regions:
@@ -386,6 +405,7 @@ def _build_candidate(session, library_root, request, *, identity, event, receipt
         "input_executed": False, "application": deepcopy(application), "parameters": parameters,
         "step": {"step_id": "step-" + candidate_sha[:16], "action": {**action, "target_memory": reference}, "verification": rule},
         "source": {**source_details,
+                   **({"automatic_anchor_bbox": deepcopy(anchor_box)} if automatic else {}),
                    "window_identity": source_window_identity,
                    "task_effect_verified": None, "annotation_verdict": "uncertain"},
         "before": before, "after": after, "templates": templates,

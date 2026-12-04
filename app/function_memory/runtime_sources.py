@@ -1,8 +1,8 @@
 """Read-only, text-free views of already completed local Runtime operations."""
 from copy import deepcopy
 from datetime import datetime, timezone
-from pathlib import Path
 import re
+from app.core.artifact_paths import artifact_io_path, resolved_artifact_path
 
 from app.learning_memory.receipt_adapter import ExecutionReceiptPending
 from .authoring import inspect_runtime_step
@@ -16,34 +16,35 @@ _HASH = re.compile(r"[a-f0-9]{64}\Z")
 def _session(data_root, session_id):
     if type(session_id) is not str or not _SESSION.fullmatch(session_id):
         raise ValueError("function_memory_runtime_session_invalid")
-    root = Path(data_root).resolve()
-    session = (root / session_id).resolve()
-    if session.parent != root or session.name != session_id or not session.is_dir():
+    root = resolved_artifact_path(data_root)
+    session = resolved_artifact_path(root / session_id)
+    if session.parent != root or session.name != session_id or not artifact_io_path(session).is_dir():
         raise ValueError("function_memory_runtime_session_invalid")
     return session
 
 
 def _responses(session):
     folder = session / "responses"
-    if folder.resolve() != folder:
+    if resolved_artifact_path(folder) != folder:
         raise ValueError("function_memory_runtime_responses_invalid")
-    return sorted(path for path in folder.glob("*.json")
-                  if _REQUEST.fullmatch(path.stem) and path.is_file())
+    return sorted(resolved_artifact_path(path) for path in artifact_io_path(folder).glob("*.json")
+                  if _REQUEST.fullmatch(path.stem) and artifact_io_path(path).is_file())
 
 
 def list_runtime_sessions(data_root):
     """List direct historical session directories; never attach or start a host."""
-    root = Path(data_root).resolve()
-    if not root.is_dir():
+    root = resolved_artifact_path(data_root)
+    if not artifact_io_path(root).is_dir():
         return []
     rows = []
-    for path in root.iterdir():
+    for path in artifact_io_path(root).iterdir():
         if not _SESSION.fullmatch(path.name):
             continue
         try:
             session = _session(root, path.name)
             responses = _responses(session)
-            modified = max([session.stat().st_mtime, *(p.lstat().st_mtime for p in responses)])
+            modified = max([artifact_io_path(session).stat().st_mtime,
+                            *(artifact_io_path(p).lstat().st_mtime for p in responses)])
         except (OSError, ValueError):
             continue
         rows.append({"session_id": path.name, "request_count": len(responses),
@@ -66,7 +67,7 @@ def _read(session, execution_request_id):
     path = session / "responses" / (execution_request_id + ".json")
     try:
         inspected = inspect_runtime_step(session, execution_request_id)
-        modified = datetime.fromtimestamp(path.stat().st_mtime, timezone.utc).isoformat()
+        modified = datetime.fromtimestamp(artifact_io_path(path).stat().st_mtime, timezone.utc).isoformat()
     except (OSError, ValueError, KeyError, TypeError, AttributeError) as error:
         return {"execution_request_id": execution_request_id, "status": "unavailable", "reason": _reason(error)}
     action = inspected["action"]
@@ -92,7 +93,7 @@ def list_runtime_sources(data_root, session_id):
     rows = []
     for path in _responses(session):
         try:
-            modified = datetime.fromtimestamp(path.lstat().st_mtime, timezone.utc).isoformat()
+            modified = datetime.fromtimestamp(artifact_io_path(path).lstat().st_mtime, timezone.utc).isoformat()
         except OSError:
             continue  # It vanished before this read-only inventory snapshot.
         row = _read(session, path.stem)

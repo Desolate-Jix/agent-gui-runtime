@@ -5,6 +5,7 @@ import os
 from pathlib import Path
 from threading import RLock
 from time import monotonic, sleep
+from app.core.artifact_paths import artifact_io_path, read_artifact_bytes, resolved_artifact_path
 
 from app.desktop_review.external_mapping import canonical_json_bytes
 from app.desktop_review.interface_content import InterfaceContentService, _origin_region, _content_binding
@@ -216,7 +217,7 @@ class MemoryWorkspace:
                 if head.get("logical_workflow_id") != identity:
                     raise ValueError("memory catalog identity mismatch")
                 version = graphs._revision_path(identity, head["content_sha256"])
-                raw = version.read_bytes()
+                raw = read_artifact_bytes(version)
                 if hashlib.sha256(raw).hexdigest() != head["snapshot_sha256"]:
                     raise ValueError("memory catalog graph file digest mismatch")
                 snapshot = read_json_snapshot(version)
@@ -271,12 +272,12 @@ class MemoryWorkspace:
             return NativeReviewFacade.detach_interface_from_workflow(self, **kwargs)
 
     def __init__(self, artifact_root):
-        self._artifact_root = Path(artifact_root).resolve()
+        self._artifact_root = resolved_artifact_path(artifact_root)
         self._workspace_root = self._artifact_root / "desktop-review"
         self._guard = RLock()
         self._closed = False
-        self._workspace_root.mkdir(parents=True, exist_ok=True)
-        self._lock_handle = (self._workspace_root / ".owner.lock").open("a+b")
+        artifact_io_path(self._workspace_root).mkdir(parents=True, exist_ok=True)
+        self._lock_handle = artifact_io_path(self._workspace_root / ".owner.lock").open("a+b")
         try:
             self._acquire_owner_lock()
         except Exception:
@@ -317,7 +318,7 @@ class MemoryWorkspace:
             frame = Path(event[view]["image_path"])
             if not frame.is_absolute():
                 frame = events.session / frame
-            raw = frame.read_bytes()
+            raw = read_artifact_bytes(frame)
             import hashlib
             if hashlib.sha256(raw).hexdigest() != source["screenshot_sha256"]:
                 raise ValueError("observation changed during import")
@@ -344,7 +345,7 @@ class MemoryWorkspace:
             # 新图必须明确提供新框；空列表表示清空，不能悄悄沿用旧坐标。
             regions = [_origin_region(item, request["recognition_text"]) for item in request["regions"]]
             frame = Path(event[request["view"]]["image_path"])
-            raw = (frame if frame.is_absolute() else events.session / frame).read_bytes()
+            raw = read_artifact_bytes(frame if frame.is_absolute() else events.session / frame)
             import hashlib
             if hashlib.sha256(raw).hexdigest() != source["screenshot_sha256"]:
                 raise ValueError("observation changed during adoption")

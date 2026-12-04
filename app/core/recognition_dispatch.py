@@ -5,6 +5,7 @@ import json
 from pathlib import Path
 
 from PIL import Image
+from app.core.artifact_paths import read_artifact_bytes, resolved_artifact_path
 
 
 def capture_visibility_point_check(capture, *, image_path, point, bound_handle, bound_rect):
@@ -42,8 +43,8 @@ def capture_visibility_point_check(capture, *, image_path, point, bound_handle, 
             raise ValueError('capture_visibility_source_invalid')
         source_regions.append(region)
     try:
-        source = Path(str(capture['image_path'])).resolve(strict=True)
-        if source != Path(str(image_path)).resolve(strict=True):
+        source = resolved_artifact_path(str(capture['image_path']), strict=True)
+        if source != resolved_artifact_path(str(image_path), strict=True):
             raise ValueError('capture_visibility_source_invalid')
     except (OSError, KeyError, TypeError) as error:
         raise ValueError('capture_visibility_source_invalid') from error
@@ -51,7 +52,7 @@ def capture_visibility_point_check(capture, *, image_path, point, bound_handle, 
             and region['y'] <= point['y'] < region['y'] + region['height'] for region in source_regions):
         return None
     try:
-        data = source.read_bytes()
+        data = read_artifact_bytes(source)
         with Image.open(BytesIO(data)) as image:
             if image.size != (size['width'], size['height']):
                 raise ValueError('capture_visibility_source_invalid')

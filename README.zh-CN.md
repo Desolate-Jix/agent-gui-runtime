@@ -28,7 +28,7 @@ Agent Review Instant 是面向 MCP Agent 的 Windows 桌面执行运行时。Age
 
 ## 让 Agent 记住常用操作
 
-从开始菜单打开 **Agent GUI Runtime Function Learning**，勾选 **自动学习并复用已完成的固定操作**，然后让 Agent 完成一次任务。Runtime 从成功点击和原始截图中识别可复用的控件，将它们保存在本机。下次在同一应用执行相同任务时，它用新截图定位并试运行，核验通过后启用该修订。你可以在工作台查看步骤和前后原图。
+将 Agent 连接到本机 Runtime，打开启动时显示的工作台链接，勾选 **自动学习并复用已完成的固定操作**，然后让 Agent 完成一次任务。平时查看或编辑功能，也可以从开始菜单打开工作台。Runtime 从成功点击和原始截图中识别可复用的控件，将它们保存在本机。下次在同一应用执行相同任务时，它用新截图定位并试运行，核验通过后启用该修订。你可以在工作台查看步骤和前后原图。
 
 例如给另一张表打开筛选，Agent 会先选择本次的数据，再复用菜单操作，最后检查新表的列标题。如果两个按钮长得很像，或看不清操作结果，Agent 可以查看原始证据。此前的 Excel 演示使用了预览版。[安装与使用](docs/releases/FUNCTION_LEARNING_0112.md#中文) · [Excel 实测记录](docs/verification/FUNCTION_LEARNING_PREVIEW_EXCEL_20261203.zh-CN.md)
 

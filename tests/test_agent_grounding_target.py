@@ -10,6 +10,7 @@ from app.core.agent_grounding_target import (
     AgentGroundingTarget, agent_grounding_scope, current_agent_grounding,
 )
 from app.core.local_recognition_policy import local_recognition_selection
+from app.core.artifact_paths import artifact_io_path
 
 
 @pytest.fixture
@@ -50,6 +51,25 @@ def test_adapter_plan_is_consumable_by_existing_geometry_selector(scene):
     assert selected["candidate_decisions"][0]["coordinate_source"] == "agent_visual"
     assert result["execution_path"]["local_model_used"] is False
     assert result["grounding_evidence"]["task_effect_verified"] is None
+
+
+def test_deep_capture_reference_preserves_region_freshness(scene):
+    state, _, im, root = scene
+    while len(str(root)) < 280:
+        root /= "capture-path-segment"
+    artifact_io_path(root).mkdir(parents=True)
+    source = root / "source.png"
+    data = artifact_io_path(state["capture"]["image_path"]).read_bytes()
+    artifact_io_path(source).write_bytes(data)
+    state["capture"]["image_path"] = str(source)
+    _, result = plan(scene, str(source))
+    assert result["grounding_evidence"]["region_changed_fraction"] == 0
+    current = root / "changed.png"
+    ImageDraw.Draw(im).rectangle((30, 40, 100, 70), fill="red")
+    with artifact_io_path(current).open("wb") as stream:
+        im.save(stream, format="PNG")
+    with pytest.raises(ValueError, match="target_region_changed"):
+        plan(scene, str(current))
 
 
 def test_changes_outside_target_patch_do_not_require_whole_screen_hash_match(scene):

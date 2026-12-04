@@ -6,6 +6,7 @@ from pathlib import Path
 import re
 
 from app.desktop_review.external_mapping import canonical_json_bytes
+from app.core.artifact_paths import read_artifact_bytes
 from app.desktop_review.workspace import _write_immutable
 from .target_recipe import _scope
 from .target_resolution import _frame_valid, _uia_snapshot
@@ -73,7 +74,7 @@ def validate_learning_observation(event, observation):
             or not (bbox["y"] <= point["y"] < bbox["y"] + bbox["h"])):
         raise ValueError("learning_observation_candidate_geometry_invalid")
     try:
-        raw = Path(frame["image_path"]).read_bytes()
+        raw = read_artifact_bytes(frame["image_path"])
     except OSError as error:
         raise ValueError("learning_observation_image_unavailable") from error
     if not raw.startswith(b"\x89PNG\r\n\x1a\n") or sha256(raw).hexdigest() != frame["sha256"]:
@@ -96,7 +97,7 @@ def archive_learning_observation(library, *, event: dict, observation: dict) -> 
     reference = learning_observation_reference(value)
     if event.get("target_observation", reference) != reference:
         raise ValueError("learning_observation_event_reference_changed")
-    raw = Path(value["frame"]["image_path"]).read_bytes()
+    raw = read_artifact_bytes(value["frame"]["image_path"])
     if sha256(raw).hexdigest() != value["frame"]["sha256"]:
         raise ValueError("learning_observation_image_changed_during_archive")
     image = _image_path(value["frame"]["sha256"])

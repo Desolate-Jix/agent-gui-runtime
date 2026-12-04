@@ -29,7 +29,8 @@ def check_dependencies():
         except (ImportError, OSError) as error:
             raise ValueError(
                 "Cannot load installed dependency " + name + ". Select the prepared Python with "
-                "AGENT_GUI_PREVIEW_PYTHON, or prepare .venv-agent using the quick start. "
+                "AGENT_GUI_PREVIEW_PYTHON (preview) or AGENT_GUI_PYTHON (installed), or prepare "
+                ".venv-agent using scripts/setup_function_learning.ps1 or the preview quick start. "
                 "No dependencies were installed by this launcher.") from error
 
 
@@ -57,6 +58,8 @@ def main(argv=None):
     parser.add_argument("--port", type=int, default=None,
                         help="Loopback port; agent defaults to 17675, editor chooses an available port")
     parser.add_argument("--token-env", default="AGENT_GUI_MCP_TOKEN")
+    parser.add_argument("--decision-profile", type=Path,
+                        help="Explicit Decision profile for agent-mode task plans")
     parser.add_argument("--allow-local-input", action="store_true",
                         help="Explicitly authorize local input for this shared Agent session")
     parser.add_argument("--check", action="store_true",
@@ -66,6 +69,16 @@ def main(argv=None):
     args = parser.parse_args(argv)
     if args.mode == "studio" and args.allow_local_input:
         parser.error("--allow-local-input requires --mode agent; editor connections ask for permission in the page")
+    if args.decision_profile is not None:
+        if args.mode != "agent":
+            parser.error("--decision-profile requires --mode agent")
+        if not args.decision_profile.is_absolute() or not args.decision_profile.is_file():
+            parser.error("--decision-profile must be an existing absolute JSON path")
+        from app.judgment.profile import load_decision_profile
+        try:
+            load_decision_profile(args.decision_profile)
+        except (ValueError, OSError):
+            parser.error("Invalid --decision-profile; check the Decision profile schema")
     if args.port is not None and not 0 <= args.port <= 65535:
         parser.error("--port must be in 0..65535")
     data = args.data_root.expanduser().resolve()
@@ -101,6 +114,8 @@ def main(argv=None):
                  "--recognition-source", "agent_current", "--learning-studio"]
     if args.allow_local_input:
         arguments.append("--allow-local-input")
+    if args.decision_profile is not None:
+        arguments.extend(["--decision-profile", str(args.decision_profile)])
     print("Agent input / Agent 输入: " + ("authorized for this session / 本轮已授权" if args.allow_local_input
           else "disabled; restart with --allow-local-input to authorize / 未授权"), flush=True)
     print("Use one Agent connection. Open the Learning Studio URL printed below; MCP is at that origin + /mcp.", flush=True)

@@ -25,6 +25,10 @@
 .language-picker select {
   width: auto;
 }
+.automation-choice { margin-top: 16px; padding-top: 14px; border-top: 1px solid var(--border); }
+.automation-choice label { display: flex; align-items: flex-start; gap: 9px; min-height: 32px; margin: 0; font-size: 13px; cursor: pointer; }
+.automation-choice input { width: 18px; min-height: 18px; flex-shrink: 0; margin-top: 2px; accent-color: var(--accent); }
+.automation-choice p { margin: 5px 0 0 27px; max-width: 840px; }
 @media (max-width: 560px) {
   .app-header { flex-wrap: wrap; }
   .header-status { width: 100%; justify-content: flex-start; }

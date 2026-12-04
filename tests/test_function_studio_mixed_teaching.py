@@ -111,6 +111,29 @@ def test_mixed_candidate_gets_real_suggestion_while_agent_and_rebound_rows_stay_
     assert len(calls) == 1 and len(host.commands) == (2 if entry == "stop" else 1)
 
 
+def test_mixed_automatic_suggestion_uses_extracted_context_and_preserves_manual_boxes(mixed_teaching_scene, monkeypatch):
+    studio, _, proposals = mixed_teaching_scene
+    extracted = []
+
+    def extract(before_png, after_png, **options):
+        extracted.append((before_png, after_png, options))
+        return {"status": "ready", "candidates": [{"bbox": {"x": 78, "y": 60, "w": 36, "h": 20}}]}
+
+    monkeypatch.setattr("app.function_memory.teaching_proposal.extract_button_contexts", extract)
+    record_mixed(mixed_teaching_scene, ("automatic", {}), ("manually-edited", {}))
+    edited = studio.draft["steps"][1]
+    edited["boxes"]["target_bbox"] = [145, 59, 30, 22]
+    edited["teaching_note"] = "用户已校正目标，参照仍待人工补齐"
+    preserved = deepcopy(edited)
+    studio._persist()
+    automatic, edited = action(studio, "stop_recording")["draft"]["steps"]
+    assert automatic["teaching"]["status"] == "suggested"
+    assert automatic["boxes"]["anchor_bbox"] == [78, 60, 36, 20]
+    assert edited == preserved
+    assert len(proposals) == len(extracted) == 1
+    assert extracted[0][2] == {"target_bbox": [144, 58, 32, 24], "limit": 3}
+
+
 @pytest.mark.parametrize("damage", ["modified_click", "missing_frame", "unsettled"])
 def test_mixed_non_replayable_observations_never_receive_automatic_boxes(mixed_teaching_scene, damage):
     studio, _, calls = mixed_teaching_scene

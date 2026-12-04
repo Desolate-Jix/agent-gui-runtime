@@ -8,6 +8,7 @@ from types import SimpleNamespace
 import pytest
 
 from app.core.json_snapshot import read_json_snapshot, write_json_snapshot
+from app.core.artifact_paths import artifact_io_path
 from app.execution.task_plan_admission import TaskPlanRuntime
 from app.execution.task_plan_backend import _digest
 from app.function_memory.service import FunctionMemoryService
@@ -16,6 +17,25 @@ from tests.test_function_memory_verification import complete_memory_original, me
 from tests.test_image_verification import sample
 from tests.test_task_plan_runner import TARGET
 from tests.test_function_memory_authoring import original as authoring_original
+
+
+def test_deep_trial_references_bind_original_data_and_session(tmp_path):
+    session = tmp_path / "run"
+    while len(str(session)) < 280:
+        session /= "long-training-session"
+    artifact_io_path(session).mkdir(parents=True)
+    original = session / "original.png"
+    raw = b"recorded evidence"
+    artifact_io_path(original).write_bytes(raw)
+    host = SimpleNamespace(data_root=tmp_path, session=artifact_io_path(session))
+    manager = FunctionMemoryService(host)
+    assert manager._session_directory() == session
+    reference = {"path": original.name, "sha256": sha256(raw).hexdigest()}
+    assert manager._evidence(session, [reference]) == {original}
+    with pytest.raises(ValueError, match="outside_session"):
+        manager._evidence(session, [{**reference, "path": "../original.png"}])
+    with pytest.raises(ValueError, match="evidence_changed"):
+        manager._evidence(session, [{**reference, "sha256": "0" * 64}])
 
 
 def definition(check, *, count=1, independent_completion=False):

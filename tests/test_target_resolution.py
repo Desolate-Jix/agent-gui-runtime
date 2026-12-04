@@ -98,7 +98,8 @@ def test_template_anchor_and_target_must_be_distinct(prepared, monkeypatch):
     target_id = "template-" + "b" * 64
     prepared["scope"]["anchors"] = [{"kind": "template", "template_id": anchor_id}]
     prepared["strategies"] = [{"kind": "template", "template_id": target_id}]
-    def matched(library, request, path, evidence):
+    def matched(library, request, path, evidence, *, require_recorded_viewport):
+        assert require_recorded_viewport is True
         x = 10 if request["template_id"] == anchor_id else 100
         return {"status": "matched", "label": "锚点" if x == 10 else "打开",
                 "candidate": {"bbox": {"x": x, "y": 30, "w": 20, "h": 20}, "score": 0.98}}

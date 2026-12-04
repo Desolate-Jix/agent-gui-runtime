@@ -28,6 +28,26 @@ def test_server_schema_builds(session):
     assert build_server(session).name == "agent-review-instant"
 
 
+def test_result_projects_checked_learning_status_without_rewriting_original_receipt(session):
+    from app.instant_receipt import compact_receipt
+    receipt = {"status": "returned", "function_learning_enabled": False,
+               "automatic_learning": {"enabled": True, "scope": "standalone_step", "status": "pending"},
+               "command": {"kind": "step", "operation": "execute_recognition_plan"},
+               "result": {"phase": "returned"}}
+    path = session.session / "responses" / "first-click.json"
+    write_json(path, receipt)
+    original = path.read_bytes()
+    outcome = {"status": "saved_for_trial", "memory_id": "auto-step-example"}
+    write_json(session.session / "report.json", {"phase": "ready", "function_learning_enabled": True,
+               "automatic_function_memory": {"first-click": outcome, "another-click": {"status": "unrelated"}}})
+    assert session.status()["function_learning_enabled"] is True
+    assert compact_receipt(session.result("first-click"))["automatic_learning"] == {
+        "enabled": True, "scope": "standalone_step", **outcome}
+    write_json(session.session / "report.json", {"automatic_function_memory": []})
+    assert session.result("first-click")["automatic_learning"]["status"] == "pending"
+    assert path.read_bytes() == original
+
+
 @pytest.mark.parametrize("allow_input,missing_model,code", [
     (True, True, "model_directory_unavailable"),
     (False, False, "local_input_not_enabled"),

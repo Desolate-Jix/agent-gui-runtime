@@ -23,6 +23,7 @@ except Exception as exc:  # pragma: no cover - depends on runtime platform/envir
 
 from app.core.window_manager import window_manager
 from app.core.runtime_artifacts import SCREENSHOTS_DIR, build_screenshot_path
+from app.core.artifact_paths import artifact_io_path, resolved_artifact_path
 from app.runtime_activity import feedback
 
 
@@ -193,16 +194,15 @@ class ScreenshotService:
                 purpose=purpose,
                 roi=capture_rect["roi"],
                 name_hint=name_hint,
+                directory=self._capture_dir if self._capture_dir != SCREENSHOTS_DIR else None,
             )
-            output_path = (
-                generated_path
-                if self._capture_dir == SCREENSHOTS_DIR
-                else self._capture_dir / generated_path.name
-            )
-            output_path.parent.mkdir(parents=True, exist_ok=True)
-            image_path = str(output_path.resolve())
+            output_path = generated_path
+            artifact_io_path(output_path.parent).mkdir(parents=True, exist_ok=True)
+            image_path = str(resolved_artifact_path(output_path))
             mark("output_path")
-            image.save(image_path, compress_level=3)
+            # A file handle avoids filename handling in Pillow's image plugins.
+            with artifact_io_path(output_path).open("xb") as stream:
+                image.save(stream, format="PNG", compress_level=3)
             # PIL 直接写文件以免增加一次整图缓冲复制，此段明确包含编码和写盘。
             mark("png_encode_and_write")
             logger.info("Saved screenshot to {}", image_path)
@@ -309,14 +309,23 @@ class ScreenshotService:
         }
 
     def _cleanup_old_captures(self, capture_dir: Path | None = None) -> None:
-        resolved_capture_dir = capture_dir or self._capture_dir
+        resolved_capture_dir = artifact_io_path(capture_dir or self._capture_dir)
         protected = _benchmark_protected_screenshot_paths(resolved_capture_dir)
-        captures = sorted(
-            (path for path in resolved_capture_dir.glob("*.png") if path.resolve() not in protected),
-            key=lambda path: path.stat().st_mtime,
-            reverse=True,
-        )
-        for stale in captures[self._capture_keep_limit:]:
+        captures = []
+        try:
+            for path in resolved_capture_dir.glob("*.png"):
+                try:
+                    # glob on a short directory still yields ordinary paths to
+                    # long legacy names. Convert each child before every I/O.
+                    path = artifact_io_path(path)
+                    if resolved_artifact_path(path) not in protected:
+                        captures.append((path.stat().st_mtime, path))
+                except OSError as exc:
+                    logger.warning("Failed to inspect old capture {}: {}", path, exc)
+        except OSError as exc:
+            logger.warning("Failed to enumerate old captures in {}: {}", resolved_capture_dir, exc)
+            return
+        for _, stale in sorted(captures, key=lambda item: item[0], reverse=True)[self._capture_keep_limit:]:
             try:
                 stale.unlink()
                 logger.info("Removed old capture {}", stale)
@@ -342,7 +351,7 @@ screenshot_service = ScreenshotService()
 def _benchmark_protected_screenshot_paths(capture_dir: Path) -> set[Path]:
     artifact_dir = capture_dir.parent
     project_root = artifact_dir.parent
-    benchmark_dir = artifact_dir / "benchmarks"
+    benchmark_dir = artifact_io_path(artifact_dir / "benchmarks")
     protected: set[Path] = set()
     if not benchmark_dir.exists():
         return protected
@@ -361,11 +370,11 @@ def _benchmark_protected_screenshot_paths(capture_dir: Path) -> set[Path]:
         candidate = Path(value)
         if not candidate.is_absolute():
             candidate = project_root / candidate
-        protected.add(candidate.resolve())
+        protected.add(resolved_artifact_path(candidate))
 
     for manifest_path in benchmark_dir.glob("*.json"):
         try:
-            collect(json.loads(manifest_path.read_text(encoding="utf-8-sig")))
+            collect(json.loads(artifact_io_path(manifest_path).read_text(encoding="utf-8-sig")))
         except (OSError, json.JSONDecodeError) as exc:
             logger.warning("Failed to read benchmark screenshot references from {}: {}", manifest_path, exc)
     return protected

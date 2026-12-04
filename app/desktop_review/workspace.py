@@ -8,10 +8,10 @@ import hashlib
 import json
 import os
 from pathlib import Path
-import tempfile
 from threading import RLock
 from typing import Any
 from uuid import uuid4
+from app.core.artifact_paths import artifact_io_path, read_artifact_bytes, resolved_artifact_path
 from .observation_timing import observation_span, timed_observation
 
 from app.learn.interface_workflow_review import (
@@ -47,12 +47,12 @@ class NativeReviewFacade:
             raise ValueError("reviewer_token is required")
         self._service = inbox_service
         self._reviewer_token = reviewer_token
-        self._artifact_root = Path(artifact_root).resolve()
+        self._artifact_root = resolved_artifact_path(artifact_root)
         self._workspace_root = self._artifact_root / "desktop-review"
         self._guard = RLock()
         self._closed = False
-        self._workspace_root.mkdir(parents=True, exist_ok=True)
-        self._lock_handle = (self._workspace_root / ".owner.lock").open("a+b")
+        artifact_io_path(self._workspace_root).mkdir(parents=True, exist_ok=True)
+        self._lock_handle = artifact_io_path(self._workspace_root / ".owner.lock").open("a+b")
         try:
             self._acquire_owner_lock()
         except Exception:
@@ -1050,8 +1050,8 @@ class NativeReviewFacade:
         if not isinstance(value, str) or not value.strip():
             raise DesktopReviewError(f"{label}引用无效")
         path = Path(value)
-        target = path.resolve() if path.is_absolute() else (self._artifact_root / path).resolve()
-        if not _inside(self._artifact_root, target) or not target.is_file():
+        target = resolved_artifact_path(path if path.is_absolute() else self._artifact_root / path)
+        if not _inside(self._artifact_root, target) or not artifact_io_path(target).is_file():
             raise DesktopReviewError(f"{label}缺失或越出工作区")
         return target
 
@@ -1228,9 +1228,9 @@ def _validate_snapshot(value: Any, *, existing_png_sha256: frozenset[str] = froz
 
 
 def _write_immutable(path: Path, payload: bytes) -> None:
-    if path.exists():
+    if artifact_io_path(path).exists():
         try:
-            existing = path.read_bytes()
+            existing = read_artifact_bytes(path)
         except OSError as error:
             raise DesktopReviewError("不可变审核文件无法读取") from error
         if existing != payload:
@@ -1240,23 +1240,21 @@ def _write_immutable(path: Path, payload: bytes) -> None:
 
 
 def _atomic_write_bytes(path: Path, payload: bytes) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
+    artifact_io_path(path.parent).mkdir(parents=True, exist_ok=True)
     temporary_path: Path | None = None
     try:
-        descriptor, name = tempfile.mkstemp(
-            prefix=f".{path.name}.", suffix=".tmp", dir=path.parent
-        )
-        temporary_path = Path(name)
-        with os.fdopen(descriptor, "wb") as handle:
+        candidate = path.with_name(f".{uuid4().hex}.tmp")
+        with artifact_io_path(candidate).open("xb") as handle:
+            temporary_path = candidate
             handle.write(payload)
             handle.flush()
             os.fsync(handle.fileno())
-        os.replace(temporary_path, path)
+        os.replace(artifact_io_path(temporary_path), artifact_io_path(path))
     except OSError:
         raise
     finally:
-        if temporary_path is not None and temporary_path.exists():
-            temporary_path.unlink(missing_ok=True)
+        if temporary_path is not None:
+            artifact_io_path(temporary_path).unlink(missing_ok=True)
 
 
 def _required_text(value: Any, name: str) -> str:
@@ -1268,7 +1266,7 @@ def _required_text(value: Any, name: str) -> str:
 
 def _inside(root: Path, target: Path) -> bool:
     try:
-        target.resolve().relative_to(root.resolve())
+        resolved_artifact_path(target).relative_to(resolved_artifact_path(root))
         return True
     except ValueError:
         return False

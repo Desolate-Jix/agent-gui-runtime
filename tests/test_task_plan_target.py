@@ -295,14 +295,12 @@ def test_no_target_clears_forged_capture_without_reading_live_desktop():
 
 @pytest.mark.parametrize("defect", [None, "capture_window", "capture_pid", "capture_geometry",
     "uia_window", "uia_pid", "uia_viewport", "uia_truncated", "uia_provider", "dispatch_capture", "visual_substitute"])
-def test_gated_action_rebuilds_capture_and_rejects_drift_before_any_input(current_frame, monkeypatch, defect):
+def test_visual_target_hint_keeps_fresh_capture_gates_without_native_substitution(current_frame, monkeypatch, defect):
     from types import SimpleNamespace
     from app.api import action, vision
     from app.api.models.request import ExecuteRecognitionPlanRequest
     from app.core.local_input_policy import _local_operator_input_scope
-    from app.agent import windows_control_hit_reader as hit_reader, windows_text_field_reader as field_reader
     from app.operation.screen_reading.uia_provider import pinned_uia_snapshot
-    from modules.ocr.contracts import OCRResult
     capture, snapshot = current_frame
     identity = {"contract_version": "windows_native_identity_observation_v1", "provider": "windows_native_identity",
         "status": "observed", "target_window_handle": 11, "process_id": 22,
@@ -310,16 +308,6 @@ def test_gated_action_rebuilds_capture_and_rejects_drift_before_any_input(curren
     bound = SimpleNamespace(handle=11, process_id=22, title="Fixture", process_name="editor.exe",
         rect=SimpleNamespace(left=100, top=200, right=1000, bottom=800))
     manager = SimpleNamespace(get_bound_window=lambda: bound)
-    root = SimpleNamespace(element_info=SimpleNamespace(handle=11, process_id=22))
-    hit = SimpleNamespace(element_info=SimpleNamespace(handle=0, process_id=22,
-        element=SimpleNamespace(CurrentProcessId=22), name="Find", control_type="Button",
-        runtime_id=list(snapshot["controls"][0]["runtime_id"]),
-        rectangle=SimpleNamespace(left=140, top=280, right=260, bottom=320)),
-        parent=lambda: root, is_visible=lambda: True, is_enabled=lambda: True)
-    monkeypatch.setattr(hit_reader, "_desktop_factory", lambda **kw: SimpleNamespace(from_point=lambda x, y: hit))
-    monkeypatch.setattr(hit_reader, "WindowsNativeIdentityReader", lambda **kw:
-        SimpleNamespace(read_identity=lambda handle: deepcopy(identity)))
-    monkeypatch.setattr(field_reader, "_native_root_handle", lambda handle: 11 if handle == 11 else None)
     monkeypatch.setattr(action, "window_manager", manager)
     def fresh_capture(**kwargs):
         if defect == "capture_window": bound.handle = 99
@@ -338,14 +326,20 @@ def test_gated_action_rebuilds_capture_and_rejects_drift_before_any_input(curren
             control("find", "Find", "Button", (40, 80, 120, 40), ancestors=("row",))]
         declared_target = {"name": "Delete draft", "control_type": "Button",
             "container": {"name": "Safe row", "control_type": "Pane"}}
-    monkeypatch.setattr(vision.VisionProviderFactory, "load_config", lambda: {"vision": {"mode": "local_grounding"}})
+    monkeypatch.setattr(vision.VisionProviderFactory, "load_config", lambda: {"vision": {
+        "mode": "local_grounding", "local_grounding": {"model_name": "isolated-vista",
+            "endpoint": "http://unused.invalid", "output_contract": "vista_point_v1"}}})
     monkeypatch.setattr(vision.VisionProviderFactory, "create", lambda **kwargs: object())
-    monkeypatch.setattr(vision, "_selected_local_vision_config", lambda *args: {"model_name": "isolated"})
-    monkeypatch.setattr(vision, "_uses_vista_point_grounding", lambda config: True)
-    monkeypatch.setattr(vision, "_call_vista_point_prompt", lambda **kw:
-        {"point": {"x": 100, "y": 100}, "provider": "isolated-model-boundary"}
-        if defect == "visual_substitute" else pytest.fail("native match must not call model"))
-    monkeypatch.setattr(vision.ocr_service, "scan_image", lambda path: OCRResult(image_path=str(path), matches=[]))
+    model_calls = []
+    def endpoint(_provider, image_path, prompt, **kwargs):
+        model_calls.append(prompt)
+        raw = ('{"status":"ambiguous","point":{"x":100,"y":100,"coordinate_space":"pixel"}}'
+               if defect == "visual_substitute" else
+               '{"point":{"x":100,"y":100,"coordinate_space":"pixel"}}')
+        return {"choices": [{"message": {"content": raw}}]}
+    monkeypatch.setattr(vision.LocalVisionProvider, "_call_openai_compatible_endpoint", endpoint)
+    monkeypatch.setattr(vision.ocr_service, "scan_image", lambda *_:
+        pytest.fail("normal visual execution must not replace model evidence with OCR"))
     seen = []
     def recognize(request):
         seen.append(deepcopy(request.metadata))
@@ -359,23 +353,32 @@ def test_gated_action_rebuilds_capture_and_rejects_drift_before_any_input(curren
     monkeypatch.setattr(action, "_render_recognition_plan_overlay_for_execution", lambda p: None)
     request = ExecuteRecognitionPlanRequest(goal="Click the button" if defect == "visual_substitute" else "Click the Find button", enable_post_click_verification=False,
         max_execution_attempts=1, auto_observe_learning_artifacts=False,
-        metadata={"task_plan_target": declared_target, "task_plan_capture": {"sha256": "forged", "source": "agent",
+        metadata={"task_plan_target": declared_target, "vista_direct_grounding": {"max_edge": 0},
+            "task_plan_capture": {"sha256": "forged", "source": "agent",
             "capture_id": "forged", "window_identity": {"handle": 99, "process_id": 99}}},
         write_policy={"path_graph": False, "element_memory": False, "trace": False})
     with _local_operator_input_scope(manager=manager, identity_reader=SimpleNamespace(read_identity=lambda handle: deepcopy(identity)),
             identity=identity, window_rect=(100, 200, 1000, 800), enabled=lambda: True), pinned_uia_snapshot(snapshot):
         response = action.execute_recognition_plan(request)
-    if defect is None:
+    if defect is None or defect.startswith("uia_"):
         assert response.success, response
         assert clicks == [(100, 100)]
         result = response.data["result"]
-        assert result["task_plan_capture_check"]["source"] == "windows_uia"
+        assert result["direct_visual_capture_check"]["source"] == "direct_visual"
+        assert "task_plan_capture_check" not in result
     else:
         assert not response.success, response
         assert clicks == []
     if seen:
-        trusted = seen[0]["task_plan_capture"]
+        assert seen[0]["execution_grounding"] == "direct_visual"
+        assert seen[0]["visual_target"] == declared_target
+        assert "task_plan_target" not in seen[0] and "task_plan_capture" not in seen[0]
+        trusted = seen[0]["direct_visual_capture"]
         assert trusted["sha256"] == capture["sha256"]
         assert trusted["capture_id"] == capture["capture_id"]
-        assert trusted["window_identity"] == {"handle": 11, "process_id": 22, "process_create_time": 123.0}
+        assert trusted["window_identity"] == {"handle": 11, "process_id": 22}
         assert "source" not in trusted
+        assert len(model_calls) == 1
+        assert declared_target["name"] in model_calls[0]
+    else:
+        assert model_calls == []

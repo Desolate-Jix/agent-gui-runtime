@@ -2,7 +2,6 @@
 from copy import deepcopy
 from hashlib import sha256
 import math
-from pathlib import Path
 import re
 from threading import RLock
 import time
@@ -10,6 +9,7 @@ import time
 from PIL import Image
 
 from app.core.json_snapshot import read_json_snapshot, write_json_snapshot
+from app.core.artifact_paths import artifact_io_path, read_artifact_bytes, resolved_artifact_path
 from .grounding_contract import validate_grounding_result
 from .recognition_source import resolve_recognition_route
 
@@ -31,7 +31,7 @@ class GroundingHandoffStore:
             raise ValueError("owner_id must be non-empty")
         if type(ttl_seconds) not in (int, float) or not math.isfinite(ttl_seconds) or ttl_seconds <= 0:
             raise ValueError("ttl_seconds must be finite and positive")
-        self.session_root = Path(session_root).resolve()
+        self.session_root = resolved_artifact_path(session_root)
         self.owner_id = owner_id
         self._clock = clock
         self._ttl = ttl_seconds
@@ -39,7 +39,7 @@ class GroundingHandoffStore:
     def _path(self, request_id):
         if not isinstance(request_id, str) or not re.fullmatch(r"[a-z0-9][a-z0-9_-]{0,79}", request_id):
             raise GroundingHandoffError("request_id_invalid")
-        path = (self.session_root / "grounding" / (request_id + ".json")).resolve()
+        path = resolved_artifact_path(self.session_root / "grounding" / (request_id + ".json"))
         if not path.is_relative_to(self.session_root):
             raise GroundingHandoffError("request_path_invalid")
         return path
@@ -47,7 +47,7 @@ class GroundingHandoffStore:
     def _capture(self, capture):
         if not isinstance(capture, dict) or not isinstance(capture.get("image_path"), str):
             raise GroundingHandoffError("capture_invalid")
-        path = Path(capture["image_path"]).resolve()
+        path = resolved_artifact_path(capture["image_path"])
         if not path.is_relative_to(self.session_root):
             raise GroundingHandoffError("capture_outside_session")
         if not isinstance(capture.get("capture_id"), str) or not capture["capture_id"].strip():
@@ -59,7 +59,7 @@ class GroundingHandoffStore:
                 or not math.isfinite(identity["process_create_time"]) or identity["process_create_time"] <= 0):
             raise GroundingHandoffError("capture_identity_invalid")
         try:
-            data = path.read_bytes()
+            data = read_artifact_bytes(path)
         except OSError:
             raise GroundingHandoffError("capture_unavailable") from None
         if sha256(data).hexdigest() != capture.get("sha256"):
@@ -83,7 +83,7 @@ class GroundingHandoffStore:
 
     def _read(self, request_id):
         path = self._path(request_id)
-        if not path.is_file():
+        if not artifact_io_path(path).is_file():
             raise GroundingHandoffError("request_unknown")
         state = read_json_snapshot(path)
         if state.get("owner_id") != self.owner_id:
@@ -102,14 +102,14 @@ class GroundingHandoffStore:
             path = self._path(request_id)
             if not isinstance(goal, str) or not goal.strip() or len(goal) > 4096:
                 raise GroundingHandoffError("goal_invalid")
-            if path.exists():
+            if artifact_io_path(path).exists():
                 previous = self._read(request_id)
                 frozen = previous["capture"]
                 if (not isinstance(capture, dict)
                         or not isinstance(capture.get("image_path"), str)
                         or any(capture.get(key) != frozen[key] for key in
                                ("capture_id", "sha256", "window_identity"))
-                        or str(Path(capture["image_path"]).resolve()) != frozen["image_path"]
+                        or str(resolved_artifact_path(capture["image_path"])) != frozen["image_path"]
                         or capture.get("image_size", frozen["image_size"]) != frozen["image_size"]
                         or previous["goal"] != goal or previous["configuration"] != configuration.model_dump()):
                     raise GroundingHandoffError("request_conflict")
@@ -126,7 +126,7 @@ class GroundingHandoffStore:
                      "expires_at": self._clock() + self._ttl, "input_dispatched": False,
                      "requires_live_revalidation": True,
                      "next_action": "inspect_image_and_submit_grounding"}
-            path.parent.mkdir(parents=True, exist_ok=True)
+            artifact_io_path(path.parent).mkdir(parents=True, exist_ok=True)
             write_json_snapshot(path, state)
             return deepcopy(state)
 

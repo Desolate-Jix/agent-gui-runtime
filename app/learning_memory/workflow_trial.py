@@ -9,6 +9,7 @@ import re
 
 from app.desktop_review.external_mapping import canonical_json_bytes
 from app.desktop_review.workspace import _atomic_write_bytes
+from app.core.artifact_paths import artifact_io_path, read_artifact_bytes, resolved_artifact_path
 from .receipt_adapter import ExecutionReceiptPending, resolve_execution_receipt
 from .workflow_program import WorkflowProgramService, _id, _type, _reference, _variables
 from .workflow_execution_strategy import command_step, execution_strategy, validate_execution_strategy
@@ -19,7 +20,7 @@ _RUN = re.compile(r"trial-[0-9a-f]{64}\Z")
 
 def _read(path):
     try:
-        value = json.loads(path.read_text(encoding="utf-8-sig"))
+        value = json.loads(artifact_io_path(path).read_text(encoding="utf-8-sig"))
     except (OSError, ValueError) as error:
         raise ValueError("workflow_trial_file_invalid") from error
     if not isinstance(value, dict):
@@ -111,10 +112,10 @@ def _verified_observation(receipt, session):
     if not isinstance(capture, dict) or not isinstance(capture.get("image_path"), str) or not isinstance(capture.get("sha256"), str):
         raise ValueError("workflow_trial_read_observation_missing")
     path = Path(capture["image_path"])
-    path = (path if path.is_absolute() else session / path).resolve()
-    if not path.is_relative_to(session) or not path.is_file():
+    path = resolved_artifact_path(path if path.is_absolute() else session / path)
+    if not path.is_relative_to(resolved_artifact_path(session)) or not artifact_io_path(path).is_file():
         raise ValueError("workflow_trial_read_observation_invalid")
-    raw = path.read_bytes()
+    raw = read_artifact_bytes(path)
     if not raw.startswith(b"\x89PNG\r\n\x1a\n") or hashlib.sha256(raw).hexdigest() != capture["sha256"]:
         raise ValueError("workflow_trial_read_observation_invalid")
     return {"sha256": capture["sha256"], "image_path": str(path), "capture_id": capture.get("capture_id")}
@@ -138,7 +139,7 @@ def _selection_context(state, step, command, execution_request_id):
 
 def _receipt_state(receipt, receipt_path, request_id, command, *, terminal_snapshot=None, expected_context=None):
     command_path = receipt_path.parent.parent / "commands" / (request_id + ".json")
-    if not command_path.is_file() or _read(command_path) != command:
+    if not artifact_io_path(command_path).is_file() or _read(command_path) != command:
         raise ValueError("workflow_trial_dispatched_command_mismatch")
     if receipt.get("command") != command:
         raise ValueError("workflow_trial_receipt_command_mismatch")
