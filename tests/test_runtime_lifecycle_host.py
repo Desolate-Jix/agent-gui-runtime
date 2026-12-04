@@ -1,6 +1,7 @@
 """Real maintained stdio/host lifecycle; no capture, model or desktop input."""
 import asyncio
 import gc
+import json
 import os
 from pathlib import Path
 
@@ -32,6 +33,22 @@ def test_real_stdio_host_blocks_update_until_verified_cleanup(tmp_path, monkeypa
             with pytest.raises(RuntimeBusyError):
                 with InstallationMaintenance(installed):
                     pass
+            for _ in range(2):
+                await client._stop_and_wait()
+                original = {path.relative_to(session): path.read_bytes() for path in session.rglob("*") if path.is_file()}
+                resources = json.loads((session / "session-resources.json").read_text(encoding="utf-8"))
+                assert resources["host_identity"]["pid"] > 0 and resources["runner_identity"]["pid"] > 0
+                await client._invoke("instant_start", {"new_session": True})
+                assert not _entry(installed, session).exists()
+                assert {path.relative_to(session): path.read_bytes() for path in session.rglob("*") if path.is_file()} == original
+                for _ in range(800):
+                    status = await client._invoke("instant_status", {})
+                    if status["phase"] == "ready":
+                        break
+                    await asyncio.sleep(.05)
+                assert status["phase"] == "ready" and status["host_alive"] is True
+                session = Path(status["session_directory"])
+                assert _entry(installed, session).is_file()
         assert client.status["cleanup_verified"] is True
         assert not _entry(installed, session).exists()
     asyncio.run(run())

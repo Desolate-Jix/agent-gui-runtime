@@ -329,6 +329,21 @@ def clear(root, session_path):
     return {**proof, "cleared": original is not None}
 
 
+def clear_registered(root, session_path):
+    """Settle this exact registered epoch before its owner forgets it.
+
+    Legacy sessions without an entry keep their existing admission behavior;
+    absence does not prove cleanup. A present, unreadable or malformed entry
+    must pass the original resource/input checks before it can be removed.
+    """
+    root, session = _canonical(root), _session(session_path)
+    try:
+        artifact_io_path(_entry(root, session)).lstat()
+    except FileNotFoundError:
+        return {"cleared": False, "evidence": "not_registered", "session_path": str(session)}
+    return clear(root, session)
+
+
 def assert_settled(root, *, clear_settled=False):
     """Verify all registered sessions; optional clearing requires maintenance ownership.
 

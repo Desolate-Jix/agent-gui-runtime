@@ -315,6 +315,16 @@ class InstantSession(InstantAttachmentTransport):
                     raise InstantStartError("previous_recording_not_resolved",
                         "Previous demonstration input facts or hook cleanup are not settled",
                         "Inspect the original function_recording state and event receipts; do not create another recording or replay unknown clicks.") from error
+                try:
+                    from app.runtime_task_ledger import clear_registered
+                    # A Windows venv launcher can outlive its inner runner,
+                    # so the runner cannot clear this registration on exit.
+                    # Verify both have stopped before forgetting this epoch.
+                    clear_registered(self.root, self.session)
+                except (OSError, ValueError) as error:
+                    raise InstantStartError("previous_session_not_settled",
+                        "Previous session input and resource evidence must settle before a new session",
+                        "Inspect the original session receipts and cleanup diagnostics; preserve the session and retry start only after settlement. Do not delete registrations or replay input.") from error
                 if self.log_file:
                     self.log_file.close()
                 self.session = None
