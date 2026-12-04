@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="900" height="440" viewBox="0 0 900 440" role="img" aria-labelledby="chart-title chart-desc" lang="zh-CN">
 <title id="chart-title">按版本发布日期累计下载量</title>
-<desc id="chart-desc">截至 2026-12-04，将各版本当前下载次数按 UTC 发布日期同日汇总后累加，合计 128。横轴并非下载发生日期。</desc>
+<desc id="chart-desc">截至 2026-12-04，将各版本当前下载次数按 UTC 发布日期同日汇总后累加，合计 130。横轴并非下载发生日期。</desc>
 <rect width="900" height="440" fill="#ffffff"/>
 <g font-family="Arial, Helvetica, sans-serif" fill="#111111">
 <text x="450" y="29" text-anchor="middle" font-size="22" font-weight="600">按版本发布日期累计下载量</text>
@@ -20,7 +20,7 @@
 <text x="465.75" y="389" text-anchor="middle" font-size="16">2026年11月</text>
 <line x1="833.25" y1="360" x2="833.25" y2="365" stroke="#111111" stroke-width="1"/>
 <text x="833.25" y="389" text-anchor="middle" font-size="16">2026年12月</text>
-<polyline id="series-downloads" points="86.00,360.00 220.75,354.30 257.50,287.80 355.50,272.60 367.75,247.90 392.25,223.20 404.50,206.10 416.75,128.20 527.00,116.80 870.00,116.80" fill="none" stroke="#f04426" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+<polyline id="series-downloads" points="86.00,360.00 220.75,354.30 257.50,287.80 355.50,272.60 367.75,247.90 392.25,223.20 404.50,206.10 416.75,128.20 527.00,116.80 870.00,113.00" fill="none" stroke="#f04426" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
 <text x="478.00" y="427" text-anchor="middle" font-size="18">版本发布日期</text>
 <text x="23" y="217.50" text-anchor="middle" font-size="18" transform="rotate(-90 23 217.50)">累计下载</text>
 </g>
