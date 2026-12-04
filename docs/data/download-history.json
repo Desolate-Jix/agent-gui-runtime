@@ -10,5 +10,137 @@
     "installer": 43,
     "update": 5,
     "extension": 56
+  },
+  {
+    "date": "2026-11-10",
+    "installer": 43,
+    "update": 5,
+    "extension": 56
+  },
+  {
+    "date": "2026-11-11",
+    "installer": 43,
+    "update": 5,
+    "extension": 59
+  },
+  {
+    "date": "2026-11-12",
+    "installer": 43,
+    "update": 5,
+    "extension": 59
+  },
+  {
+    "date": "2026-11-13",
+    "installer": 43,
+    "update": 5,
+    "extension": 59
+  },
+  {
+    "date": "2026-11-14",
+    "installer": 43,
+    "update": 6,
+    "extension": 59
+  },
+  {
+    "date": "2026-11-15",
+    "installer": 43,
+    "update": 6,
+    "extension": 59
+  },
+  {
+    "date": "2026-11-16",
+    "installer": 44,
+    "update": 6,
+    "extension": 60
+  },
+  {
+    "date": "2026-11-17",
+    "installer": 44,
+    "update": 6,
+    "extension": 60
+  },
+  {
+    "date": "2026-11-18",
+    "installer": 44,
+    "update": 6,
+    "extension": 61
+  },
+  {
+    "date": "2026-11-19",
+    "installer": 44,
+    "update": 6,
+    "extension": 61
+  },
+  {
+    "date": "2026-11-20",
+    "installer": 44,
+    "update": 6,
+    "extension": 62
+  },
+  {
+    "date": "2026-11-21",
+    "installer": 44,
+    "update": 6,
+    "extension": 62
+  },
+  {
+    "date": "2026-11-22",
+    "installer": 44,
+    "update": 6,
+    "extension": 62
+  },
+  {
+    "date": "2026-11-24",
+    "installer": 46,
+    "update": 8,
+    "extension": 62
+  },
+  {
+    "date": "2026-11-25",
+    "installer": 46,
+    "update": 8,
+    "extension": 62
+  },
+  {
+    "date": "2026-11-26",
+    "installer": 46,
+    "update": 8,
+    "extension": 62
+  },
+  {
+    "date": "2026-11-27",
+    "installer": 46,
+    "update": 8,
+    "extension": 63
+  },
+  {
+    "date": "2026-11-28",
+    "installer": 46,
+    "update": 8,
+    "extension": 63
+  },
+  {
+    "date": "2026-11-29",
+    "installer": 46,
+    "update": 8,
+    "extension": 63
+  },
+  {
+    "date": "2026-12-01",
+    "installer": 46,
+    "update": 8,
+    "extension": 63
+  },
+  {
+    "date": "2026-12-02",
+    "installer": 47,
+    "update": 8,
+    "extension": 64
+  },
+  {
+    "date": "2026-12-03",
+    "installer": 52,
+    "update": 8,
+    "extension": 67
   }
 ]
