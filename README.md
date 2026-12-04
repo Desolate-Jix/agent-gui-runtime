@@ -1,7 +1,3 @@
-**Function memory development branch.** An Agent learned filtering, chart insertion and sorting on 500 rows in English Excel, then reused the same revisions on 600 rows after each of three Runtime host restarts. [Excel acceptance results and timings (Chinese)](docs/verification/FUNCTION_LEARNING_PREVIEW_EXCEL_20261203.zh-CN.md) · [Earlier English Excel trial](docs/verification/ENGLISH_EXCEL_FUNCTION_MEMORY_20261202.md) · [Execution and learning workflows](docs/development/runtime-workflows/README.md).
-
-To try teaching a function with the local candidate ZIP, follow the [Function Learning quick start](docs/FUNCTION_LEARNING_PREVIEW.md). The installation instructions below cover execution **0.1.11** and Amadeus **extension 0.0.9**. [Execution release](docs/releases/EXECUTION_0111_20261028.md) · [Extension release](docs/releases/AMADEUS_CONNECTOR_009_20261106.md) · [Installation recovery](docs/RUNTIME_018_SETTLEMENT_RECOVERY.md).
-
 <div align="center">
 
 **English** · [简体中文](README.zh-CN.md)
@@ -13,12 +9,12 @@ To try teaching a function with the local candidate ZIP, follow the [Function Le
   </picture>
 </h1>
 
-**Execution 0.1.11 — verified execution, updates under your control.**
+**Runtime 0.1.12 · Learn reusable controls while working in Windows apps**
 
 Your image-capable Agent reads the target and result.<br>
 Runtime keeps original evidence, input gates and action receipts.
 
-**[Download execution 0.1.11](https://github.com/Desolate-Jix/agent-gui-runtime/releases/download/instant-v0.1.11/AgentGUIRuntimeExecution-Setup.exe)** · [Demos](#demos) · [Quick start](#quick-start) · [Architecture](#architecture) · [Evaluation](#evaluation)
+**[Download the Windows installer](https://github.com/Desolate-Jix/agent-gui-runtime/releases/download/instant-v0.1.12/AgentGUIRuntimeExecution-Setup.exe)** · [Use Function Learning](#function-learning) · [Demos](#demos) · [Quick start](#quick-start) · [Evaluation](#evaluation)
 
 **Retained API-route recovery:** After a target is rejected by both model checks before input, Main can inspect the bound screenshot, explicitly review it and separately continue the same job. Settled text-input review also remains available without retyping. [Acceptance and limits →](docs/verification/MAIN_PRE_ACTION_REVIEW_20261023.md)
 
@@ -27,6 +23,14 @@ Runtime keeps original evidence, input gates and action receipts.
 Agent Review Instant is a Windows computer-use runtime for MCP-compatible agents. Give it an explicit linear plan to navigate an application, click targets, replace text, press keys or scroll. It executes supported steps in one session and checks their results, reducing the need to return to the main agent after every successful action.
 
 Choose **Use the current Agent** to let your connected, image-capable agent locate targets and check results, or **Use an external model API** for Runtime-managed visual checks. Neither requires local model weights or a GPU. Local models and delegated vision remain advanced options.
+
+<a id="function-learning"></a>
+
+## Teach your agent a routine
+
+Open **Agent GUI Runtime Function Learning** from the Start menu and select **Automatically learn and reuse completed fixed actions**. Ask your agent to complete a task. Runtime uses the successful clicks and their screenshots to save reusable controls locally. On the next matching task in the same app, it locates the controls on a fresh screenshot and runs a trial. Passing the checks enables that revision for subsequent runs. You can inspect the steps and their original images in the workbench.
+
+For example, when filtering another worksheet, the agent selects the new data, reuses the menu actions and checks the new column headers. If two buttons look alike or the outcome is unclear, the agent can inspect the evidence. The earlier Excel demonstration used a preview build. [Setup and usage](docs/releases/FUNCTION_LEARNING_0112.md#english) · [Excel test record](docs/verification/FUNCTION_LEARNING_PREVIEW_EXCEL_20261203.zh-CN.md)
 
 <a id="demos"></a>
 
@@ -45,12 +49,6 @@ Turn 3,000 synthetic orders into a checked sales report: clean the data, calcula
 The preview uses selected excerpts at their original playback speed. The full video is an edited walkthrough, including a continuous 20-second 1× PivotTable segment; its duration is not an end-to-end speed benchmark.
 
 **Current-agent mode (introduced in 0.1.7):** `--current-agent` provides a persistent basic-click loop without a separate Runtime vision or Decision API. The hosting agent's service and quota still apply. Text input, keys, scrolling, task plans and administrator mode are outside this adapter's supported set. [Setup and capability matrix](docs/development/CURRENT_AGENT_MODE.md).
-
-## New in 0.1.11
-
-- **Release a proven never-started HTTP owner:** an initialized owner may be deleted with `cleanup_verified=false` only when lifecycle evidence proves no start attempt, attached resources or pending work. An initial-looking status alone is insufficient.
-- **Keep existing cleanup gates:** the `cleanup_verified=true` release path remains available. Any attempted start, active or unknown work, attached resources or unverified cleanup still requires the original cleanup path.
-- **Connector 0.0.8:** recommends Runtime 0.1.11 with unchanged connection settings, permissions, model policy and operator-only recovery. Exact regression, package and installed results belong to the [release validation record](docs/releases/EXECUTION_0111_20261028.md); no new speed or accuracy result is claimed.
 
 ## More desktop demos (0.1.4)
 
@@ -93,7 +91,7 @@ Navigate A → nested → Up → root → B → bundle.zip. [Full MP4](https://g
 
 You need **Windows x64, [uv](https://docs.astral.sh/uv/getting-started/installation/)** and Python: **3.12 recommended for API/Agent use** (existing 3.11 environments remain supported), or **3.11 for local models**. You also need an MCP-compatible agent. The installer includes source and setup scripts; first-time setup installs dependencies. Keys and model weights are not bundled.
 
-1. **[Download and install execution 0.1.11](https://github.com/Desolate-Jix/agent-gui-runtime/releases/tag/instant-v0.1.11).** See the [release record](docs/releases/EXECUTION_0111_20261028.md) for downloads, checksums and validation. Versions 0.1.7 and earlier require manual installation; affected 0.1.8/0.1.9 sessions need the [settlement procedure](docs/RUNTIME_018_SETTLEMENT_RECOVERY.md) first. Old evidence may remain insufficient; recovery of every session is not guaranteed.
+1. **[Download and install Runtime 0.1.12](https://github.com/Desolate-Jix/agent-gui-runtime/releases/tag/instant-v0.1.12).** Follow the [Function Learning setup](docs/releases/FUNCTION_LEARNING_0112.md#english). Versions 0.1.7 and earlier require manual installation; affected 0.1.8/0.1.9 sessions need the [settlement procedure](docs/RUNTIME_018_SETTLEMENT_RECOVERY.md) first. Old evidence may remain insufficient; recovery of every session is not guaranteed.
 2. **Choose a mode below.** For external Luna + Decision, copy the [vision profile](configs/vision-api-openai-luna.example.json) and [Decision profile](configs/decision-profile.visual-execution.example.json), then make `OPENAI_API_KEY` available to the MCP process. For current-agent clicks, use the 0.1.7 entry and declare the client's real image/vision capabilities.
 3. **Run setup and connect your agent.** Follow the [setup commands](docs/EXECUTION_GUIDE.md#install-and-configure), merge the generated `agent-review-instant` MCP entry into your client, and reconnect. Keep other server entries intact.
 
@@ -205,6 +203,12 @@ The [benchmark backup](https://github.com/Desolate-Jix/agent-gui-runtime-benchma
 
 <details>
 <summary>Release history</summary>
+
+## Previous release · 0.1.11
+
+- **Release a proven never-started HTTP owner:** an initialized owner may be deleted with `cleanup_verified=false` only when lifecycle evidence proves no start attempt, attached resources or pending work. An initial-looking status alone is insufficient.
+- **Keep existing cleanup gates:** the `cleanup_verified=true` release path remains available. Any attempted start, active or unknown work, attached resources or unverified cleanup still requires the original cleanup path.
+- **Connector 0.0.8:** recommends Runtime 0.1.11 with unchanged connection settings, permissions, model policy and operator-only recovery. Exact regression, package and installed results belong to the [release validation record](docs/releases/EXECUTION_0111_20261028.md); no new speed or accuracy result is claimed.
 
 ## Previous release: 0.1.10
 

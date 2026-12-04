@@ -1,6 +1,8 @@
-## 2026-11-12 实验功能记忆 / Experimental function memories
+## Runtime 0.1.12 · Function Learning
 
-以下仅适用于独立 `codex/function-memory-capabilities` 源码分支，不代表安装版已具备。使用 `instant_memory` 查询、生成候选、审核和编译，再把返回的 `start_command` 交给原 `instant_run`。详情见 [功能记忆 API](docs/development/FUNCTION_MEMORY_API.md)。
+在工作台勾选 **自动学习并复用已完成的固定操作** 后，正常提交操作或计划即可。Runtime 按原始回执保存可复用的按钮，用本轮截图和原任务的核验条件处理后续调用。读取原请求或计划状态中的 `automatic_learning`，区分已保存、试运行、启用和复用。需要人工编排或修改功能时，可通过 `instant_memory` 选择修订，再将编译得到的 `start_command` 交给 `instant_run`。[安装与使用](docs/releases/FUNCTION_LEARNING_0112.md#中文) · [功能记忆 API](docs/development/FUNCTION_MEMORY_API.md)
+
+With **Automatically learn and reuse completed fixed actions** enabled in the workbench, submit the usual click or task plan. Inspect `automatic_learning` on the original request or plan status to distinguish a saved function, a trial and an enabled reuse. For a manually composed function, select and compile the exact revision via `instant_memory`, then run its `start_command` through `instant_run`. [Setup and usage](docs/releases/FUNCTION_LEARNING_0112.md#english)
 
 用户在共享工作台示范完一个功能后，调用 `instant_teaching.get`（工具名 `instant_teaching`，请求为 `{"action":"get"}`）。将步骤与用户的功能目标对应，对有歧义的步骤用 `inspect` 看原始点击和前后图。把起始的数据选择整理成任务准备，把固定的软件操作整理成有名称的步骤；结果位置会随任务变化时，用 `result_instruction` 描述要从当前画面判断的效果。Agent 可以直接写入草稿，仅在原图和用户目标不足以区分两种意图时询问用户。操作约定见[工作台说明](docs/development/FUNCTION_LEARNING_STUDIO.md)。
 

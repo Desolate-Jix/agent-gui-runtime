@@ -1,6 +1,6 @@
-# 实验功能记忆 API
+# 功能记忆 API
 
-本文描述当前源码接口，不代表已发布版本或完整学习模式验收。原格式操作范围见 [Excel 实机实验报告](../verification/FUNCTION_MEMORY_EXCEL_LIVE_20261112.md)；v2 的三种选区图表验证见 [跨数据图表报告](../verification/FUNCTION_MEMORY_CHART_CAPABILITIES_20261112.md)，最新速度见 [同布局实机对照](../verification/FUNCTION_MEMORY_SPEED_LIVE_20261115.md)。旧学习工作台入口仍封存；功能记忆复用现有执行队列、窗口身份、输入授权、取消及原 Main 审核门禁。
+Runtime 0.1.12 将工作台的学习开关接入普通点击和任务计划。下文说明如何显式选择修订、编排固定步骤、检查原图和试运行。日常自动学习、安装方式和当前验证记录见[版本说明](../releases/FUNCTION_LEARNING_0112.md#中文)。历史 Excel 测试的布局和数据范围见 [Excel 实机实验报告](../verification/FUNCTION_MEMORY_EXCEL_LIVE_20261112.md)和[跨数据图表报告](../verification/FUNCTION_MEMORY_CHART_CAPABILITIES_20261112.md)。
 
 ## 功能边界：先准备，再复用，再核验
 
@@ -147,6 +147,8 @@ C = instant_memory(request={
 ```
 
 目标和锚点来自原前图；`after_bbox` 来自原后图。应选择能区分当前界面的稳定上下文锚点，避免将动态参数文字当成模板。目标框和锚点框完全相同时，在该候选落盘前拒绝；部分重叠但不同的框不因此被拒绝，实际组合仍需验证。`application` 可选，提供时必须与原绑定应用一致。原操作仅支持受支持的点击或已完成 `input_sequence`；原截图及回执缺失、篡改、窗口绑定不一致或纹理不足会拒绝生成候选。
+
+创建点击草稿时，可以省略 `anchor_bbox`。Runtime 会对比这次点击的前后原图，从目标附近选择独立、可区分且保持稳定的参照，并把实际像素框返回在 `source.automatic_anchor_bbox`。同样适用于 `propose_demonstration_step`、`propose_sequence` 和 `remember_sequence` 的点击步骤。参照随草稿修订固定，试运行和复用始终核对这处参照与目标的相对位置。如果返回 `function_memory_no_stable_anchor_supply_anchor_bbox`，可以从同一组原图手动指定参照再建草稿。已明确传入的参照继续使用原框。`input_sequence` 和编辑已有修订仍需显式提供参照框。
 
 `C` 返回 `step`、`application`、`parameters` 和原图／模板来源，状态为草稿。省略 `after_bbox` 时返回的 `unresolved_items` 包含 `completion_condition_required`；必须补上适当的结果及最终完成条件，不能把候选生成当成任务成功。
 

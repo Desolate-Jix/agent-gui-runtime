@@ -1,7 +1,3 @@
-**功能记忆开发分支。** Agent 在英文 Excel 的 500 行表上学会筛选、插入图表和排序，随后三次重启 Runtime 宿主，每次都在 600 行表上成功复用原修订。[本轮实测结果与耗时](docs/verification/FUNCTION_LEARNING_PREVIEW_EXCEL_20261203.zh-CN.md) · [此前的英文 Excel 实测](docs/verification/ENGLISH_EXCEL_FUNCTION_MEMORY_20261202.md) · [执行与学习流程图](docs/development/runtime-workflows/README.md)。
-
-用本地候选 ZIP 教 Agent 学会一个功能，可按[学习模式快速开始](docs/FUNCTION_LEARNING_PREVIEW.zh-CN.md)操作。下方安装说明适用于执行版 **0.1.11** 和 Amadeus **扩展 0.0.9**。[执行版更新说明](docs/releases/EXECUTION_0111_20261028.md) · [扩展更新说明](docs/releases/AMADEUS_CONNECTOR_009_20261106.md) · [安装恢复步骤](docs/RUNTIME_018_SETTLEMENT_RECOVERY.md)。
-
 <div align="center">
 
 [English](README.md) · **简体中文**
@@ -13,12 +9,12 @@
   </picture>
 </h1>
 
-**执行版 0.1.11 — 执行有核验，更新由你确认。**
+**Runtime 0.1.12 · 在 Windows 应用中边执行边学习**
 
 支持图像的 Agent 读取目标与结果。<br>
 Runtime 保留原始证据、输入门禁和动作回执。
 
-**[下载执行版 0.1.11](https://github.com/Desolate-Jix/agent-gui-runtime/releases/download/instant-v0.1.11/AgentGUIRuntimeExecution-Setup.exe)** · [实录演示](#demos) · [快速开始](#quick-start) · [运行架构](#architecture) · [实测表现](#evaluation)
+**[下载 Windows 安装器](https://github.com/Desolate-Jix/agent-gui-runtime/releases/download/instant-v0.1.12/AgentGUIRuntimeExecution-Setup.exe)** · [使用学习模式](#function-learning) · [实录演示](#demos) · [快速开始](#quick-start) · [实测表现](#evaluation)
 
 **保留的 API 路线恢复：** 点击前两层模型均未接受目标时，Main 可查看绑定截图、明确审核，再单独继续同一任务；已结算文字输入的审核续行也继续保留，不重复输入。[验收与限制 →](docs/verification/MAIN_PRE_ACTION_REVIEW_20261023.md)
 
@@ -27,6 +23,14 @@ Runtime 保留原始证据、输入门禁和动作回执。
 Agent Review Instant 是面向 MCP Agent 的 Windows 桌面执行运行时。Agent 给出一份明确的线性计划，它就可以在应用中导航、点击目标、替换文字、按键和滚动。受支持的步骤在同一会话中执行并核验结果，减少每次成功操作后都返回主 Agent 的等待。
 
 选择 **使用当前 Agent**，由已连接且支持图像的主 Agent 定位、核验；或选择 **使用外部模型 API**，由 Runtime 调用服务完成视觉核验。两者均不需要本地模型权重或 GPU。本地模型与委派识图保留为高级选项。
+
+<a id="function-learning"></a>
+
+## 让 Agent 记住常用操作
+
+从开始菜单打开 **Agent GUI Runtime Function Learning**，勾选 **自动学习并复用已完成的固定操作**，然后让 Agent 完成一次任务。Runtime 从成功点击和原始截图中识别可复用的控件，将它们保存在本机。下次在同一应用执行相同任务时，它用新截图定位并试运行，核验通过后启用该修订。你可以在工作台查看步骤和前后原图。
+
+例如给另一张表打开筛选，Agent 会先选择本次的数据，再复用菜单操作，最后检查新表的列标题。如果两个按钮长得很像，或看不清操作结果，Agent 可以查看原始证据。此前的 Excel 演示使用了预览版。[安装与使用](docs/releases/FUNCTION_LEARNING_0112.md#中文) · [Excel 实测记录](docs/verification/FUNCTION_LEARNING_PREVIEW_EXCEL_20261203.zh-CN.md)
 
 <a id="demos"></a>
 
@@ -45,12 +49,6 @@ Agent Review Instant 是面向 MCP Agent 的 Windows 桌面执行运行时。Age
 动图选取原速片段，完整视频经过剪辑，片长不代表端到端执行耗时。中文片主要展示数据处理与汇总；英文片另含完成的透视表和图表演示。
 
 **当前 Agent 模式（0.1.7 引入）：** `--current-agent` 提供持久的基础点击闭环，无需另配 Runtime 视觉或 Decision API，仍依赖承载 Agent 的服务并消耗其额度。文字输入、按键、滚动、任务计划和管理员模式不在该适配层支持范围。[配置与能力矩阵](docs/development/CURRENT_AGENT_MODE.zh-CN.md)。
-
-## 0.1.11 新增内容
-
-- **释放有证明的未启动 HTTP 所有者：** 仅当生命周期证据证明从未尝试 start、未附着资源、没有待处理工作时，已初始化的所有者才可在 `cleanup_verified=false` 时删除；仅有看似初始的状态不足以放行。
-- **保留原清理门禁：** `cleanup_verified=true` 的释放路线继续保留；任何启动尝试、活动或未知工作、附着资源及未核验清理仍须走原清理路线。
-- **连接器 0.0.8：** 推荐 Runtime 0.1.11，连接设置、权限、模型策略和仅限操作员恢复的边界不变。具体回归、包体及安装态结果见[发行验证记录](docs/releases/EXECUTION_0111_20261028.md)，不新增速度或准确率成绩。
 
 ## 更多桌面演示（0.1.4）
 
@@ -93,7 +91,7 @@ Google URL → 搜索 java → 打开首个普通结果。[完整 MP4](https://g
 
 需要 **Windows x64、[uv](https://docs.astral.sh/uv/getting-started/installation/)** 和支持 MCP 的 Agent。**API／Agent 路线推荐 Python 3.12**，可继续使用已有的 3.11 环境；**本地模型路线仍使用 Python 3.11**。安装器提供源码及配置脚本，首次配置时安装依赖，不附带密钥或模型权重。
 
-1. **[下载并安装执行版 0.1.11](https://github.com/Desolate-Jix/agent-gui-runtime/releases/tag/instant-v0.1.11)。** 下载、摘要及验证见[发布记录](docs/releases/EXECUTION_0111_20261028.md)。0.1.7 及更早版本需手动安装；受影响的 0.1.8／0.1.9 会话需先按[结算流程](docs/RUNTIME_018_SETTLEMENT_RECOVERY.md)处理。旧证据可能仍不充分，不保证所有会话均可恢复。
+1. **[下载并安装 Runtime 0.1.12](https://github.com/Desolate-Jix/agent-gui-runtime/releases/tag/instant-v0.1.12)。** 初次使用学习模式请查看[安装与配置](docs/releases/FUNCTION_LEARNING_0112.md#中文)。0.1.7 及更早版本需手动安装；受影响的 0.1.8／0.1.9 会话需先按[结算流程](docs/RUNTIME_018_SETTLEMENT_RECOVERY.md)处理。旧证据可能仍不充分，不保证所有会话均可恢复。
 2. **选择下方运行方式。** 使用外部 Luna + Decision 时，复制[视觉配置](configs/vision-api-openai-luna.example.json)和 [Decision 配置](configs/decision-profile.visual-execution.example.json)，让 MCP 进程能够读取 `OPENAI_API_KEY`。当前 Agent 点击流程使用 0.1.7 入口，并声明客户端真实图像／视觉能力。
 3. **运行配置脚本，接入 Agent。** 按[安装命令](docs/EXECUTION_GUIDE.zh-CN.md#安装与配置)操作，将生成的 `agent-review-instant` MCP 条目合并到客户端后重新连接，保留其他服务器条目。
 
@@ -205,6 +203,12 @@ Google URL → 搜索 java → 打开首个普通结果。[完整 MP4](https://g
 
 <details>
 <summary>历史版本更新</summary>
+
+## 上一版：0.1.11
+
+- **释放有证明的未启动 HTTP 所有者：** 仅当生命周期证据证明从未尝试 start、未附着资源、没有待处理工作时，已初始化的所有者才可在 `cleanup_verified=false` 时删除；仅有看似初始的状态不足以放行。
+- **保留原清理门禁：** `cleanup_verified=true` 的释放路线继续保留；任何启动尝试、活动或未知工作、附着资源及未核验清理仍须走原清理路线。
+- **连接器 0.0.8：** 推荐 Runtime 0.1.11，连接设置、权限、模型策略和仅限操作员恢复的边界不变。具体回归、包体及安装态结果见[发行验证记录](docs/releases/EXECUTION_0111_20261028.md)，不新增速度或准确率成绩。
 
 ## 上一版：0.1.10
 
