@@ -167,12 +167,81 @@ internal static class ComponentInstaller {
         try { using (File.Open(path, FileMode.Open, FileAccess.Read, FileShare.None)) {} }
         catch (IOException) { Fail("Component file is in use; close this component and retry: " + path); }
     }
+    [DllImport("kernel32.dll", SetLastError=true)]
+    static extern IntPtr OpenProcess(uint access, bool inherit, int pid);
+    [DllImport("kernel32.dll", SetLastError=true)]
+    static extern bool CloseHandle(IntPtr handle);
+    [DllImport("kernel32.dll", SetLastError=true, CharSet=CharSet.Unicode)]
+    static extern bool QueryFullProcessImageName(IntPtr process, uint flags, StringBuilder image, ref uint size);
+    [DllImport("kernel32.dll", SetLastError=true)]
+    static extern bool GetProcessTimes(IntPtr process, out long created, out long exited, out long kernel, out long user);
+    [DllImport("kernel32.dll", SetLastError=true)]
+    static extern uint WaitForSingleObject(IntPtr handle, uint milliseconds);
+    [DllImport("kernel32.dll", SetLastError=true)]
+    static extern bool GetExitCodeProcess(IntPtr process, out uint code);
+    sealed class NativeProcess : IDisposable {
+        IntPtr handle;
+        internal long StartTicks {get;private set;}
+        internal static NativeProcess Open(int pid) {
+            if(pid<=0) Fail("Invalid process identity");
+            IntPtr handle=OpenProcess(0x1000|0x100000,false,pid); // limited query + synchronize; no module enumeration
+            if(handle==IntPtr.Zero) {
+                int error=Marshal.GetLastWin32Error();
+                if(error==87) return null; // exact PID no longer exists
+                throw new System.ComponentModel.Win32Exception(error);
+            }
+            var value=new NativeProcess {handle=handle};
+            try {
+                long created,exited,kernel,user;
+                if(!GetProcessTimes(handle,out created,out exited,out kernel,out user)) throw new System.ComponentModel.Win32Exception(Marshal.GetLastWin32Error());
+                value.StartTicks=DateTime.FromFileTimeUtc(created).Ticks;
+                return value;
+            } catch {value.Dispose();throw;}
+        }
+        internal string Image() {
+            var image=new StringBuilder(32768);uint size=(uint)image.Capacity;
+            if(!QueryFullProcessImageName(handle,0,image,ref size)) throw new System.ComponentModel.Win32Exception(Marshal.GetLastWin32Error());
+            return image.ToString();
+        }
+        internal bool Wait(uint milliseconds) {
+            uint status=WaitForSingleObject(handle,milliseconds);
+            if(status==0) return true;
+            if(status==258) return false;
+            throw new System.ComponentModel.Win32Exception(Marshal.GetLastWin32Error());
+        }
+        internal int ExitCode() {
+            uint code;if(!GetExitCodeProcess(handle,out code)) throw new System.ComponentModel.Win32Exception(Marshal.GetLastWin32Error());
+            return unchecked((int)code);
+        }
+        public void Dispose() {if(handle!=IntPtr.Zero) {CloseHandle(handle);handle=IntPtr.Zero;}}
+    }
+    static int? WaitOriginalProcess(int pid,long ticks,string image,uint timeout) {
+        using(var process=NativeProcess.Open(pid)) {
+            if(process==null) return null;
+            if(process.StartTicks!=ticks) Fail("Cleanup process identity changed");
+            if(!process.Wait(0)) {
+                string actual=null;
+                try {actual=process.Image();}
+                // Image teardown may precede the process handle becoming
+                // signaled. Prove the same created object actually exits;
+                // never equate an inaccessible live process with completion.
+                catch(System.ComponentModel.Win32Exception) {if(!process.Wait(timeout)) throw;}
+                if(actual!=null && !Same(actual,image)) Fail("Cleanup process identity changed");
+            }
+            if(!process.Wait(timeout)) Fail("Cleanup process did not exit before its bounded wait");
+            return process.ExitCode();
+        }
+    }
     static void RunningGuard(string root) {
         foreach (var process in Process.GetProcesses()) using (process) {
             try {
-                string image = process.MainModule.FileName;
-                if (process.Id != Process.GetCurrentProcess().Id && image.StartsWith(Canonical(root) + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase))
-                    Fail("Component is running; close it yourself and retry: " + image);
+                if(process.Id==Process.GetCurrentProcess().Id) continue;
+                using(var native=NativeProcess.Open(process.Id)) {
+                    if(native==null || native.Wait(0)) continue;
+                    string image=native.Image();
+                    if(image.StartsWith(Canonical(root) + Path.DirectorySeparatorChar,StringComparison.OrdinalIgnoreCase))
+                        Fail("Component is running; close it yourself and retry: " + image);
+                }
             } catch (System.ComponentModel.Win32Exception) {} catch (InvalidOperationException error) {
                 if (error.Message.StartsWith("Component is running")) throw;
             }
@@ -478,35 +547,35 @@ internal static class ComponentInstaller {
     }
     sealed class CleanupInfo {public int helper_pid {get;set;} public long helper_start_ticks {get;set;} public string helper_path {get;set;} public string worker_path {get;set;} public string error_path {get;set;} }
     static string PowerShellPath {get{return Path.Combine(Environment.GetEnvironmentVariable("SystemRoot"),"System32","WindowsPowerShell","v1.0","powershell.exe");}}
+    static string PowerShellLaunchPath {get{return Environment.Is64BitOperatingSystem && !Environment.Is64BitProcess
+        ? Path.Combine(Environment.GetEnvironmentVariable("SystemRoot"),"Sysnative","WindowsPowerShell","v1.0","powershell.exe") : PowerShellPath;}}
     static string PsLiteral(string value) {return "'"+value.Replace("'","''")+"'";}
     static void ValidateWorkerPath(string path) {
         path=Canonical(path);string temporary=Canonical(Path.GetTempPath());NoReparse(path);
         if(!Same(Path.GetDirectoryName(path),temporary) || !Regex.IsMatch(Path.GetFileName(path),"^component-uninstaller-[0-9a-f]{32}\\.exe$")) Fail("Cleanup worker is not this installer's exact temporary file");
     }
     static CleanupInfo StartCleanup() {
-        ValidateWorkerPath(Self);NoReparse(PowerShellPath);
+        ValidateWorkerPath(Self);NoReparse(PowerShellLaunchPath);
         int pid=Process.GetCurrentProcess().Id;long ticks=Process.GetCurrentProcess().StartTime.ToUniversalTime().Ticks;
         string hash=HashFile(Self),error=Self+".cleanup-error.txt";NoReparse(error);
         if(File.Exists(error)) Fail("Cleanup error path already exists");
         string script="$ErrorActionPreference='Stop'; $path="+PsLiteral(Self)+"; $errorPath="+PsLiteral(error)+"; $temp="+PsLiteral(Canonical(Path.GetTempPath()))+"; try { "
-            +"$worker=Get-Process -Id "+pid+" -ErrorAction SilentlyContinue; if($null -ne $worker) { if($worker.StartTime.ToUniversalTime().Ticks -ne "+ticks+" -or $worker.MainModule.FileName -cne $path) { throw 'Cleanup worker identity changed'; }; $worker.WaitForExit(); }; "
+            +"$bytes=[IO.File]::ReadAllBytes($path); $sha=[Security.Cryptography.SHA256]::Create(); try { $actual=[BitConverter]::ToString($sha.ComputeHash($bytes)).Replace('-','').ToLowerInvariant(); } finally { $sha.Dispose(); }; if($actual -cne "+PsLiteral(hash)+") { throw 'Cleanup worker hash changed'; }; "
+            +"$type=[Reflection.Assembly]::Load($bytes).GetType('ComponentInstaller'); $wait=$type.GetMethod('WaitOriginalProcess',[Reflection.BindingFlags]'Static,NonPublic'); $null=$wait.Invoke($null,[object[]]@([int]"+pid+",[long]"+ticks+",$path,[uint32]::MaxValue)); "
             +"if([IO.Path]::GetFullPath($path) -cne $path -or [IO.Path]::GetDirectoryName($path) -cne $temp -or [IO.Path]::GetFileName($path) -notmatch '^component-uninstaller-[0-9a-f]{32}\\.exe$') { throw 'Cleanup path is not exact temporary worker'; }; "
             +"$current=$path; while($current) { if([IO.File]::Exists($current) -or [IO.Directory]::Exists($current)) { if(([IO.File]::GetAttributes($current) -band [IO.FileAttributes]::ReparsePoint) -ne 0) { throw 'Cleanup reparse point rejected'; } }; $current=[IO.Path]::GetDirectoryName($current); }; "
             +"$stream=[IO.File]::OpenRead($path); try { $sha=[Security.Cryptography.SHA256]::Create(); try { $actual=[BitConverter]::ToString($sha.ComputeHash($stream)).Replace('-','').ToLowerInvariant(); } finally { $sha.Dispose(); } } finally { $stream.Dispose(); }; "
             +"if($actual -cne "+PsLiteral(hash)+") { throw 'Cleanup worker hash changed'; }; [IO.File]::Delete($path); if([IO.File]::Exists($path)) { throw 'Cleanup worker still exists'; }; "
             +"} catch { [IO.File]::WriteAllText($errorPath,($_ | Out-String),[Text.UTF8Encoding]::new($false)); exit 1 }; exit 0";
         string encoded=Convert.ToBase64String(Encoding.Unicode.GetBytes(script));
-        var start=new ProcessStartInfo(PowerShellPath,"-NoProfile -NonInteractive -EncodedCommand "+encoded) {UseShellExecute=false,CreateNoWindow=true,WindowStyle=ProcessWindowStyle.Hidden};
+        var start=new ProcessStartInfo(PowerShellLaunchPath,"-NoProfile -NonInteractive -EncodedCommand "+encoded) {UseShellExecute=false,CreateNoWindow=true,WindowStyle=ProcessWindowStyle.Hidden};
         using(var helper=Process.Start(start)) return new CleanupInfo {helper_pid=helper.Id,helper_start_ticks=helper.StartTime.ToUniversalTime().Ticks,helper_path=PowerShellPath,worker_path=Self,error_path=error};
     }
     static void WaitCleanup(CleanupInfo info) {
         ValidateWorkerPath(info.worker_path);NoReparse(info.error_path);
-        try {using(var helper=Process.GetProcessById(info.helper_pid)) {
-            if(helper.StartTime.ToUniversalTime().Ticks==info.helper_start_ticks && Same(helper.MainModule.FileName,info.helper_path)) {
-                if(!helper.WaitForExit(15000)) Fail("Cleanup helper did not exit; preserved worker: "+info.worker_path);
-                if(helper.ExitCode!=0) Fail("Cleanup helper failed; inspect "+info.error_path);
-            }
-        }} catch(ArgumentException) {}
+        if(!Same(info.helper_path,PowerShellPath) || info.error_path!=info.worker_path+".cleanup-error.txt") Fail("Cleanup helper evidence changed");
+        int? code=WaitOriginalProcess(info.helper_pid,info.helper_start_ticks,info.helper_path,15000);
+        if(code.HasValue && code.Value!=0) Fail("Cleanup helper failed; inspect "+info.error_path);
         if(File.Exists(info.error_path)) Fail("Cleanup failed; inspect preserved evidence: "+info.error_path);
         if(File.Exists(info.worker_path)) Fail("Cleanup incomplete; temporary worker remains: "+info.worker_path);
     }
@@ -565,6 +634,6 @@ internal static class ComponentInstaller {
                 form.Controls.Add(label);form.Controls.Add(button);Application.Run(form);
             }
             return 0;
-        } catch(Exception error) { if(check || args.Any(a=>a.StartsWith("--check-"))) Console.Error.WriteLine(error.Message); else MessageBox.Show(error.Message,"Installer failed",MessageBoxButtons.OK,MessageBoxIcon.Error); return 1; }
+        } catch(Exception error) { if(check || args.Any(a=>a.StartsWith("--check-"))) Console.Error.WriteLine(error.ToString()); else MessageBox.Show(error.Message,"Installer failed",MessageBoxButtons.OK,MessageBoxIcon.Error); return 1; }
     }
 }
