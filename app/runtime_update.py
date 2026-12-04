@@ -26,6 +26,7 @@ import urllib.request
 from uuid import uuid4
 import zipfile
 
+from app.core.artifact_paths import artifact_io_path, read_artifact_bytes, resolved_artifact_path
 
 REPOSITORY = "Desolate-Jix/agent-gui-runtime"
 RELEASES_URL = "https://api.github.com/repos/" + REPOSITORY + "/releases?per_page=100"
@@ -77,13 +78,23 @@ def _json(raw):
 
 def _read_json(path, maximum=MAX_METADATA):
     _plain(path)
-    _require(path.is_file() and path.stat().st_size <= maximum, "metadata_missing_or_too_large")
-    return _json(path.read_bytes())
+    current = artifact_io_path(path)
+    _require(current.is_file() and current.stat().st_size <= maximum, "metadata_missing_or_too_large")
+    return _json(current.read_bytes())
 
 
 def _digest(path):
-    with Path(path).open("rb") as stream:
+    with artifact_io_path(path).open("rb") as stream:
         return hashlib.file_digest(stream, "sha256").hexdigest()
+
+
+def _resolved_identity(path):
+    supplied = Path(path)
+    # Existing installations may have persisted an explicitly supplied Win32
+    # namespace. Keep that identity; only ordinary inputs shed the I/O prefix.
+    if os.name == "nt" and str(supplied).startswith(("\\\\?\\", "\\\\.\\")):
+        return supplied.resolve()
+    return resolved_artifact_path(supplied)
 
 
 def _version(value):
@@ -121,7 +132,7 @@ def _plain(path):
     path = Path(path).absolute()
     for current in (path, *path.parents):
         try:
-            info = current.lstat()
+            info = artifact_io_path(current).lstat()
         except FileNotFoundError:
             continue
         _require(not stat.S_ISLNK(info.st_mode) and not (getattr(info, "st_file_attributes", 0) & 0x400), "reparse_path_forbidden")
@@ -188,12 +199,13 @@ def dependency_fingerprint(files):
 
 def _matches(path, fact):
     _plain(path)
-    return path.is_file() and path.stat().st_size == fact["size"] and _digest(path) == fact["sha256"]
+    current = artifact_io_path(path)
+    return current.is_file() and current.stat().st_size == fact["size"] and _digest(path) == fact["sha256"]
 
 
 def _fact(path, name):
     _plain(path)
-    return {"path": name, "size": path.stat().st_size, "sha256": _digest(path)}
+    return {"path": name, "size": artifact_io_path(path).stat().st_size, "sha256": _digest(path)}
 
 
 def _sync_directory(path):
@@ -211,7 +223,7 @@ def _atomic_replace(source, destination):
         move = ctypes.WinDLL("kernel32", use_last_error=True).MoveFileExW
         move.argtypes = [wintypes.LPCWSTR, wintypes.LPCWSTR, wintypes.DWORD]
         move.restype = wintypes.BOOL
-        if not move(str(source), str(destination), 0x1 | 0x8):
+        if not move(str(artifact_io_path(source)), str(artifact_io_path(destination)), 0x1 | 0x8):
             raise ctypes.WinError(ctypes.get_last_error())
     else:
         os.replace(source, destination)
@@ -220,9 +232,9 @@ def _atomic_replace(source, destination):
 
 def _atomic_json(path, value):
     _plain(path)
-    path.parent.mkdir(parents=True, exist_ok=True)
+    artifact_io_path(path.parent).mkdir(parents=True, exist_ok=True)
     temporary = path.with_name(path.name + "." + uuid4().hex + ".tmp")
-    with temporary.open("xb") as stream:
+    with artifact_io_path(temporary).open("xb") as stream:
         stream.write(_canonical(value))
         stream.flush()
         os.fsync(stream.fileno())
@@ -484,7 +496,7 @@ class WindowsRegistryBackend:
         handle = winreg.OpenKey(winreg.HKEY_CURRENT_USER, self.key, 0, access)
         try:
             location, _ = winreg.QueryValueEx(handle, "InstallLocation")
-            _require(Path(location).resolve() == root, "registry_installation_location_mismatch")
+            _require(_resolved_identity(location) == root, "registry_installation_location_mismatch")
         except BaseException:
             handle.Close()
             raise
@@ -510,8 +522,8 @@ class WindowsRegistryBackend:
 
 class RuntimeUpdater:
     def __init__(self, root, *, transport=None, registry_backend=None):
-        self.root = _plain(Path(root).absolute()).resolve()
-        _require(self.root.is_dir() and self.root.parent != self.root, "installation_root_missing")
+        self.root = _resolved_identity(_plain(Path(root).absolute()))
+        _require(artifact_io_path(self.root).is_dir() and self.root.parent != self.root, "installation_root_missing")
         self.state = _plain(self.root.parent / ("." + self.root.name + ".runtime-updates"))
         self.transport = transport if transport is not None else GithubTransport()
         self.registry = registry_backend if registry_backend is not None else WindowsRegistryBackend()
@@ -519,9 +531,9 @@ class RuntimeUpdater:
     @contextmanager
     def _operation(self):
         _plain(self.state)
-        self.state.mkdir(exist_ok=True)
+        artifact_io_path(self.state).mkdir(exist_ok=True)
         path = _plain(self.state / "operation.lock")
-        with path.open("a+b") as stream:
+        with artifact_io_path(path).open("a+b") as stream:
             if stream.seek(0, 2) == 0:
                 stream.write(b"0")
                 stream.flush()
@@ -551,7 +563,7 @@ class RuntimeUpdater:
         required = {"format", "component", "product_id", "version", "root", "user_sid", "mode", "files"}
         _require(isinstance(value, dict) and required.issubset(value) and set(value).issubset(required | {"state"}), "invalid_installation_record")
         _require(value["format"] == "component-install-v1" and value["component"] == "execution"
-                 and value["product_id"] == PRODUCT_ID and Path(value["root"]).resolve() == self.root
+                 and value["product_id"] == PRODUCT_ID and _resolved_identity(value["root"]) == self.root
                  and value["user_sid"] == _current_sid() and value["mode"] in {"normal", "check"}
                  and value.get("state", "installed") == "installed", "installation_identity_mismatch")
         _version(value["version"])
@@ -559,7 +571,7 @@ class RuntimeUpdater:
         uninstaller = _inside(directory, "Uninstall.exe", metadata=True)
         owned = next((r for r in facts if r["path"] == "Uninstall.exe"), None)
         _require(owned is not None and _matches(uninstaller, owned), "installed_uninstaller_changed")
-        embedded = _component_manifest(installer_resources(uninstaller.read_bytes())["payload-manifest.json"])
+        embedded = _component_manifest(installer_resources(read_artifact_bytes(uninstaller))["payload-manifest.json"])
         expected = embedded["files"] + [owned]
         _require(embedded["version"] == value["version"] and _facts(expected, metadata=True) == facts,
                  "installation_ownership_differs_from_frozen_installer")
@@ -575,14 +587,14 @@ class RuntimeUpdater:
         return _plain(update_pending_path(self.root))
 
     def _no_pending(self):
-        _require(not self._pending_path().exists(), "update_recovery_required")
+        _require(not artifact_io_path(self._pending_path()).exists(), "update_recovery_required")
         journal = self._journal()
         _require(journal is None or journal["phase"] in {"committed", "rolled_back"}, "update_recovery_required")
 
     def _highwater(self, target, *, save):
         path = self.state / "highwater.json"
         digest = target_digest(target)
-        if path.exists():
+        if artifact_io_path(path).exists():
             high = _read_json(path)
             _require(set(high) == {"version", "target_digest"} and _HASH.fullmatch(high["target_digest"]), "invalid_update_highwater")
             _require(_version(target["version"]) >= _version(high["version"]), "remote_version_below_seen_highwater")
@@ -678,8 +690,8 @@ class RuntimeUpdater:
                 _require(len(raw) == fact["size"] and hashlib.sha256(raw).hexdigest() == fact["sha256"], "zip_file_hash_mismatch")
                 if destination is not None:
                     path = _inside(destination, name)
-                    path.parent.mkdir(parents=True, exist_ok=True)
-                    with path.open("xb") as stream:
+                    artifact_io_path(path.parent).mkdir(parents=True, exist_ok=True)
+                    with artifact_io_path(path).open("xb") as stream:
                         stream.write(raw)
                         stream.flush()
                         os.fsync(stream.fileno())
@@ -695,7 +707,7 @@ class RuntimeUpdater:
         _require(target_digest(target) == digest, "staged_target_changed")
         for name, key in (("payload.zip", "payload"), ("installer.exe", "installer")):
             _require(_matches(_plain(path / name), target[key]), "staged_asset_changed")
-        self._validate_payload(target, (path / "installer.exe").read_bytes(), (path / "payload.zip").read_bytes())
+        self._validate_payload(target, read_artifact_bytes(path / "installer.exe"), read_artifact_bytes(path / "payload.zip"))
         for row in target["files"]:
             _require(_matches(_inside(path / "files", row["path"]), row), "staged_file_changed")
         descriptor = _read_json(path / "files" / "execution-installation.json")
@@ -730,18 +742,18 @@ class RuntimeUpdater:
                 self._compatible(old, target)
             self._highwater(target, save=True)
             destination = self._stage_path(digest)
-            if not destination.exists():
+            if not artifact_io_path(destination).exists():
                 temporary = _plain(self.state / ("stage-" + uuid4().hex))
-                temporary.mkdir()
+                artifact_io_path(temporary).mkdir()
                 archive, installer = self._blob(target["payload"]), self._blob(target["installer"])
                 self._validate_payload(target, installer, archive, temporary / "files")
                 for name, raw in (("payload.zip", archive), ("installer.exe", installer)):
-                    with (temporary / name).open("xb") as stream:
+                    with artifact_io_path(temporary / name).open("xb") as stream:
                         stream.write(raw)
                         stream.flush()
                         os.fsync(stream.fileno())
                 _atomic_json(temporary / "target.json", target)
-                destination.parent.mkdir(exist_ok=True)
+                artifact_io_path(destination.parent).mkdir(exist_ok=True)
                 _atomic_replace(temporary, destination)
             self._staged(digest)
             result = {"status": "staged", "version": target["version"], "target_digest": digest,
@@ -751,7 +763,7 @@ class RuntimeUpdater:
 
     def _journal(self):
         pointer = self.state / "current.json"
-        if not pointer.exists():
+        if not artifact_io_path(pointer).exists():
             return None
         value = _read_json(pointer)
         _require(isinstance(value, dict) and set(value) == {"transaction_id"}
@@ -784,24 +796,24 @@ class RuntimeUpdater:
         path = self._pending_path()
         value = {"schema": "runtime_update_pending.v1", "root": str(self.root), "transaction_id": journal["transaction_id"],
                  "target_digest": journal["target_digest"], "state_root": str(self.state)}
-        if path.exists():
+        if artifact_io_path(path).exists():
             _require(_read_json(path) == value, "foreign_or_corrupt_pending_update")
         else:
             _atomic_json(path, value)
 
     def _clear_pending(self, journal):
         path = self._pending_path()
-        if path.exists():
+        if artifact_io_path(path).exists():
             self._publish_pending(journal)
-            path.unlink()
+            artifact_io_path(path).unlink()
             _sync_directory(path.parent)
 
     def _replace(self, source, target):
         _plain(source)
         _plain(target)
-        target.parent.mkdir(parents=True, exist_ok=True)
+        artifact_io_path(target.parent).mkdir(parents=True, exist_ok=True)
         temporary = self.state / ("write-" + uuid4().hex)
-        with source.open("rb") as incoming, temporary.open("xb") as outgoing:
+        with artifact_io_path(source).open("rb") as incoming, artifact_io_path(temporary).open("xb") as outgoing:
             shutil.copyfileobj(incoming, outgoing, 65536)
             outgoing.flush()
             os.fsync(outgoing.fileno())
@@ -832,7 +844,7 @@ class RuntimeUpdater:
         rows = target["files"] + [_fact(stage / "installer.exe", "Uninstall.exe")]
         new_record = {**old, "version": target["version"], "files": rows, "state": "installed"}
         _require(_read_json(tx / "new-marker.json") == new_record
-                 and (tx / "new-marker.json").read_bytes() == _canonical(new_record), "journal_new_record_changed")
+                 and read_artifact_bytes(tx / "new-marker.json") == _canonical(new_record), "journal_new_record_changed")
         old_facts = {r["path"]: r for r in old["files"]}
         old_facts[".component-install.json"] = _fact(directory / ".component-install.json", ".component-install.json")
         new_facts = {r["path"]: r for r in rows}
@@ -865,11 +877,11 @@ class RuntimeUpdater:
                     old, new = op["old"], op["new"]
                     if old is not None and _matches(target, old):
                         continue
-                    if target.exists():
+                    if artifact_io_path(target).exists():
                         _require(new is not None and _matches(target, new), "rollback_refuses_modified_file:" + op["path"])
                     if old is None:
-                        if target.exists():
-                            target.unlink()
+                        if artifact_io_path(target).exists():
+                            artifact_io_path(target).unlink()
                             _sync_directory(target.parent)
                     else:
                         backup = _inside(self._tx(journal) / "backup", op["path"], metadata=True)
@@ -907,12 +919,13 @@ class RuntimeUpdater:
                 new_rows = target["files"] + [_fact(stage / "installer.exe", "Uninstall.exe")]
                 for row in new_rows:
                     path = _inside(self.root, row["path"], metadata=True)
-                    _require(not path.is_dir() and (not path.exists() or row["path"] in owned), "refusing_unknown_file:" + row["path"])
+                    current = artifact_io_path(path)
+                    _require(not current.is_dir() and (not current.exists() or row["path"] in owned), "refusing_unknown_file:" + row["path"])
                 new_record = {**old, "version": target["version"], "files": new_rows, "state": "installed"}
                 snapshot = self._registry_snapshot(old)
                 transaction = uuid4().hex
                 tx = _plain(self.state / "transactions" / transaction)
-                tx.mkdir(parents=True)
+                artifact_io_path(tx).mkdir(parents=True)
                 _atomic_json(tx / "new-marker.json", new_record)
                 old_facts = {**owned, ".component-install.json": _fact(self.root / ".component-install.json", ".component-install.json")}
                 new_facts = {r["path"]: r for r in new_rows}
@@ -931,8 +944,8 @@ class RuntimeUpdater:
                         if op["old"] is not None:
                             source = _inside(self.root, op["path"], metadata=True)
                             backup = _inside(tx / "backup", op["path"], metadata=True)
-                            backup.parent.mkdir(parents=True, exist_ok=True)
-                            with source.open("rb") as incoming, backup.open("xb") as outgoing:
+                            artifact_io_path(backup.parent).mkdir(parents=True, exist_ok=True)
+                            with artifact_io_path(source).open("rb") as incoming, artifact_io_path(backup).open("xb") as outgoing:
                                 shutil.copyfileobj(incoming, outgoing, 65536)
                                 outgoing.flush()
                                 os.fsync(outgoing.fileno())
@@ -947,14 +960,14 @@ class RuntimeUpdater:
                         path = _inside(self.root, op["path"], metadata=True)
                         if op["new"] is None:
                             _require(_matches(path, op["old"]), "owned_file_changed_during_apply")
-                            path.unlink()
+                            artifact_io_path(path).unlink()
                             _sync_directory(path.parent)
                         else:
                             source = (stage / "installer.exe" if op["path"] == "Uninstall.exe" else
                                       tx / "new-marker.json" if op["path"] == ".component-install.json" else
                                       _inside(stage / "files", op["path"]))
                             _require(_matches(source, op["new"]), "staged_file_changed_during_apply")
-                            _require(_matches(path, op["old"]) if op["old"] is not None else not path.exists(),
+                            _require(_matches(path, op["old"]) if op["old"] is not None else not artifact_io_path(path).exists(),
                                      "owned_or_unknown_file_changed_during_apply:" + op["path"])
                             self._replace(source, path)
                     if snapshot is not None:
@@ -982,7 +995,7 @@ class RuntimeUpdater:
                 assert_settled(self.root, clear_settled=True)
                 journal = self._journal()
                 _require(journal is not None and confirmed_target_digest == journal["target_digest"], "exact_recovery_confirmation_required")
-                if not self._pending_path().exists():
+                if not artifact_io_path(self._pending_path()).exists():
                     self._validate_transaction(journal)
                     if journal["phase"] == "committed":
                         self._owned_unchanged(self._record())
@@ -992,7 +1005,7 @@ class RuntimeUpdater:
                     else:
                         for op in journal["operations"]:
                             path = _inside(self.root, op["path"], metadata=True)
-                            _require(not path.exists() or any(fact is not None and _matches(path, fact) for fact in (op["old"], op["new"])),
+                            _require(not artifact_io_path(path).exists() or any(fact is not None and _matches(path, fact) for fact in (op["old"], op["new"])),
                                      "recovery_current_installation_changed")
                 self._publish_pending(journal)
                 if journal["phase"] == "committed":
@@ -1025,9 +1038,9 @@ class RuntimeUpdater:
 
     def status(self):
         journal = self._journal()
-        stage = _read_json(self.state / "stage.json") if (self.state / "stage.json").exists() else None
+        stage = _read_json(self.state / "stage.json") if artifact_io_path(self.state / "stage.json").exists() else None
         result = {"status": journal["phase"] if journal else "staged" if stage else "idle", "staged_target": stage,
-                  "recovery_required": self._pending_path().exists(), "trust": TRUST,
+                  "recovery_required": artifact_io_path(self._pending_path()).exists(), "trust": TRUST,
                   "publisher_signature_verified": False}
         try:
             result["installed_version"] = self._record()["version"]

@@ -10,6 +10,7 @@ from pathlib import Path
 import re
 from typing import Any
 
+from app.core.artifact_paths import artifact_io_path, read_artifact_bytes, resolved_artifact_path
 from app.agent_link.graph_contract import (
     GraphContractError, apply_graph_operations, validate_graph_operations, validate_node_recognition_anchor,
 )
@@ -35,6 +36,13 @@ _HEAD_CONTRACT = "formal_graph_draft_head_v1"
 _LOGICAL_ID = re.compile(r"workflow-[0-9a-f]{64}\Z")
 _KEY = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,127}\Z")
 _SHA256 = re.compile(r"[0-9a-f]{64}\Z")
+
+
+def _resolved_path(path: Path) -> Path:
+    # Keep explicitly supplied Windows namespaces, including legacy workspace
+    # identities. Ordinary paths only acquire the extended prefix during I/O.
+    return (path.resolve() if str(path).startswith(("\\\\?\\", "\\\\.\\"))
+            else resolved_artifact_path(path))
 
 
 class GraphRevisionService:
@@ -215,7 +223,7 @@ class GraphRevisionService:
                         node["evidence"]["source_screenshot_path"], "截图")
         path = self._facade._artifact_file(shot["path"], "图节点截图")
         try:
-            raw = path.read_bytes()
+            raw = read_artifact_bytes(path)
         except OSError as error:
             raise DesktopReviewError("图节点截图无法读取") from error
         if hashlib.sha256(raw).hexdigest() != shot["sha256"]:
@@ -393,17 +401,17 @@ class GraphRevisionService:
         imported_workspace: dict[str, Any] | None,
     ) -> dict[str, Any]:
         source_path = self._facade._workspace_root / "sources" / source_ref / "original_batch.json"
-        if not source_path.is_file():
+        if not artifact_io_path(source_path).is_file():
             raise DesktopReviewError("图草稿原始批次证据缺失")
         references = []
         if source_ref_for_batch(original) != source_ref:
             raise DesktopReviewError("图草稿原始批次摘要不一致")
         for shot in imported_batch["screenshots"]:
             relative = source_image_relative_path(source_ref, shot)
-            path = (self._facade._artifact_root / relative).resolve()
-            if not _inside(self._facade._artifact_root, path) or not path.is_file():
+            path = _resolved_path(self._facade._artifact_root / relative)
+            if not _inside(self._facade._artifact_root, path) or not artifact_io_path(path).is_file():
                 raise DesktopReviewError("图草稿截图证据缺失")
-            if hashlib.sha256(path.read_bytes()).hexdigest() != shot["sha256"]:
+            if hashlib.sha256(read_artifact_bytes(path)).hexdigest() != shot["sha256"]:
                 raise DesktopReviewError("图草稿截图证据摘要不匹配")
             references.append({
                 "screenshot_id": shot["screenshot_id"], "path": relative,
@@ -415,7 +423,7 @@ class GraphRevisionService:
             "batch_id": batch_id,
             "batch_sha256": source_ref,
             "original_batch_path": (Path("desktop-review") / "sources" / source_ref / "original_batch.json").as_posix(),
-            "original_batch_sha256": hashlib.sha256(source_path.read_bytes()).hexdigest(),
+            "original_batch_sha256": hashlib.sha256(read_artifact_bytes(source_path)).hexdigest(),
             "screenshots": references,
             "imported_workspace": deepcopy(imported_workspace),
             **({"fresh_learning_source": fresh_source} if fresh_source is not None else {}),
@@ -431,10 +439,10 @@ class GraphRevisionService:
         if loaded["revision"] == 0:
             return None
         relative = self._facade._snapshot_relative_path(loaded)
-        path = (self._facade._artifact_root / relative).resolve()
-        if not _inside(self._facade._workspace_root, path) or not path.is_file():
+        path = _resolved_path(self._facade._artifact_root / relative)
+        if not _inside(self._facade._workspace_root, path) or not artifact_io_path(path).is_file():
             raise DesktopReviewError("图草稿导入的工作区修订文件缺失")
-        raw = path.read_bytes()
+        raw = read_artifact_bytes(path)
         try:
             snapshot = json.loads(raw.decode("utf-8-sig"))
         except (UnicodeError, json.JSONDecodeError) as error:
@@ -567,13 +575,13 @@ class GraphRevisionService:
 
     def _load_head_verified(self, logical_id: str, *, required: bool) -> dict[str, Any] | None:
         path = self._head_path(logical_id)
-        if not path.exists():
+        if not artifact_io_path(path).exists():
             # 已有修订时丢头不能被 create 当成全新图，否则会悄悄回退人工修改。
-            if required or (path.parent / "revisions").exists():
+            if required or artifact_io_path(path.parent / "revisions").exists():
                 raise DesktopReviewError("图草稿头指针缺失，未自动重建")
             return None
         try:
-            head = json.loads(path.read_text(encoding="utf-8-sig"))
+            head = json.loads(read_artifact_bytes(path).decode("utf-8-sig"))
         except (OSError, UnicodeError, json.JSONDecodeError) as error:
             raise DesktopReviewError("图草稿头指针损坏，未自动重建") from error
         required_fields = {"contract_version", "logical_workflow_id", "revision", "content_sha256", "revision_path", "snapshot_sha256"}
@@ -589,7 +597,7 @@ class GraphRevisionService:
         snapshot = self._load_revision(logical_id, sha)
         if snapshot["revision"] != revision:
             raise DesktopReviewError("图草稿头指针修订不一致")
-        raw = self._revision_path(logical_id, sha).read_bytes()
+        raw = read_artifact_bytes(self._revision_path(logical_id, sha))
         if hashlib.sha256(raw).hexdigest() != head["snapshot_sha256"]:
             raise DesktopReviewError("图草稿文件摘要不匹配")
         self._validate_chain(snapshot)
@@ -597,10 +605,10 @@ class GraphRevisionService:
 
     def _load_revision(self, logical_id: str, sha: str) -> dict[str, Any]:
         path = self._revision_path(logical_id, _sha(sha, "图草稿摘要"))
-        if not path.is_file():
+        if not artifact_io_path(path).is_file():
             raise DesktopReviewError("图草稿修订文件缺失，未自动重建")
         try:
-            raw = path.read_bytes()
+            raw = read_artifact_bytes(path)
             value = json.loads(raw.decode("utf-8-sig"))
         except (OSError, UnicodeError, json.JSONDecodeError) as error:
             raise DesktopReviewError("图草稿修订内容无效") from error
@@ -913,11 +921,11 @@ class GraphRevisionService:
         relative = (Path("desktop-review") / "sources" / source_ref / "original_batch.json").as_posix()
         if refs.get("original_batch_path") != relative or _sha(refs.get("original_batch_sha256"), "图草稿原始批次摘要") is None:
             raise DesktopReviewError("图草稿原始批次路径或摘要无效")
-        path = (self._facade._artifact_root / relative).resolve()
-        if not _inside(self._facade._workspace_root, path) or not path.is_file() or hashlib.sha256(path.read_bytes()).hexdigest() != refs["original_batch_sha256"]:
+        path = _resolved_path(self._facade._artifact_root / relative)
+        if not _inside(self._facade._workspace_root, path) or not artifact_io_path(path).is_file() or hashlib.sha256(read_artifact_bytes(path)).hexdigest() != refs["original_batch_sha256"]:
             raise DesktopReviewError("图草稿原始批次证据缺失或被篡改")
         try:
-            original = json.loads(path.read_text(encoding="utf-8-sig"))
+            original = json.loads(read_artifact_bytes(path).decode("utf-8-sig"))
         except (OSError, UnicodeError, json.JSONDecodeError) as error:
             raise DesktopReviewError("图草稿原始批次证据无效") from error
         if not isinstance(original, dict) or original.get("batch_id") != batch or source_ref_for_batch(original) != source_ref:
@@ -948,8 +956,8 @@ class GraphRevisionService:
             relative_image = source_image_relative_path(source_ref, source)
             if item.get("path") != relative_image:
                 raise DesktopReviewError("图草稿截图路径不是规范持久路径")
-            image = (self._facade._artifact_root / relative_image).resolve()
-            if not _inside(self._facade._workspace_root, image) or not image.is_file() or hashlib.sha256(image.read_bytes()).hexdigest() != source["sha256"]:
+            image = _resolved_path(self._facade._artifact_root / relative_image)
+            if not _inside(self._facade._workspace_root, image) or not artifact_io_path(image).is_file() or hashlib.sha256(read_artifact_bytes(image)).hexdigest() != source["sha256"]:
                 raise DesktopReviewError("图草稿截图证据缺失或被篡改")
 
     def _validate_imported_workspace(
@@ -966,10 +974,10 @@ class GraphRevisionService:
         supplied = imported.get("workspace_path")
         if not isinstance(supplied, str) or not supplied.startswith(relative.as_posix() + "/"):
             raise DesktopReviewError("图草稿导入工作区路径无效")
-        path = (self._facade._artifact_root / supplied).resolve()
-        if not _inside(self._facade._workspace_root, path) or not path.is_file():
+        path = _resolved_path(self._facade._artifact_root / supplied)
+        if not _inside(self._facade._workspace_root, path) or not artifact_io_path(path).is_file():
             raise DesktopReviewError("图草稿导入工作区修订文件缺失")
-        raw = path.read_bytes()
+        raw = read_artifact_bytes(path)
         if hashlib.sha256(raw).hexdigest() != workspace_sha:
             raise DesktopReviewError("图草稿导入工作区修订摘要不匹配")
         try:
@@ -1063,7 +1071,7 @@ class GraphRevisionService:
         path = self._facade._artifact_root / refs["original_batch_path"]
         try:
             batch = self._facade._normalize_source_copy(
-                json.loads(path.read_text(encoding="utf-8-sig")), refs["task_id"], refs["batch_id"], refs["batch_sha256"],
+                json.loads(read_artifact_bytes(path).decode("utf-8-sig")), refs["task_id"], refs["batch_id"], refs["batch_sha256"],
             )
             graph = build_external_workflow_review(batch=batch, task_id=task_id, source_ref=refs["batch_sha256"], revision=revision)
         except (OSError, UnicodeError, json.JSONDecodeError, ValueError) as error:
@@ -1287,14 +1295,14 @@ class GraphRevisionService:
 
     def _revision_path(self, logical_id: str, sha: str) -> Path:
         path = self._root / self._validate_logical_id(logical_id) / "revisions" / f"{_sha(sha, '图草稿摘要')}.json"
-        resolved = path.resolve()
+        resolved = _resolved_path(path)
         if not _inside(self._facade._workspace_root, resolved):
             raise DesktopReviewError("图草稿修订路径越界")
         return resolved
 
     def _head_path(self, logical_id: str) -> Path:
         path = self._root / self._validate_logical_id(logical_id) / "draft_head.json"
-        resolved = path.resolve()
+        resolved = _resolved_path(path)
         if not _inside(self._facade._workspace_root, resolved):
             raise DesktopReviewError("图草稿头指针路径越界")
         return resolved

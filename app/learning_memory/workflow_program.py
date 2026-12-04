@@ -7,6 +7,7 @@ import json
 from pathlib import Path
 import re
 
+from app.core.artifact_paths import artifact_io_path, read_artifact_bytes
 from app.desktop_review.external_mapping import canonical_json_bytes
 from app.desktop_review.workspace import _atomic_write_bytes, _write_immutable
 from .reader import read_project
@@ -36,7 +37,7 @@ def _id(value, label, pattern=_ID):
 
 def _json(path):
     try:
-        value = json.loads(path.read_text(encoding="utf-8-sig"))
+        value = json.loads(read_artifact_bytes(path).decode("utf-8-sig"))
     except (OSError, ValueError) as error:
         raise ValueError("task_program_file_invalid") from error
     if not isinstance(value, dict):
@@ -483,7 +484,7 @@ class WorkflowProgramService:
 
     def _head(self, workflow_id):
         path = self._dir(workflow_id) / "head.json"
-        return _json(path) if path.exists() else {"revision": 0, "program_id": None, "requests": {}}
+        return _json(path) if artifact_io_path(path).exists() else {"revision": 0, "program_id": None, "requests": {}}
 
     def load(self, workflow_id, program_id=None):
         directory = self._dir(workflow_id)

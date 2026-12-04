@@ -16,6 +16,8 @@ import stat
 from types import SimpleNamespace
 from uuid import uuid4
 
+from app.core.artifact_paths import artifact_io_path, read_artifact_bytes, resolved_artifact_path
+
 
 SCHEMA = "runtime_task_ledger.v1"
 _FIELDS = {"schema", "installation_root", "session_path", "registrant"}
@@ -33,7 +35,7 @@ def _require(value, code):
 def _no_reparse(path):
     for item in (path, *path.parents):
         try:
-            facts = item.lstat()
+            facts = artifact_io_path(item).lstat()
         except FileNotFoundError:
             continue
         _require(not stat.S_ISLNK(facts.st_mode)
@@ -45,7 +47,8 @@ def _canonical(path):
     path = Path(path)
     _require(path.is_absolute() and ".." not in path.parts, "absolute_path_required")
     _no_reparse(path)
-    result = path.resolve()
+    result = (path.resolve() if os.name == "nt" and str(path).startswith(("\\\\?\\", "\\\\.\\"))
+              else resolved_artifact_path(path))
     _require(result != result.parent, "root_path_rejected")
     return result
 
@@ -59,7 +62,8 @@ def registry_directory(root):
 
 def _session(path):
     result = _canonical(path)
-    _require(not result.exists() or result.is_dir(), "session_path_invalid")
+    current = artifact_io_path(result)
+    _require(not current.exists() or current.is_dir(), "session_path_invalid")
     return result
 
 
@@ -70,8 +74,9 @@ def _entry(root, session):
 
 def _read(path):
     _no_reparse(path)
-    _require(path.is_file() and path.stat().st_size <= 1024 * 1024, "snapshot_invalid")
-    raw = path.read_bytes()
+    current = artifact_io_path(path)
+    _require(current.is_file() and current.stat().st_size <= 1024 * 1024, "snapshot_invalid")
+    raw = current.read_bytes()
     def unique(pairs):
         result = {}
         for key, value in pairs:
@@ -124,7 +129,7 @@ def _publish_new(temporary, target):
         move.restype = wintypes.BOOL
         # Write-through rename, without REPLACE_EXISTING: never overwrite a
         # registration which appeared while this writer was preparing its file.
-        if not move(str(temporary), str(target), 0x8):
+        if not move(str(artifact_io_path(temporary)), str(artifact_io_path(target)), 0x8):
             code = ctypes.get_last_error()
             if code in {80, 183}:
                 raise FileExistsError(str(target))
@@ -142,18 +147,18 @@ def register(root, session_path):
     """Durably register one exact, possibly not-yet-created session; idempotent."""
     root, session = _canonical(root), _session(session_path)
     folder = registry_directory(root)
-    folder.mkdir(parents=False, exist_ok=True)
+    artifact_io_path(folder).mkdir(parents=False, exist_ok=True)
     _no_reparse(folder)
-    _require(folder.is_dir(), "registry_invalid")
+    _require(artifact_io_path(folder).is_dir(), "registry_invalid")
     path = _entry(root, session)
-    if path.exists():
+    if artifact_io_path(path).exists():
         existing, raw = _registered(root, path)
         _require(existing == session, "registration_conflict")
         return json.loads(raw.decode("utf-8"))
     value = _registration(root, session, _current_identity())
     temporary = folder / (".register-" + uuid4().hex + ".tmp")
     try:
-        with temporary.open("xb") as stream:
+        with artifact_io_path(temporary).open("xb") as stream:
             stream.write((json.dumps(value, ensure_ascii=False, sort_keys=True) + "\n").encode("utf-8"))
             stream.flush()
             os.fsync(stream.fileno())
@@ -166,9 +171,9 @@ def register(root, session_path):
         _require(existing == session, "registration_conflict")
         return json.loads(raw.decode("utf-8"))
     finally:
-        if temporary.exists():
+        if artifact_io_path(temporary).exists():
             _no_reparse(temporary)
-            temporary.unlink()
+            artifact_io_path(temporary).unlink()
 
 
 def abandon_unlaunched(root, session_path):
@@ -183,27 +188,28 @@ def abandon_unlaunched(root, session_path):
     registered, raw = _registered(root, path)
     value = json.loads(raw.decode("utf-8"))
     _require(registered == session and value["registrant"] == _current_identity(), "unlaunched_parent_mismatch")
-    _require(not session.exists(), "session_already_created")
+    _require(not artifact_io_path(session).exists(), "session_already_created")
     _require(_registered(root, path)[1] == raw, "registration_changed")
-    path.unlink()
+    artifact_io_path(path).unlink()
     return {"abandoned": True, "session_path": str(session), "evidence": "synchronous_launch_not_created"}
 
 
 def _safe_evidence_tree(session):
-    _require(session.is_dir(), "session_missing")
+    _require(artifact_io_path(session).is_dir(), "session_missing")
     count = 0
     pending = [session]
     while pending:
         directory = pending.pop()
         _no_reparse(directory)
-        for path in directory.iterdir():
+        for child in artifact_io_path(directory).iterdir():
+            path = directory / child.name
             count += 1
             _require(count <= 16384, "evidence_limit")
             _no_reparse(path)
-            if path.is_dir():
+            if artifact_io_path(path).is_dir():
                 pending.append(path)
             else:
-                _require(path.is_file(), "evidence_path_invalid")
+                _require(artifact_io_path(path).is_file(), "evidence_path_invalid")
 
 
 def _inactive(identity, clock, allow_current_process):
@@ -240,11 +246,11 @@ def _resources(session, journal, allow_current_process):
 def _admissions(session):
     folder = session.parent / "recovery-admissions"
     _no_reparse(folder)
-    if not folder.exists():
+    if not artifact_io_path(folder).exists():
         return []
-    _require(folder.is_dir(), "admissions_invalid")
+    _require(artifact_io_path(folder).is_dir(), "admissions_invalid")
     result = []
-    for path in sorted(folder.iterdir()):
+    for path in sorted(folder / child.name for child in artifact_io_path(folder).iterdir()):
         _require(re.fullmatch(r"[a-z0-9][a-z0-9_-]{0,79}\.json", path.name), "admission_path_invalid")
         value, raw = _read(path)
         preview = value.get("preview")
@@ -272,7 +278,7 @@ def _recovered(session, records):
     # identities, native model ownership and original input settlement. It does
     # not launch/continue a host or trust a historical "verified" flag alone.
     contract._original_unchanged(value, published=True)
-    _require(path.read_bytes() == raw, "admission_changed")
+    _require(read_artifact_bytes(path) == raw, "admission_changed")
     return {"settled": True, "evidence": "explicit_epoch_recovery", "session_path": str(session),
             "recovery_request_id": path.stem}
 
@@ -299,8 +305,8 @@ def read_session_status(root, session_path, *, allow_current_process=False):
         _resources(session, journal, allow_current_process)
         proof = inspect_session_input_terminal(session, session.parent / "memory-library")
         _require(proof.get("input_terminal_settlement_verified") is True, "input_unsettled")
-        _require((session / "report.json").read_bytes() == report_raw
-                 and (session / "session-resources.json").read_bytes() == resource_raw, "evidence_changed")
+        _require(read_artifact_bytes(session / "report.json") == report_raw
+                 and read_artifact_bytes(session / "session-resources.json") == resource_raw, "evidence_changed")
         _resources(session, journal, allow_current_process)
         _safe_evidence_tree(session)
         return {"settled": True, "evidence": "normal_cleanup", "session_path": str(session),
@@ -315,11 +321,11 @@ def clear(root, session_path):
     """Clear only verified cleanup; a finalizing runner may verify its own PID."""
     root, session = _canonical(root), _session(session_path)
     path = _entry(root, session)
-    original = _registered(root, path)[1] if path.exists() else None
+    original = _registered(root, path)[1] if artifact_io_path(path).exists() else None
     proof = read_session_status(root, session, allow_current_process=True)
     if original is not None:
         _require(_registered(root, path)[1] == original, "registration_changed")
-        path.unlink()
+        artifact_io_path(path).unlink()
     return {**proof, "cleared": original is not None}
 
 
@@ -331,11 +337,11 @@ def assert_settled(root, *, clear_settled=False):
     """
     root = _canonical(root)
     folder = registry_directory(root)
-    if not folder.exists():
+    if not artifact_io_path(folder).exists():
         return {"settled": True, "registered_sessions": 0, "cleared_sessions": 0,
                 "coverage": "registered_sessions_only", "legacy_sessions_proven": False}
-    _require(folder.is_dir(), "registry_invalid")
-    paths = sorted(folder.iterdir())
+    _require(artifact_io_path(folder).is_dir(), "registry_invalid")
+    paths = sorted(folder / child.name for child in artifact_io_path(folder).iterdir())
     _require(len(paths) <= 4096, "registry_limit")
     verified = []
     for path in paths:
@@ -344,11 +350,11 @@ def assert_settled(root, *, clear_settled=False):
         proof = read_session_status(root, session)
         _require(_registered(root, path)[1] == raw, "registration_changed")
         verified.append((path, raw, proof))
-    _require(sorted(folder.iterdir()) == paths, "registry_changed")
+    _require(sorted(folder / child.name for child in artifact_io_path(folder).iterdir()) == paths, "registry_changed")
     if clear_settled:
         for path, raw, _ in verified:
             _require(_registered(root, path)[1] == raw, "registration_changed")
-            path.unlink()
+            artifact_io_path(path).unlink()
     return {"settled": True, "registered_sessions": len(verified),
             "cleared_sessions": len(verified) if clear_settled else 0,
             "coverage": "registered_sessions_only", "legacy_sessions_proven": False}

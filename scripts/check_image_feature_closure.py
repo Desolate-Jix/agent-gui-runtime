@@ -5,7 +5,6 @@ from io import BytesIO
 import importlib.metadata
 import json
 from pathlib import Path
-import tempfile
 from types import SimpleNamespace
 
 import numpy as np
@@ -13,10 +12,12 @@ from PIL import Image
 from app.learning_memory.image_verification import load_reference_image, match_image_check
 from app.learning_memory.workflow_trial import _command
 from app.learning_memory.workflow_execution_strategy import command_step
+from app.core.artifact_paths import read_artifact_bytes
+from scripts.payload_health_temp import _recursive_io_root, payload_health_temporary_directory
 
 
 def check():
-    with tempfile.TemporaryDirectory(prefix='image-closure-') as temporary:
+    with payload_health_temporary_directory(prefix='image-closure-') as temporary:
         root = Path(temporary)
         pixels = np.random.default_rng(42).integers(0, 256, (60, 80, 3), dtype=np.uint8)
         stream = BytesIO()
@@ -91,8 +92,9 @@ def check_recovery(root):
             click_response(session, ticket)
             trials.review(run['run_id'], 'closure-agent-review', ticket['execution_request_id'], 'success', {}, {})
             state = trials.status(run['run_id'])
-            hashes = {path.relative_to(session).as_posix(): sha256(path.read_bytes()).hexdigest()
-                      for path in session.rglob('*') if path.is_file()}
+            io_session = _recursive_io_root(session)
+            hashes = {child.relative_to(io_session).as_posix(): sha256(read_artifact_bytes(child)).hexdigest()
+                      for child in io_session.rglob('*') if child.is_file()}
             assert verify_recovery_history(library, session, state, saved, file_hashes=hashes)
             rows.append({'strategy': strategy, 'verified': True, 'synthetic_receipt': True})
     return rows

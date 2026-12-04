@@ -6,6 +6,8 @@ Install the [Windows x64 setup for 0.1.12](https://github.com/Desolate-Jix/agent
 
 If you used Runtime's built-in source updater, run `.\scripts\setup_function_learning.ps1` from the Runtime directory to open the workbench. Running the Windows installer also adds the Start menu shortcut.
 
+If the 0.1.11 updater reports Windows error 206 while staging files in a deep installation directory, close Runtime and run the 0.1.12 Windows installer against the existing installation. Keep your function library and Python environment in place.
+
 To let an MCP agent execute tasks and show its memories in the same workbench, launch agent mode from the installed Runtime directory. In PowerShell, set `AGENT_GUI_MCP_TOKEN` to your local connection token, then run the command below. Connect the client to `http://127.0.0.1:17675/mcp` with that bearer token. Open the workbench link printed by this service. The session's desktop input permission is separate from its learning preference.
 
 ```powershell
@@ -25,6 +27,8 @@ The Windows test record identifies the build, applications, operations and outco
 从 [0.1.12 发布页](https://github.com/Desolate-Jix/agent-gui-runtime/releases/tag/instant-v0.1.12)下载 Windows x64 安装器。新电脑需先安装 [uv](https://docs.astral.sh/uv/getting-started/installation/)，在新终端运行 `uv --version` 确认安装成功。从开始菜单打开 **Agent GUI Runtime Function Learning**。首次启动会用 uv 联网准备 Python 环境并安装项目锁定版本的依赖。在工作台勾选 **自动学习并复用已完成的固定操作**，这个设置会随本机功能库保留。
 
 如果通过 Runtime 内置的源码更新功能升级，请在 Runtime 安装目录运行 `.\scripts\setup_function_learning.ps1` 打开工作台。使用 Windows 安装器升级还会添加开始菜单快捷方式。
+
+若 0.1.11 更新器在较深的安装目录准备文件时报 Windows 错误 206，请关闭 Runtime，用 0.1.12 Windows 安装器更新现有安装。原功能库和 Python 环境均应保留。
 
 要让 MCP Agent 执行任务，同时在工作台查看它学到的内容，请在安装目录打开 PowerShell，将 `AGENT_GUI_MCP_TOKEN` 设为本地连接密钥，运行上面的命令。客户端用同一 Bearer 密钥连接 `http://127.0.0.1:17675/mcp`，工作台地址以进程打印的链接为准。学习开关和本轮桌面输入权限分别生效。
 

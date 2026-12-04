@@ -10,6 +10,8 @@ import os
 from pathlib import Path
 import stat
 
+from app.core.artifact_paths import artifact_io_path, resolved_artifact_path
+
 
 class RuntimeBusyError(RuntimeError):
     """An installation is running, under maintenance, or requires recovery."""
@@ -18,7 +20,8 @@ class RuntimeBusyError(RuntimeError):
 def _canonical(root):
     supplied = Path(root).absolute()
     _no_reparse(supplied)
-    result = supplied.resolve()
+    result = (supplied.resolve() if os.name == "nt" and str(supplied).startswith(("\\\\?\\", "\\\\.\\"))
+              else resolved_artifact_path(supplied))
     if result == result.parent:
         raise ValueError("installation_root_required")
     return result
@@ -27,7 +30,7 @@ def _canonical(root):
 def _no_reparse(path):
     for item in (Path(path), *Path(path).parents):
         try:
-            facts = item.lstat()
+            facts = artifact_io_path(item).lstat()
         except FileNotFoundError:
             continue
         if stat.S_ISLNK(facts.st_mode) or getattr(facts, "st_file_attributes", 0) & 0x400:
@@ -62,8 +65,8 @@ class _InstallationLock:
             return self
         path = maintenance_lock_path(self.root)
         _no_reparse(path)
-        path.parent.mkdir(parents=True, exist_ok=True)
-        stream = path.open("a+b")
+        artifact_io_path(path.parent).mkdir(parents=True, exist_ok=True)
+        stream = artifact_io_path(path).open("a+b")
         try:
             # LockFileEx can lock beyond EOF; no write is required after locking.
             if os.name == "nt":
@@ -93,7 +96,7 @@ class _InstallationLock:
             if not self.exclusive:
                 pending = update_pending_path(self.root)
                 _no_reparse(pending)
-                if pending.exists():
+                if artifact_io_path(pending).exists():
                     raise RuntimeBusyError("runtime_update_recovery_required")
             return self
         except BaseException as error:

@@ -9,6 +9,8 @@ import psutil
 import pytest
 
 from app import runtime_task_ledger as ledger
+from app.core.artifact_paths import artifact_io_path, read_artifact_bytes
+from app.runtime_lifecycle import InstallationMaintenance
 
 
 def save(path, value):
@@ -70,6 +72,67 @@ def test_registration_precedes_host_creation_and_is_idempotent(tmp_path):
     with pytest.raises(ledger.RuntimeTaskLedgerError):
         ledger.assert_settled(root)
     assert path.exists()
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows extended namespace compatibility")
+def test_legacy_explicit_namespace_registration_keeps_original_binding_and_key(tmp_path):
+    root = Path("\\\\?\\" + str(tmp_path / "runtime"))
+    session = Path("\\\\?\\" + str(tmp_path / ("session-" + "e" * 32)))
+    # Write precisely the identity and hash used by the pre-long-path updater.
+    old_root, old_session = root.resolve(), session.resolve()
+    key = hashlib.sha256(os.path.normcase(str(old_session)).encode("utf-8")).hexdigest()
+    folder = old_root.parent / ("." + old_root.name + ".runtime-sessions")
+    folder.mkdir()
+    path = folder / (key + ".json")
+    old = {"schema": ledger.SCHEMA, "installation_root": str(old_root), "session_path": str(old_session),
+           "registrant": {"pid": os.getpid(), "created": psutil.Process(os.getpid()).create_time()}}
+    path.write_text(json.dumps(old), encoding="utf-8")
+    raw = path.read_bytes()
+    assert ledger.register(root, session) == old
+    assert path.read_bytes() == raw
+    with pytest.raises(ledger.RuntimeTaskLedgerError):
+        ledger.assert_settled(root)
+    # Alternate spelling must not silently rewrite or clear an old admission.
+    with pytest.raises(ledger.RuntimeTaskLedgerError, match="registration_binding_invalid"):
+        ledger.register(tmp_path / "runtime", session)
+    assert path.read_bytes() == raw
+    assert ledger.abandon_unlaunched(root, session)["abandoned"] is True
+    assert not path.exists()
+
+
+def test_deep_installation_and_completed_session_are_read_and_cleared(scene, tmp_path, windows_default_max_path):
+    base = tmp_path / "deep"
+    while len(str(base)) < 285:
+        base = base / "nested-session-location"
+    session = base / "data" / scene.session.name
+    for source in scene.session.rglob("*"):
+        if source.is_file():
+            destination = session / source.relative_to(scene.session)
+            artifact_io_path(destination.parent).mkdir(parents=True, exist_ok=True)
+            artifact_io_path(destination).write_bytes(source.read_bytes())
+    for name in ("commands", "responses"):
+        artifact_io_path(session / name).mkdir(exist_ok=True)
+    root = base / "runtime"
+    artifact_io_path(root).mkdir()
+    admission = ledger.register(root, session)
+    folder = ledger.registry_directory(root)
+    registered = next(artifact_io_path(folder).iterdir())
+    assert len(str(registered)) > 260
+    assert admission["installation_root"] == str(root)
+    assert admission["session_path"] == str(session)
+    assert not admission["session_path"].startswith("\\\\?\\")
+    assert ledger.read_session_status(root, session)["evidence"] == "normal_cleanup"
+    raw = read_artifact_bytes(registered)
+    # Deep evidence failure must preserve the original admission for recovery.
+    artifact_io_path(session / "report.json").write_bytes(b"corrupt")
+    with InstallationMaintenance(root), pytest.raises(ledger.RuntimeTaskLedgerError):
+        ledger.assert_settled(root, clear_settled=True)
+    assert read_artifact_bytes(registered) == raw
+    artifact_io_path(session / "report.json").write_bytes((scene.session / "report.json").read_bytes())
+    with InstallationMaintenance(root):
+        result = ledger.assert_settled(root, clear_settled=True)
+    assert result["cleared_sessions"] == 1
+    assert not list(artifact_io_path(folder).iterdir())
 
 
 def test_known_unlaunched_parent_can_clear_only_its_uncreated_session(scene):

@@ -2,16 +2,19 @@
 from __future__ import annotations
 
 from copy import deepcopy
+from contextlib import nullcontext
 import hashlib
 import io
 import json
 from pathlib import Path
 import shutil
+from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 
 import pytest
 
 from app import runtime_update as update
+from app.core.artifact_paths import artifact_io_path, read_artifact_bytes
 from app.runtime_lifecycle import InstallationLease, RuntimeBusyError, update_pending_path
 from scripts.build_component_installer import CSC, build
 
@@ -33,9 +36,13 @@ class Transport:
         return self.blobs[url]
 
 
-@pytest.fixture(scope="module")
-def packages(tmp_path_factory):
-    directory = tmp_path_factory.mktemp("runtime-update-packages")
+DEEP_FOLDER = "app/" + "maintained-controls/" * 7
+DEEP_CHANGED = DEEP_FOLDER + "changed.py"
+DEEP_REMOVED = DEEP_FOLDER + "removed.py"
+DEEP_ADDED = DEEP_FOLDER + "added.py"
+
+
+def _build_packages(directory, *, deep_files=False):
     result = {}
     for version in ("0.1.0", "0.1.1", "0.1.2"):
         folder = directory / version
@@ -57,6 +64,9 @@ def packages(tmp_path_factory):
             "README.md": ("Version " + version + "\n").encode(),
         }
         sources["docs/removed.md" if version == "0.1.0" else "app/added.py"] = b"owned fixture\n"
+        if deep_files:
+            sources[DEEP_CHANGED] = ("# " + version + "\n").encode()
+            sources[DEEP_REMOVED if version == "0.1.0" else DEEP_ADDED] = b"deep owned fixture\n"
         for name, raw in sources.items():
             path = payload / name
             path.parent.mkdir(parents=True, exist_ok=True)
@@ -84,6 +94,19 @@ def packages(tmp_path_factory):
         result[version] = {"target": target, "payload": payload, "exe": exe, "archive": archive,
                            "manifest": (output / "payload-manifest.json").read_bytes()}
     return result
+
+
+@pytest.fixture(scope="module")
+def packages(tmp_path_factory):
+    return _build_packages(tmp_path_factory.mktemp("runtime-update-packages"))
+
+
+@pytest.fixture(scope="module")
+def long_path_packages():
+    # Keep the compiler/package-builder source tree short. The real updater's
+    # stage, backup and installed paths below exceed MAX_PATH independently.
+    with TemporaryDirectory(prefix="ru-") as directory:
+        yield _build_packages(Path(directory), deep_files=True)
 
 
 @pytest.fixture
@@ -114,6 +137,148 @@ def owned_bytes(root):
 
 def stage(updater, packages, version="0.1.1"):
     return updater.stage(packages[version]["target"])["target_digest"]
+
+
+def _long_installation(tmp_path, packages, depth):
+    root = tmp_path / "installed"
+    if depth == "deep":
+        while len(str(root)) < 285:
+            root = root / "nested-install-location"
+    elif depth == "explicit_namespace":
+        root = Path("\\\\?\\" + str(root))
+    old = packages["0.1.0"]
+    for row in old["target"]["files"]:
+        path = root / row["path"]
+        artifact_io_path(path.parent).mkdir(parents=True, exist_ok=True)
+        artifact_io_path(path).write_bytes((old["payload"] / row["path"]).read_bytes())
+    artifact_io_path(root / "Uninstall.exe").write_bytes(old["exe"])
+    record = {"format": "component-install-v1", "component": "execution", "product_id": update.PRODUCT_ID,
+              "version": "0.1.0", "root": str(root), "user_sid": update._current_sid(),
+              "mode": "check", "state": "installed", "files": old["target"]["files"] + [
+                  {"path": "Uninstall.exe", "size": len(old["exe"]), "sha256": digest(old["exe"])}]}
+    artifact_io_path(root / ".component-install.json").write_text(json.dumps(record), encoding="utf-8")
+    blobs = {package["target"][key]["url"]: package[value] for package in packages.values()
+             for key, value in (("payload", "archive"), ("installer", "exe"))}
+    return root, update.RuntimeUpdater(root, transport=Transport(blobs))
+
+
+def _long_owned_bytes(root):
+    marker_raw = read_artifact_bytes(root / ".component-install.json")
+    marker = json.loads(marker_raw)
+    return {r["path"]: read_artifact_bytes(root / r["path"]) for r in marker["files"]} | {
+        ".component-install.json": marker_raw}
+
+
+@pytest.mark.parametrize("depth", ["standard", "deep", "explicit_namespace"])
+def test_long_paths_stage_apply_and_explicit_rollback_preserve_identity_and_private_data(
+        tmp_path, long_path_packages, depth, windows_default_max_path):
+    root, updater = _long_installation(tmp_path, long_path_packages, depth)
+    original = _long_owned_bytes(root)
+    private = root / "data" / "private.json"
+    artifact_io_path(private.parent).mkdir()
+    artifact_io_path(private).write_bytes(b"private unchanged")
+    target = stage(updater, long_path_packages)
+    staged = updater.state / "staged" / target / "files" / DEEP_CHANGED
+    assert len(str(staged).removeprefix("\\\\?\\")) > 260
+    assert read_artifact_bytes(staged) == b"# 0.1.1\n"
+    def health(selected):
+        assert selected == root
+        assert artifact_io_path(update_pending_path(root)).exists()
+        with pytest.raises(RuntimeBusyError):
+            with InstallationLease(root):
+                pass
+        return True
+    result = updater.apply(target, health_check=health)
+    assert read_artifact_bytes(root / DEEP_CHANGED) == b"# 0.1.1\n"
+    assert not artifact_io_path(root / DEEP_REMOVED).exists()
+    assert read_artifact_bytes(root / DEEP_ADDED) == b"deep owned fixture\n"
+    restarted = update.RuntimeUpdater(root)
+    journal = restarted._journal()
+    assert journal["root"] == str(root)
+    assert journal["old_record"]["root"] == str(root)
+    assert str(restarted.state) == str(root.parent / ("." + root.name + ".runtime-updates"))
+    assert restarted.rollback(result["rollback_target"]["target_digest"])["status"] == "rolled_back"
+    assert _long_owned_bytes(root) == original
+    assert read_artifact_bytes(private) == b"private unchanged"
+    assert not artifact_io_path(root / DEEP_ADDED).exists()
+    assert not artifact_io_path(update_pending_path(root)).exists()
+
+
+@pytest.mark.parametrize("depth", ["standard", "deep"])
+def test_long_paths_health_failure_restores_exact_original_files(tmp_path, long_path_packages, depth, windows_default_max_path):
+    root, updater = _long_installation(tmp_path, long_path_packages, depth)
+    original = _long_owned_bytes(root)
+    target = stage(updater, long_path_packages)
+    with pytest.raises(update.RuntimeUpdateError, match="health_check_failed"):
+        updater.apply(target, health_check=lambda _: False)
+    assert _long_owned_bytes(root) == original
+    assert not artifact_io_path(root / DEEP_ADDED).exists()
+    assert updater.status()["status"] == "rolled_back"
+    assert not artifact_io_path(update_pending_path(root)).exists()
+
+
+@pytest.mark.parametrize("depth", ["deep", "explicit_namespace"])
+def test_long_paths_interrupted_apply_recovers_with_original_pending_identity(tmp_path, long_path_packages, depth, windows_default_max_path):
+    root, updater = _long_installation(tmp_path, long_path_packages, depth)
+    original = _long_owned_bytes(root)
+    target = stage(updater, long_path_packages)
+    replace = updater._replace
+    def interrupted(source, destination):
+        replace(source, destination)
+        raise ProcessInterrupted()
+    updater._replace = interrupted
+    with pytest.raises(ProcessInterrupted):
+        updater.apply(target, health_check=lambda _: True)
+    pending = read_artifact_bytes(update_pending_path(root))
+    assert json.loads(pending)["root"] == str(root)
+    assert json.loads(pending)["state_root"] == str(updater.state)
+    with pytest.raises(RuntimeBusyError):
+        with InstallationLease(root):
+            pass
+    recovery = update.RuntimeUpdater(root)
+    with pytest.raises(update.RuntimeUpdateError, match="exact_recovery"):
+        recovery.recover("0" * 64)
+    assert read_artifact_bytes(update_pending_path(root)) == pending
+    assert recovery.recover(target)["status"] == "rolled_back"
+    assert _long_owned_bytes(root) == original
+
+
+@pytest.mark.parametrize("failure", ["staged_tamper", "unknown_collision", "owned_edit", "active_lease", "unsettled_session"])
+def test_long_paths_keep_update_admission_and_user_data_guards(tmp_path, long_path_packages, failure, windows_default_max_path):
+    from app import runtime_task_ledger as ledger
+    root, updater = _long_installation(tmp_path, long_path_packages, "deep")
+    target = stage(updater, long_path_packages)
+    original = _long_owned_bytes(root)
+    if failure == "staged_tamper":
+        artifact_io_path(updater.state / "staged" / target / "files" / DEEP_CHANGED).write_bytes(b"tampered")
+        error, message = update.RuntimeUpdateError, "staged_file_changed"
+    elif failure == "unknown_collision":
+        artifact_io_path(root / DEEP_ADDED).write_bytes(b"user file")
+        error, message = update.RuntimeUpdateError, "refusing_unknown_file"
+    elif failure == "owned_edit":
+        artifact_io_path(root / DEEP_CHANGED).write_bytes(b"later user edit")
+        original = _long_owned_bytes(root)
+        error, message = update.RuntimeUpdateError, "owned_file_modified"
+    elif failure == "unsettled_session":
+        session = root.parent / ("session-" + "a" * 32)
+        ledger.register(root, session)
+        registered = next(artifact_io_path(ledger.registry_directory(root)).iterdir())
+        registration = registered.read_bytes()
+        assert len(str(registered)) > 260
+        error, message = ledger.RuntimeTaskLedgerError, "session_missing"
+    else:
+        error, message = RuntimeBusyError, "runtime_running_or_under_maintenance"
+    with InstallationLease(root) if failure == "active_lease" else nullcontext():
+        with pytest.raises(error, match=message):
+            updater.apply(target, health_check=lambda _: True)
+    assert _long_owned_bytes(root) == original
+    assert not artifact_io_path(update_pending_path(root)).exists()
+    if failure == "unknown_collision":
+        assert read_artifact_bytes(root / DEEP_ADDED) == b"user file"
+    if failure == "unsettled_session":
+        assert registered.read_bytes() == registration
+        assert ledger.abandon_unlaunched(root, session)["abandoned"] is True
+        assert updater.apply(target, health_check=lambda _: True)["status"] == "applied"
 
 
 def test_real_installer_resources_and_frozen_identity_constants(packages):

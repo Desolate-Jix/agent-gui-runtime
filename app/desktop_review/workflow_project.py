@@ -8,6 +8,7 @@ from pathlib import Path
 import re
 from typing import Any
 
+from app.core.artifact_paths import artifact_io_path
 from .external_mapping import canonical_json_bytes
 from .workspace import DesktopReviewError, _atomic_write_bytes, _write_immutable
 
@@ -639,7 +640,7 @@ def _view_digest(value: dict) -> str:
 
 def _json(path: Path, label: str) -> dict:
     try:
-        value = json.loads(path.read_text(encoding="utf-8-sig"))
+        value = json.loads(artifact_io_path(path).read_text(encoding="utf-8-sig"))
     except (OSError, json.JSONDecodeError) as error:
         raise DesktopReviewError(f"{label}_invalid") from error
     if not isinstance(value, dict):

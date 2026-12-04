@@ -7,7 +7,7 @@ import importlib
 import json
 from pathlib import Path
 import sys
-import tempfile
+import traceback
 from unittest.mock import patch
 
 
@@ -61,6 +61,7 @@ def offline_asgi_loop_factory():
 def _check_adaptive_decision_dependencies(session):
     from PIL import Image
     from app.judgment import DecisionProfile, DecisionService
+    from scripts.payload_health_temp import _recursive_io_root
     session.mkdir()
     condition = "Offline adaptive dependency probe."
     calls = []
@@ -131,8 +132,9 @@ def _check_adaptive_decision_dependencies(session):
             raise ValueError("adaptive decision dependency zero-request policy probe failed")
     finally:
         service.close()
-    before = {path.relative_to(session).as_posix(): path.read_bytes()
-              for path in session.rglob("*") if path.is_file()}
+    io_session = _recursive_io_root(session)
+    before = {path.relative_to(io_session).as_posix(): path.read_bytes()
+              for path in io_session.rglob("*") if path.is_file()}
     reopened = DecisionService(session, profile=profile)
     try:
         authenticated = all(reopened.validate_result(result, **binding)
@@ -151,8 +153,8 @@ def _check_adaptive_decision_dependencies(session):
         frame_mismatch = not reopened.validate_result(results[1], **changed_frame)
     finally:
         reopened.close()
-    after = {path.relative_to(session).as_posix(): path.read_bytes()
-             for path in session.rglob("*") if path.is_file()}
+    after = {path.relative_to(io_session).as_posix(): path.read_bytes()
+             for path in io_session.rglob("*") if path.is_file()}
     if not all((authenticated, rejected, review_mismatch, round_mismatch, frame_mismatch, before == after)):
         raise ValueError("adaptive decision dependency readonly authentication probe failed")
     return {"passed": True, "profile_contract": profile.contract_version,
@@ -169,6 +171,7 @@ def _check_adaptive_decision_dependencies(session):
 def check_decision_dependencies():
     from PIL import Image
     from app.judgment import DecisionProfile, DecisionService, OpenAIDecisionsProvider
+    from scripts.payload_health_temp import _recursive_io_root, payload_health_temporary_directory
     if not callable(OpenAIDecisionsProvider.judge):
         raise ValueError("decision dependency provider entrypoint unavailable")
     condition = "Offline package dependency probe."
@@ -184,7 +187,7 @@ def check_decision_dependencies():
                 "usage": {"input_tokens": 0, "output_tokens": 0, "total_tokens": 0},
                 "http_elapsed_ms": 0.0, "server_processing_ms": None, "provider_request_id": "offline-dependency-probe"}
 
-    with tempfile.TemporaryDirectory(prefix="decision-closure-") as temporary:
+    with payload_health_temporary_directory(prefix="decision-closure-") as temporary:
         session = Path(temporary)
         image = session / "fresh.png"
         Image.new("RGB", (4, 3), "white").save(image)
@@ -201,8 +204,9 @@ def check_decision_dependencies():
             service.close()
         if result.get("status") != "completed" or result.get("adopted") is not True or len(calls) != 1:
             raise ValueError("decision dependency persistence or contract probe failed")
-        before = {path.relative_to(session).as_posix(): path.read_bytes()
-                  for path in session.rglob("*") if path.is_file()}
+        io_session = _recursive_io_root(session)
+        before = {path.relative_to(io_session).as_posix(): path.read_bytes()
+                  for path in io_session.rglob("*") if path.is_file()}
         reopened = DecisionService(session, profile=profile)
         try:
             authenticated = reopened.validate_result(result, **binding)
@@ -212,8 +216,8 @@ def check_decision_dependencies():
             mismatched = not reopened.validate_result(result, **{**binding, "execution_request_id": "another-execution"})
         finally:
             reopened.close()
-        after = {path.relative_to(session).as_posix(): path.read_bytes()
-                 for path in session.rglob("*") if path.is_file()}
+        after = {path.relative_to(io_session).as_posix(): path.read_bytes()
+                 for path in io_session.rglob("*") if path.is_file()}
         if not authenticated or not rejected or not mismatched or before != after:
             raise ValueError("decision dependency readonly authentication probe failed")
         adaptive = _check_adaptive_decision_dependencies(session / "adaptive-v2")
@@ -230,6 +234,7 @@ def check_function_studio(root):
     from html.parser import HTMLParser
     from fastapi.testclient import TestClient
     from app.function_memory import studio as studio_module, studio_http
+    from scripts.payload_health_temp import payload_health_temporary_directory
     root = Path(root).resolve()
     for module in (studio_module, studio_http):
         if not Path(module.__file__).resolve().is_relative_to(root):
@@ -249,7 +254,7 @@ def check_function_studio(root):
             self.tags.append({"tag": tag, **dict(attributes)})
 
     origin, token = "http://127.0.0.1:17871", "offline-studio-payload-token"
-    with tempfile.TemporaryDirectory(prefix="function-studio-closure-") as temporary:
+    with payload_health_temporary_directory(prefix="function-studio-closure-") as temporary:
         studio = studio_module.FunctionStudio(root, Path(temporary) / "data", session_factory=no_desktop)
         try:
             app = studio_http.create_studio_app(studio, origin=origin, token=token)
@@ -367,6 +372,7 @@ if __name__ == "__main__":
         result.update(network_used=False, socket_operations_blocked=list(blocked))
     except Exception as error:
         result = {"passed": False, "error_type": type(error).__name__, "error": str(error),
+                  "traceback": traceback.format_exc()[-10000:],
                   "input_executed": False, "host_started": False}
     args.report.write_text(json.dumps(result, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
     print(json.dumps({key: value for key, value in result.items() if key != "isolated_real_input_entrypoints"}, ensure_ascii=False))
