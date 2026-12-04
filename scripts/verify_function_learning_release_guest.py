@@ -6,15 +6,18 @@ from hashlib import sha256
 import json
 import os
 from pathlib import Path
+import re
 import subprocess
 import sys
 import tempfile
+import time
 import traceback
 import stat
 from zipfile import ZipFile
 
 
 PRODUCT = "AgentGUIRuntimeExecutionPreview"
+PARTIAL_COPY_ERROR = "Only part of a ReadProcessMemory or WriteProcessMemory request was completed"
 
 
 def digest(path):
@@ -110,10 +113,152 @@ def _legacy_updater(previous, transport):
     return legacy.RuntimeUpdater(previous, transport=transport), digest(source)
 
 
+def _observe_legacy_uninstall(setup, parent, environment, original_uninstaller_sha):
+    """Observe one immutable old wrapper and its own children; never retry/kill."""
+    import psutil
+    temporary = _plain_directory(environment["TEMP"])
+    if environment.get("TMP") != str(temporary) or parent.parent != temporary or list(temporary.glob("component-*")):
+        raise ValueError("legacy_uninstall_temporary_scope_not_fresh")
+    identity = temporary.stat()
+    output, errors = temporary / "legacy-uninstall.stdout.txt", temporary / "legacy-uninstall.stderr.txt"
+    observed, conflicts = {}, set()
+    wrapper = None
+    with output.open("xb") as stdout, errors.open("xb") as stderr:
+        wrapper = subprocess.Popen([str(setup), "--check-uninstall", str(parent)],
+            stdin=subprocess.DEVNULL, stdout=stdout, stderr=stderr, env=environment,
+            creationflags=subprocess.CREATE_NO_WINDOW)
+        wrapper_identity = psutil.Process(wrapper.pid).create_time()
+        known = {wrapper.pid}
+        deadline, terminal_samples = time.monotonic() + 180, 0
+        while time.monotonic() < deadline:
+            facts = {}
+            for process in psutil.process_iter(("pid", "ppid", "create_time", "exe"), ad_value=None):
+                facts[process.pid] = process.info
+            for pid, fact in facts.items():
+                if fact.get("exe") and Path(fact["exe"]).is_relative_to(temporary):
+                    known.add(pid)
+            # Include descendants after their parent exits, using identities
+            # observed while that parent belonged to this exact wrapper.
+            changed = True
+            while changed:
+                changed = False
+                for pid, fact in facts.items():
+                    if pid == wrapper.pid or fact.get("ppid") not in known or pid in known:
+                        continue
+                    known.add(pid)
+                    changed = True
+            for pid in known - {wrapper.pid}:
+                fact = facts.get(pid)
+                if fact is None:
+                    continue
+                executable, created = fact.get("exe"), fact.get("create_time")
+                if not executable or not created:
+                    conflicts.add("child_identity_unavailable:" + str(pid))
+                    continue
+                path = Path(executable).resolve()
+                role = None
+                if path.parent == temporary and re.fullmatch(r"component-uninstaller-[0-9a-f]{32}\.exe", path.name):
+                    role = "worker"
+                elif path == (Path(os.environ["SystemRoot"]) / "System32/WindowsPowerShell/v1.0/powershell.exe").resolve():
+                    role = "cleanup_helper"
+                elif (path == (Path(os.environ["SystemRoot"]) / "System32/conhost.exe").resolve()
+                        and fact.get("ppid") in known):
+                    role = "console_host"
+                else:
+                    conflicts.add("unexpected_child_image:" + str(path))
+                current = {"pid": pid, "ppid": fact.get("ppid"), "create_time": created, "exe": str(path), "role": role}
+                prior = observed.setdefault(pid, current)
+                if any(prior[key] != current[key] for key in ("create_time", "exe", "role")):
+                    conflicts.add("child_identity_changed:" + str(pid))
+                if role == "worker" and "sha256" not in prior:
+                    try:
+                        prior["sha256"] = digest(path)
+                    except FileNotFoundError:
+                        pass
+                    if prior.get("sha256") not in (None, original_uninstaller_sha):
+                        conflicts.add("worker_bytes_changed:" + str(pid))
+            running = [pid for pid in known if pid in facts and
+                (pid == wrapper.pid and facts[pid].get("create_time") == wrapper_identity
+                 or pid in observed and facts[pid].get("create_time") == observed[pid]["create_time"])]
+            remaining = list(temporary.glob("component-*"))
+            if wrapper.poll() is not None and not running and not remaining:
+                terminal_samples += 1
+                if terminal_samples >= 3:
+                    break
+            else:
+                terminal_samples = 0
+            # A failed cleanup has durable evidence. Retain it and finish the
+            # bounded observation once all observed processes have exited.
+            if wrapper.poll() is not None and not running and remaining and time.monotonic() > deadline - 165:
+                break
+            time.sleep(.05)
+    after = temporary.stat()
+    if (identity.st_dev, identity.st_ino) != (after.st_dev, after.st_ino) or _plain_directory(temporary) != temporary:
+        conflicts.add("temporary_root_identity_changed")
+    logs = []
+    for path in sorted(temporary.glob("component-*.cleanup-error.txt")):
+        logs.append({"path": str(path), "sha256": digest(path), "tail": path.read_text(encoding="utf-8-sig", errors="replace")[-4000:]})
+    return {"wrapper_exit_code": wrapper.poll(), "wrapper_pid": wrapper.pid, "wrapper_create_time": wrapper_identity,
+        "stdout": output.read_text(encoding="utf-8", errors="replace")[-32000:],
+        "stderr": errors.read_text(encoding="utf-8", errors="replace")[-8000:],
+        "stdout_bytes": output.stat().st_size, "stderr_bytes": errors.stat().st_size,
+        "observed_children": list(observed.values()), "remaining_process_ids": running,
+        "remaining_temporary_entries": [str(path) for path in remaining], "cleanup_error_logs": logs,
+        "terminal_zero_samples": terminal_samples, "conflicts": sorted(conflicts), "temporary_root": str(temporary),
+        "isolation_verified": not conflicts}
+
+
+def verify_legacy_uninstall(previous, baseline, expected, observation):
+    """Accept only the designed retained-content state, with independent cleanup."""
+    observation["accepted_as_completed"] = False
+    temporary = _plain_directory(previous.parent.parent)
+    scope_matches = (observation.get("isolation_verified") is True
+        and Path(observation.get("temporary_root", "")).resolve() == temporary)
+    live_temporary_entries = [str(path) for path in temporary.glob("component-*")]
+    original = {row["path"]: row["sha256"] for row in baseline["files"]}
+    if "Uninstall.exe" not in original:
+        raise ValueError("legacy_uninstall_original_uninstaller_missing")
+    remaining_owned = [name for name in original if name != "Uninstall.exe" and (previous / name).exists()]
+    marker_path = previous / ".component-install.json"
+    marker = json.loads(marker_path.read_text(encoding="utf-8-sig")) if marker_path.is_file() else None
+    retained = (isinstance(marker, dict) and marker.get("state") == "retained"
+        and {key: value for key, value in marker.items() if key != "state"} ==
+            {key: value for key, value in baseline.items() if key != "state"}
+        and (previous / "Uninstall.exe").is_file() and digest(previous / "Uninstall.exe") == original["Uninstall.exe"])
+    allowed = set(expected) | {"Uninstall.exe", ".component-install.json"}
+    extra = []
+    for path in previous.rglob("*"):
+        fact = path.lstat()
+        if stat.S_ISLNK(fact.st_mode) or getattr(fact, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT:
+            extra.append(str(path))
+        elif path.is_file() and path.relative_to(previous).as_posix() not in allowed:
+            extra.append(str(path))
+    workers = [row for row in observation.get("observed_children", []) if row.get("role") == "worker"]
+    cleanup = (scope_matches and observation.get("terminal_zero_samples", 0) >= 3 and not live_temporary_entries
+        and all(row.get("sha256") in (None, original["Uninstall.exe"]) for row in workers)
+        and not any(observation.get(key) for key in
+            ("remaining_process_ids", "remaining_temporary_entries", "cleanup_error_logs", "conflicts")))
+    partial_copy = (observation.get("wrapper_exit_code") == 1
+        and observation.get("stdout_bytes", len(observation.get("stdout", "").encode())) == 0
+        and observation.get("stderr", "").strip() == PARTIAL_COPY_ERROR)
+    wrapper_ok = observation.get("wrapper_exit_code") == 0 and not observation.get("stderr", "").strip()
+    observation.update(remaining_owned_paths=remaining_owned, retained_marker_verified=bool(retained),
+        unexpected_retained_paths=extra, final_temporary_entries=live_temporary_entries,
+        observed_uninstall_complete=False,
+        recognized_old_wrapper_partial_copy=partial_copy)
+    observation["user_file_sha256"] = _assert_user_markers(previous, expected)
+    observation["observed_uninstall_complete"] = bool(not remaining_owned and retained and not extra and cleanup)
+    if not (wrapper_ok or partial_copy) or not observation["observed_uninstall_complete"]:
+        raise ValueError("legacy_uninstall_independent_verification_failed")
+    observation["accepted_as_completed"] = True
+    observation["completion_basis"] = "independent_retained_content_and_process_proof" if partial_copy else "wrapper_and_independent_proof"
+
+
 def check_public_baseline_upgrade(work, assets, target, result):
     """Exercise unmodified 0.1.11 only within its measured short-path support."""
-    environment = test_environment(work)
-    parent = work / "u"
+    temporary = work / "l"
+    environment = dict(test_environment(work), TEMP=str(temporary), TMP=str(temporary))
+    parent = temporary / "u"
     previous = parent / PRODUCT
     state = parent / ("." + PRODUCT + ".runtime-updates")
     longest = max(len(str(state / "staged" / ("f" * 64) / "files" / row["path"])) for row in target["files"])
@@ -122,6 +267,7 @@ def check_public_baseline_upgrade(work, assets, target, result):
         maximum_staged_payload_path_chars=longest, process_temporary_directory=environment["TEMP"])
     if longest >= 260:
         raise ValueError("public_baseline_supported_short_path_exceeded")
+    temporary.mkdir()
     old_setup = assets / "Baseline-0.1.11-Setup.exe"
     run(old_setup, "--check-install", parent, env=environment)
     baseline = json.loads((previous / ".component-install.json").read_text(encoding="utf-8-sig"))
@@ -161,7 +307,9 @@ def check_public_baseline_upgrade(work, assets, target, result):
         raise ValueError("release_rollback_failed")
     _assert_user_markers(previous, expected)
     result.update(rolled_back=rolled, old_payload_restored=True, phase="uninstall")
-    run(old_setup, "--check-uninstall", parent, env=environment)
+    observation = result["uninstall_observation"] = _observe_legacy_uninstall(old_setup, parent, environment, original_files["Uninstall.exe"])
+    result["old_wrapper_exit_succeeded"] = observation["wrapper_exit_code"] == 0
+    verify_legacy_uninstall(previous, baseline, expected, observation)
     preserved = _assert_user_markers(previous, expected)
     result.update(passed=True, phase="completed", user_data_preserved=True, environment_preserved=True,
         function_library_preserved=True, user_file_sha256=preserved, old_uninstaller_completed=True)
@@ -280,8 +428,11 @@ def stage_interactive_payload(archive_path, directory):
 def finish_interactive_acceptance(report, target, setup):
     """Use the same retained installation; uncertainty preserves its diagnostic state."""
     if any(report["checks"].get(name, {}).get("passed") is not True for name in
-            ("new_updater_deep_path", "public_0_1_11_upgrade", "public_0_1_11_exe_recovery")):
+            ("fresh_install", "new_updater_deep_path", "public_0_1_11_exe_recovery")):
         raise ValueError("interactive_prerequisite_upgrade_checks_unverified")
+    legacy = report["checks"].get("public_0_1_11_upgrade", {})
+    if legacy.get("passed") is not True and legacy.get("failure_isolated") is not True:
+        raise ValueError("interactive_legacy_failure_not_isolated")
     work = Path(report["owned_temporary_root"]).resolve(strict=True)
     installed = Path(report["retained_installation"]["root"]).resolve(strict=True)
     if installed != work / "fresh" / "AgentGUIRuntimeExecutionPreview":
@@ -306,7 +457,9 @@ def finish_interactive_acceptance(report, target, setup):
     run(setup, "--check-uninstall", installed.parent, env=test_environment(work))
     report["retained_installation"].update(uninstalled=True)
     report["checks"]["public_0_1_11_upgrade"]["fresh_uninstaller_completed"] = True
-    report["passed"] = True
+    report["checks"]["fresh_uninstall"] = {"passed": True, "version": target.get("version", "0.1.12"), "root": str(installed)}
+    report["new_release_passed"] = True
+    report["passed"] = legacy.get("passed") is True
     report["scope"] = "installed_gui_and_upgrade"
 
 
@@ -342,7 +495,7 @@ def main(argv=None):
             report["passed"]=False
             finish_interactive_acceptance(report,target,setup)
             args.report.write_text(json.dumps(report,ensure_ascii=False,indent=2)+"\n",encoding="utf-8")
-            return 0
+            return 0 if report["passed"] else 1
         report.update(guest=machine,python=sys.version,approved_files=approved)
         # The public 0.1.11 updater has a retained failure at the default profile
         # TEMP depth. Test its supported path separately from the new updater's
@@ -355,6 +508,8 @@ def main(argv=None):
         fresh=work/"fresh"
         contract=json.loads(run(setup,"--check-install",fresh,env=temporary_environment))
         installed=fresh/"AgentGUIRuntimeExecutionPreview"
+        if contract.get("ok") is not True or Path(contract.get("root", "")).resolve()!=installed.resolve():
+            raise ValueError("fresh_installer_contract_invalid")
         verify_release_installation(installed,target)
         environment=dict(temporary_environment,AGENT_GUI_PYTHON=sys.executable)
         shell=Path(os.environ["SystemRoot"])/"System32/WindowsPowerShell/v1.0/powershell.exe"
@@ -363,14 +518,23 @@ def main(argv=None):
         if paths["input_authorized"] or not paths["dependencies_available"]:raise ValueError("installed_learning_permission_contract_invalid")
         rollback=json.loads(run(setup,"--check-integration-failure",fresh,env=temporary_environment))
         if rollback.get("learning_shortcut_rollback") is not True:raise ValueError("learning_shortcut_rollback_unverified")
-        report["checks"]["fresh_install"]={"file_count":len(target["files"]),"contract":contract,
+        report["checks"]["fresh_install"]={"passed":True,"file_count":len(target["files"]),"contract":contract,
             "launcher_check":paths,"integration_transaction":rollback}
 
         if probe_assets.issubset(approved):
             deep_probe=report["checks"]["new_updater_deep_path"]={}
             check_new_updater_deep_path(work,installed,assets,target,deep_probe)
         legacy=report["checks"]["public_0_1_11_upgrade"]={}
-        check_public_baseline_upgrade(work,assets,target,legacy)
+        try:
+            check_public_baseline_upgrade(work,assets,target,legacy)
+        except Exception as error:
+            legacy.update(passed=False,error_type=type(error).__name__,error=str(error),traceback=traceback.format_exc()[-5000:])
+            observation=legacy.get("uninstall_observation") or {}
+            if (legacy.get("phase")!="uninstall" or observation.get("wrapper_exit_code")!=1
+                    or observation.get("stderr", "").strip()!=PARTIAL_COPY_ERROR
+                    or observation.get("isolation_verified") is not True):
+                raise
+            legacy["failure_isolated"]=True
         recovery=report["checks"]["public_0_1_11_exe_recovery"]={}
         check_exe_recovery_upgrade(work,assets,target,recovery)
         if not args.keep_installed:
@@ -382,7 +546,9 @@ def main(argv=None):
                     raise ValueError("interactive_payload_not_approved")
                 report["checks"]["interactive_payload"]=stage_interactive_payload(args.interactive_payload,work/"interactive"/"payload")
         legacy["fresh_uninstaller_completed"]=not args.keep_installed
-        report["passed"]=True
+        report["interactive_ready"]=bool(args.keep_installed and args.interactive_payload is not None)
+        report["new_release_install_checks_passed"]=True
+        report["passed"]=legacy.get("passed") is True
     except Exception as error:
         report.update(error_type=type(error).__name__,error=str(error),traceback=traceback.format_exc()[-8000:])
     args.report.write_text(json.dumps(report,ensure_ascii=False,indent=2)+"\n",encoding="utf-8")

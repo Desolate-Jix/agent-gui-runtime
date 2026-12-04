@@ -38,7 +38,7 @@ def test_unsafe_gui_payload_never_creates_the_output_root(tmp_path, name):
     assert not output.exists()
 
 
-@pytest.mark.parametrize("damage", [None, "cleanup_unknown", "wrong_root", "changed_payload", "upgrade_unknown"])
+@pytest.mark.parametrize("damage", [None, "cleanup_unknown", "wrong_root", "changed_payload", "upgrade_unknown", "isolated_legacy_failure"])
 def test_formal_uninstall_waits_for_same_installation_gui_and_verified_cleanup(tmp_path, monkeypatch, damage):
     work = tmp_path / "work"
     installed = work / "fresh" / "AgentGUIRuntimeExecutionPreview"
@@ -57,15 +57,18 @@ def test_formal_uninstall_waits_for_same_installation_gui_and_verified_cleanup(t
     (directory / "summary.json").write_text(json.dumps(summary), encoding="utf-8")
     report = {"owned_temporary_root": str(work), "retained_installation": {"root": str(installed), "uninstalled": False},
         "checks": {"interactive_payload": {"work": str(directory)}, "public_0_1_11_upgrade": {"passed": True},
-            "new_updater_deep_path": {"passed": True}, "public_0_1_11_exe_recovery": {"passed": True}}, "passed": False}
+            "new_updater_deep_path": {"passed": True}, "public_0_1_11_exe_recovery": {"passed": True},
+            "fresh_install": {"passed": True}}, "passed": False}
     if damage == "upgrade_unknown": report["checks"]["new_updater_deep_path"]["passed"] = False
+    if damage == "isolated_legacy_failure": report["checks"]["public_0_1_11_upgrade"] = {"passed": False, "failure_isolated": True}
     calls = []
     monkeypatch.setattr(checker, "run", lambda *args, **kwargs: calls.append((args, kwargs)))
-    if damage is None:
+    if damage in (None, "isolated_legacy_failure"):
         checker.finish_interactive_acceptance(report, target, tmp_path / "approved-setup.exe")
         assert [args for args, kwargs in calls] == [(tmp_path / "approved-setup.exe", "--check-uninstall", installed.parent)]
         assert calls[0][1]["env"]["TEMP"] == str(work.parent)
-        assert report["passed"] is True and report["scope"] == "installed_gui_and_upgrade"
+        assert report["passed"] is (damage is None) and report["scope"] == "installed_gui_and_upgrade"
+        assert report["new_release_passed"] is True and report["checks"]["fresh_uninstall"]["passed"] is True
         assert report["retained_installation"]["uninstalled"] is True
     else:
         with pytest.raises(ValueError, match="interactive_"):
@@ -103,7 +106,7 @@ def test_legacy_upgrade_rechecks_original_files_and_restores_the_same_public_rev
     assets.mkdir()
     (assets / "AgentGUIRuntimeExecution-update.zip").write_bytes(b"pinned payload")
     (assets / "AgentGUIRuntimeExecution-Setup.exe").write_bytes(b"pinned installer")
-    root = work / "u" / checker.PRODUCT
+    root = work / "l" / "u" / checker.PRODUCT
     old_files = {"a": b"old owned bytes", "app/runtime_update.py": b"unmodified public updater", "Uninstall.exe": b"old uninstaller"}
     new_files = {"a": b"new owned bytes", "app/runtime_update.py": b"new updater"}
     target = {"version": "0.1.12", "files": [{"path": name, "sha256": sha256(raw).hexdigest()} for name, raw in new_files.items()],
@@ -119,15 +122,16 @@ def test_legacy_upgrade_rechecks_original_files_and_restores_the_same_public_rev
 
     def install(setup, command, parent, *, env):
         assert setup.name == "Baseline-0.1.11-Setup.exe" and parent == root.parent
-        assert env["TEMP"] == env["TMP"] == str(work.parent)
+        assert env["TEMP"] == env["TMP"] == str(work / "l")
         events.append(command)
         if command == "--check-install":
             write_files(old_files)
             (root / ".component-install.json").write_text(json.dumps(baseline))
         else:
             assert command == "--check-uninstall"
-            for name in old_files: (root / name).unlink()
-            (root / ".component-install.json").unlink()
+            for name in old_files:
+                if name != "Uninstall.exe": (root / name).unlink()
+            (root / ".component-install.json").write_text(json.dumps({**baseline, "state": "retained"}))
         return "{}"
 
     class PublicUpdater:
@@ -166,6 +170,13 @@ def test_legacy_upgrade_rechecks_original_files_and_restores_the_same_public_rev
         return PublicUpdater(), sha256(old_files["app/runtime_update.py"]).hexdigest()
 
     monkeypatch.setattr(checker, "run", install)
+    def observed_uninstall(setup, parent, environment, original_sha):
+        install(setup, "--check-uninstall", parent, env=environment)
+        assert original_sha == sha256(old_files["Uninstall.exe"]).hexdigest()
+        return {"wrapper_exit_code": 0, "stdout": "{}", "stderr": "", "observed_children": [],
+            "remaining_process_ids": [], "remaining_temporary_entries": [], "cleanup_error_logs": [],
+            "terminal_zero_samples": 3, "conflicts": [], "temporary_root": environment["TEMP"], "isolation_verified": True}
+    monkeypatch.setattr(checker, "_observe_legacy_uninstall", observed_uninstall)
     monkeypatch.setattr(checker, "_legacy_updater", updater)
     monkeypatch.setattr(checker, "_entrypoint_health", lambda *args: True)
     result = {}
@@ -177,6 +188,110 @@ def test_legacy_upgrade_rechecks_original_files_and_restores_the_same_public_rev
         with pytest.raises(ValueError):
             checker.check_public_baseline_upgrade(work, assets, target, result)
         assert result["passed"] is False and "--check-uninstall" not in events
+
+
+@pytest.mark.parametrize("damage", [None, "partial_copy", "owned_left", "marker_installed", "marker_changed",
+    "uninstaller_changed", "user_changed", "unknown_file", "live_worker", "worker_file", "stage_left",
+    "cleanup_error", "identity_conflict", "wrong_error", "wrong_scope", "one_zero_sample", "partial_stdout"])
+def test_old_uninstall_requires_retained_bytes_and_independent_terminal_evidence(tmp_path, damage):
+    temporary = tmp_path / "legacy-temp"
+    root = temporary / "u" / checker.PRODUCT
+    root.mkdir(parents=True)
+    uninstaller = b"original public 0.1.11 frozen installer"
+    baseline = {"product_id": checker.PRODUCT, "version": "0.1.11", "root": str(root), "state": "installed",
+        "files": [{"path": "app/runtime_update.py", "sha256": sha256(b"old updater").hexdigest()},
+            {"path": "Uninstall.exe", "sha256": sha256(uninstaller).hexdigest()}]}
+    expected = checker._user_markers(root)
+    (root / "Uninstall.exe").write_bytes(uninstaller)
+    marker = {**baseline, "state": "retained"}
+    if damage == "marker_installed": marker["state"] = "installed"
+    elif damage == "marker_changed": marker["root"] = str(tmp_path / "different")
+    (root / ".component-install.json").write_text(json.dumps(marker))
+    observation = {"wrapper_exit_code": 0, "stdout": "{}", "stderr": "", "observed_children": [],
+        "remaining_process_ids": [], "remaining_temporary_entries": [], "cleanup_error_logs": [],
+        "terminal_zero_samples": 3, "conflicts": [], "temporary_root": str(temporary), "isolation_verified": True}
+    if damage in ("partial_copy", "partial_stdout"):
+        observation.update(wrapper_exit_code=1, stdout=" " if damage == "partial_stdout" else "", stderr=checker.PARTIAL_COPY_ERROR)
+    if damage == "owned_left":
+        (root / "app").mkdir()
+        (root / "app/runtime_update.py").write_bytes(b"old updater")
+    elif damage == "uninstaller_changed": (root / "Uninstall.exe").write_bytes(b"different executable")
+    elif damage == "user_changed": (root / "data/memory-library/user-function.json").write_bytes(b"lost user memory")
+    elif damage == "unknown_file": (root / "unexpected.txt").write_bytes(b"unexplained retained bytes")
+    elif damage == "live_worker": observation["remaining_process_ids"] = [4321]
+    elif damage in ("worker_file", "stage_left", "cleanup_error"):
+        name = {"worker_file": "component-uninstaller-" + "a" * 32 + ".exe",
+            "stage_left": "component-uninstall-stage-" + "a" * 32,
+            "cleanup_error": "component-uninstaller-" + "a" * 32 + ".exe.cleanup-error.txt"}[damage]
+        if damage == "stage_left": (temporary / name).mkdir()
+        else: (temporary / name).write_bytes(b"unresolved cleanup")
+    elif damage == "identity_conflict": observation["conflicts"] = ["child_identity_changed"]
+    elif damage == "wrong_error": observation.update(wrapper_exit_code=1, stderr="another old installer error")
+    elif damage == "wrong_scope": observation["temporary_root"] = str(tmp_path)
+    elif damage == "one_zero_sample": observation["terminal_zero_samples"] = 1
+    if damage in (None, "partial_copy"):
+        checker.verify_legacy_uninstall(root, baseline, expected, observation)
+        assert observation["observed_uninstall_complete"] is True and observation["retained_marker_verified"] is True
+        assert observation["accepted_as_completed"] is True
+        assert observation["recognized_old_wrapper_partial_copy"] is (damage == "partial_copy")
+        # Fast worker processes need not happen to be caught by a polling sample.
+        assert observation["observed_children"] == []
+    else:
+        with pytest.raises(ValueError):
+            checker.verify_legacy_uninstall(root, baseline, expected, observation)
+        assert observation["accepted_as_completed"] is False
+        if damage not in ("wrong_error", "partial_stdout"):
+            assert observation["observed_uninstall_complete"] is False
+
+
+@pytest.mark.parametrize("console", ["owned_system32", "different_image", "unrelated_parent"])
+def test_legacy_uninstall_observer_recognizes_only_its_system_console_host(tmp_path, monkeypatch, console):
+    from types import SimpleNamespace as NS
+    import psutil
+    temporary = tmp_path / "legacy-temp"
+    temporary.mkdir()
+    parent = temporary / "u"
+    parent.mkdir()
+    system = tmp_path / "Windows"
+    monkeypatch.setenv("SystemRoot", str(system))
+    worker = temporary / ("component-uninstaller-" + "a" * 32 + ".exe")
+    payload = b"original old uninstaller"
+    state = {"samples": 0}
+
+    def launch(*args, **kwargs):
+        assert args[0][1:] == ["--check-uninstall", str(parent)]
+        worker.write_bytes(payload)
+        kwargs["stderr"].write(checker.PARTIAL_COPY_ERROR.encode())
+        return NS(pid=100, poll=lambda: 1)
+
+    def processes(*args, **kwargs):
+        state["samples"] += 1
+        if state["samples"] > 1:
+            worker.unlink(missing_ok=True)
+            return []
+        console_path = system / "System32/conhost.exe" if console != "different_image" else tmp_path / "conhost.exe"
+        facts = [
+            {"pid": 100, "ppid": 1, "create_time": 10, "exe": str(tmp_path / "Baseline-0.1.11-Setup.exe")},
+            {"pid": 200, "ppid": 100, "create_time": 11, "exe": str(worker)},
+            {"pid": 300, "ppid": 200, "create_time": 12, "exe": str(system / "System32/WindowsPowerShell/v1.0/powershell.exe")},
+            {"pid": 400, "ppid": 999 if console == "unrelated_parent" else 300, "create_time": 13, "exe": str(console_path)}]
+        return [NS(pid=fact["pid"], info=fact) for fact in facts]
+
+    monkeypatch.setattr(checker.subprocess, "Popen", launch)
+    monkeypatch.setattr(psutil, "Process", lambda pid: NS(create_time=lambda: 10))
+    monkeypatch.setattr(psutil, "process_iter", processes)
+    monkeypatch.setattr(checker.time, "sleep", lambda seconds: None)
+    observed = checker._observe_legacy_uninstall(tmp_path / "Baseline-0.1.11-Setup.exe", parent,
+        {"TEMP": str(temporary), "TMP": str(temporary)}, sha256(payload).hexdigest())
+    rows = {row["pid"]: row for row in observed["observed_children"]}
+    assert observed["terminal_zero_samples"] == 3 and not observed["remaining_process_ids"]
+    if console == "owned_system32":
+        assert rows[400]["role"] == "console_host" and rows[400]["ppid"] == 300
+        assert observed["conflicts"] == [] and observed["isolation_verified"] is True
+    elif console == "different_image":
+        assert rows[400]["role"] is None and observed["isolation_verified"] is False
+    else:
+        assert 400 not in rows and observed["conflicts"] == []
 
 
 @pytest.mark.parametrize("damage", [None, "user_data", "payload", "root", "health", "uninstall_data"])
