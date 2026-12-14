@@ -16,11 +16,11 @@
 <text x="74" y="80.00" text-anchor="end" font-size="16">150</text>
 <line x1="86.00" y1="360" x2="86.00" y2="365" stroke="#111111" stroke-width="1"/>
 <text x="86.00" y="389" text-anchor="start" font-size="16">2026年10月</text>
-<line x1="465.75" y1="360" x2="465.75" y2="365" stroke="#111111" stroke-width="1"/>
-<text x="465.75" y="389" text-anchor="middle" font-size="16">2026年11月</text>
-<line x1="833.25" y1="360" x2="833.25" y2="365" stroke="#111111" stroke-width="1"/>
-<text x="833.25" y="389" text-anchor="middle" font-size="16">2026年12月</text>
-<polyline id="series-downloads" points="86.00,360.00 220.75,354.30 257.50,287.80 355.50,272.60 367.75,247.90 392.25,223.20 404.50,206.10 416.75,128.20 527.00,116.80 870.00,113.00" fill="none" stroke="#f04426" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+<line x1="414.43" y1="360" x2="414.43" y2="365" stroke="#111111" stroke-width="1"/>
+<text x="414.43" y="389" text-anchor="middle" font-size="16">2026年11月</text>
+<line x1="732.27" y1="360" x2="732.27" y2="365" stroke="#111111" stroke-width="1"/>
+<text x="732.27" y="389" text-anchor="middle" font-size="16">2026年12月</text>
+<polyline id="series-downloads" points="86.00,360.00 202.54,354.30 234.32,287.80 319.08,272.60 329.68,247.90 350.86,223.20 361.46,206.10 372.05,128.20 467.41,116.80 764.05,113.00 870.00,113.00" fill="none" stroke="#f04426" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
 <text x="478.00" y="427" text-anchor="middle" font-size="18">版本发布日期</text>
 <text x="23" y="217.50" text-anchor="middle" font-size="18" transform="rotate(-90 23 217.50)">累计下载</text>
 </g>

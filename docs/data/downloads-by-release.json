@@ -163,6 +163,16 @@
         "update": 1,
         "extension": 0
       }
+    },
+    {
+      "tag": "instant-v0.1.13",
+      "published_at": "2026-12-14T15:20:02Z",
+      "downloads": 0,
+      "components": {
+        "installer": 0,
+        "update": 0,
+        "extension": 0
+      }
     }
   ]
 }
