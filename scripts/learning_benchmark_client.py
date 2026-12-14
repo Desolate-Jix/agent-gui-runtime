@@ -312,14 +312,25 @@ class LearningBenchmarkClient:
             raise
 
     async def _stop_and_wait(self):
-        await self._invoke("instant_stop", {})
+        stop = await self._invoke("instant_stop", {})
         deadline = monotonic() + self.cleanup_timeout
+        settled_cancel = None
         while True:
             self._status = await self._invoke("instant_status", {})
             if self._status.get("cleanup_verified") is True:
                 return
             if monotonic() >= deadline:
                 raise TimeoutError("benchmark_cleanup_not_verified")
+            if stop.get("stop_requested") is False and not self._status.get("pending_ids"):
+                cancel = stop.get("task_plan_cancel_request_id")
+                if cancel and cancel != settled_cancel:
+                    result = await self._invoke("instant_result", {"request_id": cancel, "images": "none"})
+                    if result.get("request_id") != cancel or result.get("status") != "returned":
+                        raise ValueError("benchmark_plan_cancel_unresolved")
+                    settled_cancel = cancel
+                # A returned cancel request can still be waiting for the worker.
+                # Only the original owner can close the plan and admit stop.
+                stop = await self._invoke("instant_stop", {})
             await asyncio.sleep(self.poll_interval)
 
     async def __aexit__(self, exc_type, exc, tb):

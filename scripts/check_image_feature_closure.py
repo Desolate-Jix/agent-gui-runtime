@@ -8,12 +8,23 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import numpy as np
-from PIL import Image
+from PIL import Image, ImageDraw, ImageFont
 from app.learning_memory.image_verification import load_reference_image, match_image_check
 from app.learning_memory.workflow_trial import _command
 from app.learning_memory.workflow_execution_strategy import command_step
 from app.core.artifact_paths import read_artifact_bytes
 from scripts.payload_health_temp import _recursive_io_root, payload_health_temporary_directory
+
+
+def check_button_ocr():
+    """Run the same local decoder as the learned-button path, without a desktop."""
+    from app.learning_memory.button_text import _scan_tile
+    tile = Image.new("RGB", (144, 42), "white")
+    ImageDraw.Draw(tile).text((10, 6), "View Menu", font=ImageFont.load_default(size=21), fill="black")
+    rows = _scan_tile(tile)
+    if len(rows) != 1 or rows[0][0].strip().casefold() != "view menu":
+        raise ValueError("local_button_ocr_probe_failed")
+    return {"passed": True, "engine": "rapidocr_onnxruntime", "input_executed": False}
 
 
 def check():
@@ -52,10 +63,11 @@ def check():
                 raise ValueError('isolated image wait strategy mismatch: ' + kind)
             commands.append(kind)
         return {'passed': True, 'png_match': proof, 'command_kinds': commands,
+                'button_ocr': check_button_ocr(),
                 'strategies': ['learned', 'steps_only'], 'input_executed': False,
                 'recovery_consumption': check_recovery(root / 'recovery'),
                 'dependencies': {name: importlib.metadata.version(name)
-                                 for name in ('numpy', 'opencv-python', 'Pillow')}}
+                                 for name in ('numpy', 'opencv-python', 'Pillow', 'rapidocr-onnxruntime', 'onnxruntime')}}
 
 
 def check_recovery(root):

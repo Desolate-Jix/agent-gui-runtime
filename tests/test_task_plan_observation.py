@@ -56,9 +56,10 @@ def observation_scene(tmp_path, monkeypatch, *, service=None, capture_slow=0.0, 
     monkeypatch.setattr(module, "now_ns", clock.now_ns)
     calls = []
     def capture(coordinator, **kwargs):
-        calls.append(deepcopy({key: value for key, value in kwargs.items() if key != "cancelled"}))
         if kwargs["cancelled"]():
             raise ValueError("task_plan_observation_cancelled")
+        kwargs["before_capture"]()
+        calls.append(deepcopy({key: value for key, value in kwargs.items() if key not in {"cancelled", "before_capture"}}))
         clock.seconds += capture_slow
         path = tmp_path / "captures" / (kwargs["observation_id"] + ".png")
         Image.new("RGB", (80, 60), "white" if unchanged else (10 * len(calls), 0, 0)).save(path)

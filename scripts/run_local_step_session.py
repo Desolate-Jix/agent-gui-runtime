@@ -296,7 +296,7 @@ def run_step_command(coordinator, target, command, *, workflow_bindings=None,
             raise ValueError("drag_session_source_required")
         drag_target = load_session_drag_target(session_directory, request, target, execution_request_id)
     from app.function_memory.automatic_step import prepare_automatic_step
-    automatic = prepare_automatic_step(coordinator, target, command)
+    automatic = prepare_automatic_step(coordinator, target, command, execution_request_id)
     if automatic is not None:
         request = automatic.pop("request")
     # 默认时机由公共运行时决定，脚本只转交显式覆盖。
@@ -530,8 +530,15 @@ def initialize_session_resources(session_dir, recognition_source, *, parent_pid=
         host_identity=host_identity, runner_identity=runner_identity)
 
 
+def _pending_command_paths(out, done):
+    # A pre-submission cancellation writes its response first, then reserves
+    # the command ID. Never dispatch it, including after a host restart.
+    return sorted(p for p in (out / "commands").glob("*.json")
+        if p.name not in done and not (out / "responses" / p.name).exists())
+
+
 def _run_session():
-    from app.function_memory.automatic_step import standalone_command
+    from app.function_memory.automatic_step import standalone_learning_command
     from app.function_memory.automation_settings import learning_enabled
     parser = argparse.ArgumentParser()
     parser.add_argument("--output", type=Path, required=True)
@@ -714,7 +721,7 @@ def _run_session():
             settle_automatic_steps()
             if sync_function_learning_status(report, co._memory_library_root):
                 publish_report()
-            paths = sorted(p for p in (out / "commands").glob("*.json") if p.name not in done)
+            paths = _pending_command_paths(out, done)
             if not paths:
                 if tick_function_recording(report, recording_runtime) is not None:
                     publish_report()
@@ -730,7 +737,7 @@ def _run_session():
                         "message": str(error), "automatic_retry_allowed": False,
                         "next": "Inspect the original plan and receipts; do not replay uncertain input."}
                     publish_report()
-                paths = sorted(p for p in (out / "commands").glob("*.json") if p.name not in done)
+                paths = _pending_command_paths(out, done)
             if (out / "closing.json").is_file():
                 closing_id = json.loads((out / "closing.json").read_text(encoding="utf-8"))["request_id"]
                 paths.sort(key=lambda p: p.stem == closing_id)
@@ -750,7 +757,7 @@ def _run_session():
                 command = json.loads(path.read_text(encoding="utf-8"))
                 response["command"] = command
                 kind = command["kind"]
-                automatic_learning = standalone_command(command) and learning_enabled(co._memory_library_root)
+                automatic_learning = standalone_learning_command(command, path.stem) and learning_enabled(co._memory_library_root)
                 display_readonly = kind in {"agent_command_status", "grounding_status",
                     "capture", "desktop_capture", "read_text", "discover"} or (
                     kind == "function_recording" and (command.get("request") or {}).get("action") == "status")
@@ -912,7 +919,7 @@ def _run_session():
                 response["processes_after"] = sample_once()
             response["response_available_at"] = now()
             response["function_learning_enabled"] = learning_enabled(co._memory_library_root)
-            if standalone_command(command):
+            if standalone_learning_command(command, path.stem):
                 response["automatic_learning"] = {"enabled": automatic_learning,
                     "status": "pending" if automatic_learning else "off", "scope": "standalone_step"}
             write(out / "responses" / path.name, response)

@@ -22,6 +22,45 @@ def _png(image):
     return stream.getvalue()
 
 
+def _menu_with_note(text, *, labels=("File", "Edit", "View"), duplicate=False):
+    image = Image.new("RGB", (640, 330), "white")
+    draw = ImageDraw.Draw(image)
+    font = ImageFont.load_default(size=14)
+    for x, item in zip((14, 64, 115), labels):
+        draw.text((x, 49), item, fill="black", font=font)
+    draw.text((17, 109), text, fill="black", font=font)
+    if duplicate:
+        draw.text((64, 210), "Edit", fill="black", font=font)
+    return image
+
+
+def _menu_choices(before, after):
+    return button_contexts.extract_button_contexts(_png(before), _png(after),
+        target_bbox=[113, 45, 32, 24])["candidates"]
+
+
+@pytest.mark.parametrize("label", ["Inventory count", "Dispatch load report"])
+def test_automatic_menu_neighbour_outranks_unchanged_document_text(label):
+    before = _menu_with_note(label)
+    after = before.copy()
+    ImageDraw.Draw(after).rectangle((120, 74, 310, 94), fill="gray")
+    box = _menu_choices(before, after)[0]["bbox"]
+    assert 60 <= box["x"] < 70 and 45 <= box["y"] <= 60
+    assert box["x"] + box["w"] < 113
+
+
+@pytest.mark.parametrize("case", ["changed", "duplicate", "two_labels"])
+def test_unproven_neighbour_is_not_used_as_a_menu_anchor(case):
+    labels = ("", "Edit", "View") if case == "two_labels" else ("File", "Edit", "View")
+    before = _menu_with_note("Inventory count", labels=labels, duplicate=case == "duplicate")
+    after = before.copy()
+    if case == "changed":
+        ImageDraw.Draw(after).rectangle((64, 46, 94, 68), fill="white")
+    for candidate in _menu_choices(before, after):
+        box = candidate["bbox"]
+        assert not (60 <= box["x"] < 70 and 45 <= box["y"] <= 60)
+
+
 def _page(*, duplicate=False, inverse=False):
     image = Image.new("RGB", (640, 330), "white")
     draw = ImageDraw.Draw(image)

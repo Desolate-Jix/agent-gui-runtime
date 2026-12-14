@@ -23,14 +23,27 @@ from tests.test_task_plan_runner import TARGET
 
 @pytest.fixture
 def blocked(original, tmp_path, monkeypatch):
-    def create(*, asynchronous=False, resized=True, legacy=False, geometry_changed=False):
+    def create(*, asynchronous=False, resized=True, legacy=False, geometry_changed=False, semantic=False, prefix=False):
         _, root, _, _, _, _ = original
         source_original = original
         if geometry_changed:
             source_original = (*original[:5], {**original[5],
                 "target_bbox": [30, 12, 20, 15], "anchor_bbox": [2, 12, 14, 15]})
             monkeypatch.setattr("app.learning_memory.button_text._read_rows", lambda _: ())
-        catalog, entry, _ = _save_original(source_original)
+        catalog, entry, _ = _save_original(source_original, after=not semantic)
+        if prefix:
+            from app.function_memory.authoring import propose_step
+            definition = deepcopy(entry["definition"])
+            source_session, _, _, response, _, inputs = original
+            menu = deepcopy(response)
+            menu["command"]["request"]["goal"] = "Open the menu"
+            write_json_snapshot(source_session / "responses" / "menu.json", menu)
+            first = propose_step(source_session, root, {**inputs, "execution_request_id": "menu"})["step"]
+            first["step_id"] = "open-menu"
+            first["verification"] = {"kind": "agent_judgment", "review_policy": "always_main",
+                                     "decision_condition": "The menu is open."}
+            definition["plan"]["steps"].insert(0, first)
+            entry = catalog.save(definition, parent_revision_sha256=entry["revision_sha256"])
         catalog.review(entry["memory_id"], entry["revision_sha256"], reviewer_kind="agent",
             reviewer_id="offline-test", reason="Original image binding checked")
         plan = catalog.compile(entry["memory_id"], entry["revision_sha256"], {}, mode="trial",
@@ -43,6 +56,15 @@ def blocked(original, tmp_path, monkeypatch):
             target_identity=lambda: deepcopy(TARGET), reviewed_runtime=WorkflowRuntime(session, co))
         started = runtime.control({"action": "start", "plan": plan,
             "recovery_policy": "intervention_v1"}, "diagnostic-start")
+        if prefix:
+            from tests.test_task_plan_runner import complete_original
+            complete_original(SimpleNamespace(runtime=runtime, session=session, run_id=started["run_id"]), native=False)
+            first_wait = runtime.tick(force=True)
+            request = first_wait["caller_controls"]["review"]["request"]
+            reviewed = runtime.control({**request, "verdict": "success", "reason": "Menu is open."}, "review-first")
+            resumed = runtime.control(reviewed["caller_controls"]["continue"]["request"], "continue-first")
+            if resumed.get("pending") is None:
+                runtime.tick(force=True)
         pending = runtime.backend.status(started["run_id"])["pending"]
         execution_id, command = pending["execution_request_id"], pending["suggested_command"]
         size = [160, 120] if resized and not geometry_changed else [80, 60]
@@ -57,7 +79,7 @@ def blocked(original, tmp_path, monkeypatch):
             "sha256": sha256(image.read_bytes()).hexdigest(), "image_size": dict(zip(("width", "height"), size)),
             "window_size": dict(zip(("width", "height"), size)), "window_identity": deepcopy(TARGET),
             "window_rect": [0, 0, *size], "application": deepcopy(entry["definition"]["application"])}
-        action = plan["steps"][0]["action"]
+        action = next(row["action"] for row in plan["steps"] if row["step_id"] == pending["step_id"])
         with MemoryWorkspace(root) as library:
             resolution = resolve_target_recipe(library, action["target_memory"], frame=frame,
                 observations={}, bindings={"action": action})
@@ -164,6 +186,72 @@ def test_real_resolver_rejection_projects_only_read_only_current_wait(blocked, a
     assert "memory_diagnostic" not in s.runtime._review_snapshot({**cancelled, "memory_diagnostic": diagnostic})
 
 
+@pytest.mark.parametrize("asynchronous", [False, True])
+def test_memory_miss_handoff_requires_settlement_and_a_new_visual_plan(blocked, asynchronous):
+    s = blocked(asynchronous=asynchronous, semantic=True)
+    p = s.waiting
+    handoff = p["memory_handoff"]
+    assert handoff["action_executed"] is handoff["automatic_retry_allowed"] is False
+    assert handoff["authorizes_action"] is False
+    assert handoff["execution_request_id"] == s.execution_id
+    assert handoff["completed_step_ids"] == []
+    plan = handoff["remaining_plan"]
+    source = s.command["action_review"]["plan"]
+    assert "function_memory" not in plan and "target_memory" not in plan["steps"][0]["action"]
+    assert plan["completion"] == source["completion"] and plan["steps"][0]["verification"] == source["steps"][0]["verification"]
+    assert "prefix_sha256" not in handoff["successor_fields"]
+    assert len(list((s.session / "commands").glob("trial-exec-*.json"))) == 1
+    request = {"action": "start", "plan": plan, "successor": {**handoff["successor_fields"],
+        "successor_request_id": "inspect-current-target", "prefix_sha256": p["prefix_sha256"],
+        "reason": "Main checked the missed control and the current application."}}
+    s.runtime.requires_client_vision = True
+    with pytest.raises(ValueError, match="vision_capabilities_required"):
+        s.runtime.control(request, "no-vision")
+    request["vision_capabilities"] = {"current_vision": "supported", "image_transport": "supported"}
+    with pytest.raises(ValueError, match="not_terminal|active"):
+        s.runtime.control(request, "too-early")
+    cancelling = s.runtime.control(handoff["cancel_request"], "settle")
+    assert "memory_handoff" not in cancelling
+    final = s.runtime.tick(force=True)
+    assert final["runner_state"] == final["status"] == "cancelled"
+    assert final["history"][-1]["action_executed"] is False and "memory_handoff" not in final
+    with pytest.raises(ValueError, match="parent_binding_mismatch"):
+        s.runtime.control(request, "stale-prefix")
+    request["successor"]["prefix_sha256"] = final["prefix_sha256"]
+    child = s.runtime.control(request, "new-ordinary-plan")
+    assert child["successor_of"] == p["run_id"] and child["wait_reason"] == "execution_pending"
+    assert "target_memory" not in child["pending"]["suggested_command"]["request"]
+    assert len(list((s.session / "commands").glob("trial-exec-*.json"))) == 2
+
+
+def test_never_strip_a_required_image_verification_to_force_fallback(blocked):
+    s = blocked()
+    assert "memory_diagnostic" in s.waiting and "memory_handoff" not in s.waiting
+
+
+def test_handoff_keeps_only_the_unexecuted_suffix_and_rejects_an_uncertain_prefix(blocked):
+    from app.execution.task_plan_review import ordinary_click_handoff
+    s = blocked(semantic=True, prefix=True)
+    p = s.waiting
+    handoff = p["memory_handoff"]
+    assert handoff["completed_step_ids"] == ["open-menu"]
+    assert [step["step_id"] for step in handoff["remaining_plan"]["steps"]] == [p["current_step_id"]]
+    assert len(list((s.session / "commands").glob("trial-exec-*.json"))) == 2
+    for change in ("unknown", "ambiguous", "repeated", "recovery", "cancel"):
+        modified = deepcopy(p)
+        if change == "unknown":
+            modified["history"][0]["action_executed"] = None
+        if change == "ambiguous":
+            modified["memory_diagnostic"]["details"][0]["matcher_status"] = "ambiguous"
+        if change == "repeated":
+            modified["review_packet"]["reason"] = "repeated_obstruction"
+        if change == "recovery":
+            modified["intervention_recovery"] = {"status": "pending"}
+        if change == "cancel":
+            modified["cancel_requests"] = {"cancel-1": "pending"}
+        assert ordinary_click_handoff(s.runtime.backend, modified, modified["review_packet"]) is None
+
+
 @pytest.mark.parametrize("resized", [False, True])
 def test_same_size_not_found_and_old_missing_details_do_not_invent_a_size_cause(blocked, resized):
     s = blocked(resized=resized, legacy=resized)
@@ -235,6 +323,27 @@ def test_collector_keeps_only_requested_json_and_projection_does_no_io(blocked, 
     monkeypatch.setattr(Path, "read_bytes", forbidden)
     monkeypatch.setattr("app.learning_memory.receipt_adapter.read_json_snapshot", forbidden)
     assert memory_diagnostic(packet, s.waiting, paths) == s.waiting["memory_diagnostic"]
+
+
+@pytest.mark.parametrize("reason,score,valid", [
+    ("local_ocr_failed", .99998, True), ("local_ocr_failed", True, False),
+    ("local_ocr_failed", 1.1, False), ("untrusted text", 1.0, False)])
+def test_ocr_diagnostic_preserves_bounded_scores_and_fixed_reason_only(blocked, reason, score, valid):
+    s = blocked(asynchronous=True)
+    artifacts = artifacts_for(s)
+    path = "agent-commands/" + s.execution_id + ".json"
+    terminal = json.loads(artifacts[path])
+    receipt = terminal["result"]
+    resolution = receipt["memory_resolution"]
+    resolution["evidence"]["matcher_diagnostics"][0].update(text_reason=reason, image_match_score=score)
+    receipt["function_memory_grounding_rejection"]["resolution_sha256"] = digest(resolution)
+    artifacts[path] = json.dumps(terminal).encode()
+    result = memory_diagnostic(s.waiting["review_packet"], s.waiting, artifacts)
+    if valid:
+        assert result["details"] == resolution["evidence"]["matcher_diagnostics"]
+        assert result["action_executed"] is False
+    else:
+        assert result is None
 
 
 @pytest.mark.parametrize("change", ["run", "step", "execution", "packet_unknown", "terminal_missing",

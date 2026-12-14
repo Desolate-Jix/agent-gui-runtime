@@ -49,8 +49,9 @@ def _identity(reader, handle, pid):
     executable = ntpath.basename(value["executable_path"])
     if not executable or executable == value["executable_path"]:
         raise ValueError("memory_observation_executable_invalid")
+    from app.agent.packaged_application_identity import package_scope
     return {"handle": handle, "process_id": pid,
-            "process_create_time": value["process_create_time"]}, executable
+            "process_create_time": value["process_create_time"]}, executable, package_scope(value.get("packaged_application") or {})
 
 
 def _image(path, geometry):
@@ -86,7 +87,7 @@ def capture_memory_observation(coordinator, handle, pid, *, image_path=None, rec
     manager = coordinator._windows()
     before, geometry = _bound(manager, handle, pid)
     reader = WindowsNativeIdentityReader(window_manager=manager)
-    identity, executable = _identity(reader, handle, pid)
+    identity, executable, package = _identity(reader, handle, pid)
     window_class = _window_class(handle)
     capture = None
     if image_path is None:
@@ -111,6 +112,8 @@ def capture_memory_observation(coordinator, handle, pid, *, image_path=None, rec
              "application": {"executable_name": executable}}
     if window_class:
         frame["application"]["window_class"] = window_class
+    if package is not None:
+        frame["application"].update(package)
     if _needs_uia(recipe):
         snapshot = WindowsUIAProvider().snapshot_window(before)
         if (isinstance(snapshot, dict) and snapshot.get("status") == "ok"
@@ -125,9 +128,9 @@ def capture_memory_observation(coordinator, handle, pid, *, image_path=None, rec
     else:
         uia = {"status": "not_required"}
     _, after_geometry = _bound(manager, handle, pid)
-    after_identity, after_executable = _identity(reader, handle, pid)
+    after_identity, after_executable, after_package = _identity(reader, handle, pid)
     if (after_geometry != geometry or after_identity != identity or after_executable != executable
-            or _window_class(handle) != window_class):
+            or _window_class(handle) != window_class or after_package != package):
         raise ValueError("memory_observation_identity_changed")
     if sha256(read_artifact_bytes(path)).hexdigest() != digest:
         raise ValueError("memory_observation_capture_changed")

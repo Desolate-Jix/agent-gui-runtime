@@ -27,6 +27,15 @@ def _parameters(plan):
 
 
 def _template(plan):
+    if plan["schema_version"] == "task_plan.v2":
+        # This is a new function template, never a rewrite of the original v2
+        # execution. Keep its original result checks and derive only the fixed
+        # sequence boundary which v2 itself does not declare.
+        steps = deepcopy(plan["steps"])
+        title = " → ".join(step["action"]["goal"] for step in steps if step["action"]["kind"] == "click")[:200]
+        return {"schema_version": "task_plan.v3", "title": title or "Reviewed fixed UI sequence",
+            "goal": "Complete the reviewed fixed UI sequence.", "steps": steps,
+            "completion": {"step_id": steps[-1]["step_id"], "verification": deepcopy(steps[-1]["verification"])}}
     return {key: deepcopy(plan[key]) for key in ("schema_version", "title", "goal", "steps", "completion")}
 
 
@@ -50,12 +59,30 @@ def _parameterize(plan):
 
 
 def _eligible(plan):
-    if (plan["schema_version"] != "task_plan.v3" or "function_memory" in plan
+    if (plan["schema_version"] not in {"task_plan.v2", "task_plan.v3"} or "function_memory" in plan
             or any(type(value) not in (bool, str, int) for value in plan["inputs"].values())):
         return False
     actions = [step["action"] for step in plan["steps"]]
     return (any(a["kind"] == "click" and "target" not in a for a in actions)
             and len(_parameterize(plan)["inputs"]) <= 128)
+
+
+def _fixed_inputs(plan):
+    """Project only referenced parameters. Keep the original request and evidence intact."""
+    from .cards import _references
+    names = set(_references(plan["steps"])) | set(_references(plan.get("completion")))
+    return {**plan, "inputs": {k: v for k, v in plan["inputs"].items() if k in names}}
+
+
+def pinned_invocation(plan, record):
+    """Previously pinned runs can still require the complete original input set."""
+    original = _parameterize(plan)
+    fixed = _fixed_inputs(original)
+    if fixed["inputs"].keys() == original["inputs"].keys():
+        return original
+    if record["memory_id"] in plan_memory_ids(record["executable"], original, record.get("application")):
+        return original
+    return fixed
 
 
 def _contract(plan):
@@ -68,8 +95,79 @@ def _contract(plan):
     return template
 
 
-def _id(executable, plan):
-    return "auto-plan-" + _digest([executable, _contract(plan), _parameters(plan)])
+def _id(executable, plan, *, application=None):
+    from app.agent.packaged_application_identity import package_scope, shared_application_host
+    identity = [executable, _contract(plan), _parameters(plan)]
+    package = package_scope(application or {}) if shared_application_host(executable) else None
+    if package is not None:
+        identity.append(package)
+    return "auto-plan-" + _digest(identity)
+
+
+def plan_memory_ids(executable, plan, application=None):
+    """Recognize a pinned old revision without treating its name as authority."""
+    ids = {_id(executable, plan)}
+    if application:
+        ids.add(_id(executable, plan, application=application))
+    return ids
+
+
+def _shared_application(target, executable):
+    from app.agent.packaged_application_identity import package_scope
+    from .invocation_admission import _actual_application
+    actual = _actual_application(target)
+    package = package_scope(actual)
+    if actual["executable_name"].casefold() != executable or package is None:
+        raise ValueError("automatic_learning_package_unavailable")
+    application = {"executable_name": executable, **package}
+    if type(actual.get("window_class")) is str and actual["window_class"].strip():
+        application["window_class"] = actual["window_class"]
+    return application
+
+
+def _shared_entry_matches(entry, application):
+    from app.agent.packaged_application_identity import package_scope
+    from .cards import application_matches
+    review = entry.get("review") or {}
+    return (package_scope(entry["definition"]["application"]) is not None
+        and application_matches(entry["definition"]["application"], application)
+        and review.get("reviewer_kind") == "runtime" and review.get("reviewer_id") == "verified-plan-learning")
+
+
+def validate_automatic_plan_application(backend, run_id, plan, target):
+    """Recheck shared-host scope for every queued action and original input claim."""
+    from app.agent.packaged_application_identity import shared_application_host
+    from .cards import application_filter, application_matches
+    record = _read(_journal(backend, run_id))
+    if record is None:
+        return
+    if (type(record) is not dict or not {"executable", "memory_id", "revision_sha256", "mode"} <= set(record)
+            or type(record["executable"]) is not str or record["mode"] not in {"learn", "trial", "reuse"}):
+        raise ValueError("automatic_learning_dispatch_journal_changed")
+    shared = shared_application_host(record["executable"])
+    if "application" in record and (not shared or type(record["application"]) is not dict
+            or application_filter(record["application"]) != record["application"]
+            or record["application"].get("executable_name") != record["executable"]):
+        raise ValueError("automatic_learning_dispatch_journal_changed")
+    if (_application(target) != record["executable"]
+            or record["memory_id"] not in plan_memory_ids(record["executable"], pinned_invocation(plan, record), record.get("application"))):
+        raise ValueError("automatic_learning_application_changed")
+    memory = plan.get("function_memory") or {}
+    if record["mode"] != "learn" and any(memory.get(key) != record[key] for key in ("memory_id", "revision_sha256", "mode")):
+        raise ValueError("automatic_learning_dispatch_plan_changed")
+    if not shared:
+        return
+    actual = _shared_application(target, record["executable"])
+    if record.get("application") is not None and not application_matches(record["application"], actual):
+        raise ValueError("automatic_learning_application_changed")
+    if record["mode"] == "learn":
+        if record.get("application") is None:
+            raise ValueError("automatic_learning_package_unavailable")
+        return
+    entry = FunctionMemoryCatalog(backend.function_memory_library_root / "function-memory").get(
+        record["memory_id"], record["revision_sha256"])
+    if not _shared_entry_matches(entry, actual):
+        raise ValueError("automatic_learning_application_changed")
 
 
 def preserves_requested_verification(backend, plan):
@@ -81,7 +179,9 @@ def preserves_requested_verification(backend, plan):
     entry = catalog.get(binding["memory_id"], binding["revision_sha256"])
     review = entry.get("review") or {}
     return (review.get("reviewer_kind") == "runtime" and review.get("reviewer_id") == "verified-plan-learning"
-            and binding["memory_id"] == _id(entry["definition"]["application"]["executable_name"].casefold(), plan))
+            and binding["memory_id"] in plan_memory_ids(
+                entry["definition"]["application"]["executable_name"].casefold(), plan,
+                entry["definition"]["application"]))
 
 
 def _journal(backend, run_id):
@@ -101,7 +201,7 @@ def _read(path):
         return None
 
 
-def select_plan(backend, run_id, plan, read_target):
+def select_plan(backend, run_id, plan, read_target, *, pending_journal=None):
     """Pin opt-in and routing before any input; retrying the same ID cannot switch routes."""
     path = _journal(backend, run_id)
     original = _digest(plan)
@@ -116,28 +216,58 @@ def select_plan(backend, run_id, plan, read_target):
             raise ValueError("automatic_learning_request_changed")
         if artifact_io_path(backend._path(run_id)).is_file():
             return backend._source(backend.status(run_id))["plan"]
-    invocation = _parameterize(plan)
+    if prior is None:
+        parameterized = _parameterize(plan)
+        invocation = _fixed_inputs(parameterized)
+    else:
+        invocation = pinned_invocation(plan, prior)
     catalog = FunctionMemoryCatalog(root / "function-memory")
     if prior is None:
         try:
             executable = _application(target)
+            from app.agent.packaged_application_identity import shared_application_host
+            application = _shared_application(target, executable) if shared_application_host(executable) else None
         except (OSError, psutil.Error, ValueError):
             return plan
-        key = _id(executable, invocation)
+        key = _id(executable, invocation, application=application)
         try:
             entry = catalog.get(key)
         except ValueError as error:
             if str(error) != "function_memory_not_found":
                 raise
             entry = None
+        if entry is None and application is not None:
+            # Older automatic revisions may already carry real original package
+            # proof under the former executable-only hash. Preserve only those.
+            try:
+                legacy = catalog.get(_id(executable, invocation))
+            except ValueError as error:
+                if str(error) != "function_memory_not_found":
+                    raise
+            else:
+                if _shared_entry_matches(legacy, application):
+                    entry, key = legacy, legacy["memory_id"]
         mode = "learn"
         if entry is not None:
-            if entry["status"] not in {"reviewed", "enabled"}:
+            from .cards import _has_literal_binding, has_known_values_in_semantics
+            if (_has_literal_binding(entry["definition"]["plan"])
+                    or has_known_values_in_semantics(entry["definition"], parameterized["inputs"])):
+                return plan
+            if (entry["status"] not in {"reviewed", "enabled"}
+                    or application is not None and not _shared_entry_matches(entry, application)):
                 return plan
             mode = "reuse" if entry["status"] == "enabled" else "trial"
         prior = {"request_sha256": original, "target": target, "executable": executable,
                  "memory_id": key, "mode": mode, "revision_sha256": entry["revision_sha256"] if entry else None}
-        _record(path, prior)
+        if plan["schema_version"] == "task_plan.v2":
+            prior["source_plan_schema_version"] = "task_plan.v2"
+        if application is not None:
+            prior["application"] = application
+        if pending_journal is None:
+            _record(path, prior)
+        else:
+            # Admission commits this only after rejecting invalid requests.
+            pending_journal.update(prior)
     if prior["mode"] == "learn":
         return plan
     selected = catalog.compile(prior["memory_id"], prior["revision_sha256"], invocation["inputs"],
@@ -170,6 +300,8 @@ def bind_automatic_plan_admission(coordinator, target, bindings, *, window_ident
     journal = _journal(backend, run_id)
     record = _read(journal)
     if record is None:
+        from .invocation_admission import bind_prepared_memory_admission
+        bind_prepared_memory_admission(target, bindings, window_identity=window_identity, backend=backend)
         return
     pinned = deepcopy(record)
     bound = deepcopy(bindings)
@@ -196,6 +328,7 @@ def bind_automatic_plan_admission(coordinator, target, bindings, *, window_ident
         if read_json_snapshot(command_path) != pending["suggested_command"]:
             raise ValueError("automatic_learning_dispatch_command_changed")
         plan = backend._source(state)["plan"]
+        validate_automatic_plan_application(backend, run_id, plan, identity)
         memory = plan.get("function_memory") or {}
         steps = [step for step in plan["steps"] if step["step_id"] == pending["step_id"]]
         if (len(steps) != 1 or steps[0]["action"] != bound.get("action")
@@ -203,7 +336,7 @@ def bind_automatic_plan_admission(coordinator, target, bindings, *, window_ident
                 or plan["inputs"] != bound.get("inputs") or bound.get("outputs") != {}
                 or any(memory.get(key) != pinned.get(key)
                        for key in ("memory_id", "revision_sha256", "mode"))
-                or memory.get("memory_id") != _id(pinned["executable"], plan)):
+                or memory.get("memory_id") not in plan_memory_ids(pinned["executable"], plan, pinned.get("application"))):
             raise ValueError("automatic_learning_dispatch_plan_changed")
         entry = FunctionMemoryCatalog(root / "function-memory").get(memory["memory_id"])
         if (entry["revision_sha256"] != memory["revision_sha256"]
@@ -221,19 +354,35 @@ def bind_automatic_plan_admission(coordinator, target, bindings, *, window_ident
 def _save_verified(backend, record, plan, state, catalog):
     from .authoring import propose_step
     from .automatic import suggest_runtime_click
+    from .cards import _has_literal_binding, has_known_values_in_semantics
+    from app.execution.task_plan_contract import observable_completion
 
     plan = _parameterize(plan)
     template = _template(plan)
+    source_version = plan["schema_version"]
+    if source_version != "task_plan.v2" and (_has_literal_binding(template) or has_known_values_in_semantics(
+            {"title": template["title"], "plan": template}, plan["inputs"])):
+        raise ValueError("automatic_learning_task_values_in_fixed_semantics")
     learned = 0
+    learned_ids, omitted = [], []
     application = None
     for step, row in zip(template["steps"], state["history"], strict=True):
         action = step["action"]
         if action["kind"] != "click" or "target" in action:
+            omitted.append({"step_id": step["step_id"], "reason": "not_a_learned_fixed_click"})
             continue
+        if source_version == "task_plan.v2":
+            single = {**template, "title": action["goal"], "steps": [step],
+                "completion": {"step_id": step["step_id"], "verification": step["verification"]}}
+            if _has_literal_binding(single) or has_known_values_in_semantics(
+                    {"title": single["title"], "plan": single}, plan["inputs"]):
+                omitted.append({"step_id": step["step_id"], "reason": "current_task_values_in_fixed_semantics"})
+                continue
         request_id = row["execution_request_id"]
         suggestion = suggest_runtime_click(backend.session, request_id, verified_plan_effect=True)
         if suggestion["status"] != "suggested":
             # A data-dependent selection stays on the original recognition path.
+            omitted.append({"step_id": step["step_id"], "reason": suggestion.get("reason", "fixed_control_unproven")})
             continue
         boxes = {name: box for name, box in suggestion["boxes"].items() if box is not None}
         candidate = propose_step(backend.session, backend.function_memory_library_root,
@@ -256,22 +405,101 @@ def _save_verified(backend, record, plan, state, catalog):
         if candidate["application"]["executable_name"].casefold() != record["executable"]:
             raise ValueError("automatic_learning_application_changed")
         app = candidate["application"]
+        from app.agent.packaged_application_identity import package_scope, shared_application_host
+        if shared_application_host(record["executable"]):
+            package = package_scope(app)
+            if package is None or record.get("application") is not None and package != package_scope(record["application"]):
+                raise ValueError("automatic_learning_application_changed")
         if learned and app != application:
             raise ValueError("automatic_learning_application_changed")
         application = app
         action["target_memory"] = candidate["step"]["action"]["target_memory"]
+        learned_ids.append(step["step_id"])
         learned += 1
+    if source_version == "task_plan.v2":
+        # The final step of a reusable v3 sequence must have an observable
+        # effect. Main-only checks remain valid inside a contiguous sequence.
+        learned_set = set(learned_ids)
+        begin = best_begin = best_end = 0
+        for end, step in enumerate(template["steps"], 1):
+            if step["step_id"] not in learned_set:
+                begin = end
+                continue
+            if end - begin > best_end - best_begin and observable_completion(step["verification"]):
+                best_begin, best_end = begin, end
+        selected = template["steps"][best_begin:best_end]
+        if not selected:
+            omitted.extend({"step_id": key, "reason": "no_observable_completion"} for key in learned_ids)
+            learned = 0
     if not learned:
-        return {"status": "no_fixed_controls"}
-    definition = {"schema_version": "function_memory.v2", "memory_id": record["memory_id"],
-                  "title": plan["title"], "parameters": _parameters(plan), "application": application,
+        return {"status": "no_fixed_controls", **({"coverage": {
+            "source_plan_schema_version": source_version,
+            "source_step_ids": [step["step_id"] for step in template["steps"]],
+            "learned_step_ids": [], "full_source_plan": False, "omitted_steps": omitted}}
+            if source_version == "task_plan.v2" else {})}
+    memory_id, coverage = record["memory_id"], None
+    plan = pinned_invocation(plan, record)
+    agent_prepares = ["Prepare the current task data and select the application."]
+    if source_version == "task_plan.v2":
+        agent_prepares.append("Prepare the application state before the first displayed fixed step. "
+            "This function covers only its displayed steps; other task steps must be handled separately.")
+        source_ids = [step["step_id"] for step in template["steps"]]
+        # Removing a gap must never join actions whose intervening application
+        # state is unknown. Save one contiguous fixed function and expose the
+        # omitted source steps instead of upgrading a mixed plan silently.
+        selected_ids = [step["step_id"] for step in selected]
+        selected_set = set(selected_ids)
+        full = selected_ids == source_ids
+        omitted.extend({"step_id": step_id, "reason": "outside_selected_contiguous_function"}
+            for step_id in learned_ids if step_id not in selected_set)
+        coverage = {"source_plan_schema_version": source_version, "source_step_ids": source_ids,
+            "learned_step_ids": selected_ids, "full_source_plan": full, "omitted_steps": omitted}
+        if not full:
+            template["steps"] = selected
+            template["title"] = " → ".join(step["action"]["goal"] for step in selected)[:200]
+            template["completion"] = {"step_id": selected[-1]["step_id"],
+                "verification": deepcopy(selected[-1]["verification"])}
+            plan = _fixed_inputs({**template, "inputs": plan["inputs"]})
+            memory_id = _id(record["executable"], plan, application=application)
+    definition = {"schema_version": "function_memory.v2", "memory_id": memory_id,
+                  "title": template["title"], "parameters": _parameters(plan), "application": application,
                   "plan": template, "function_contract": {"function_id": "runtime.learned_function",
                   "completion_scope": "fixed_ui_sequence", "preparation": {},
-                  "agent_prepares": ["Prepare the current task data and select the application."],
-                  "return_to_agent": {"verification_required": True, "checklist": [plan["goal"]]}}}
-    entry = catalog.save(definition, automatic_review={"reviewer_kind": "runtime",
-        "reviewer_id": "verified-plan-learning", "reason": "Bound to successful original plan receipts and control regions."})
-    return {"status": "saved_for_trial", "revision_sha256": entry["revision_sha256"], "learned_clicks": learned}
+                  "agent_prepares": agent_prepares,
+                  "return_to_agent": {"verification_required": True, "checklist":
+                      ["Check the current task's data and business result against this invocation's request."]
+                      if source_version == "task_plan.v2" else [plan["goal"]]}}}
+    review = {"reviewer_kind": "runtime", "reviewer_id": "verified-plan-learning",
+        "reason": "Bound to successful original plan receipts and control regions."}
+    entry = None
+    if coverage is not None and not coverage["full_source_plan"]:
+        try:
+            previous = catalog.get(memory_id)
+        except ValueError as error:
+            if str(error) != "function_memory_not_found":
+                raise
+        else:
+            # A shorter fixed function may already have its own original
+            # reviewed assets. Keep that immutable revision; new receipt IDs
+            # are not grounds to replace its templates or reset activation.
+            old = previous["definition"]
+            if (previous["status"] not in {"reviewed", "enabled"} or previous["review"] != review
+                    or old["application"] != definition["application"]
+                    or old["parameters"] != definition["parameters"]
+                    or old.get("function_contract") != definition["function_contract"]
+                    or _contract(old["plan"]) != _contract(template)):
+                raise ValueError("automatic_learning_existing_fixed_function_changed")
+            entry = previous
+    if entry is None:
+        from .service import FunctionMemoryService
+        # Include all Main reviews, captures and terminal receipts in the
+        # final source check for both plan versions.
+        for row in state["history"]:
+            FunctionMemoryService._evidence(backend.session, row["evidence_refs"])
+        entry = catalog.save(definition, automatic_review=review)
+    return {"status": "saved_for_trial", "revision_sha256": entry["revision_sha256"],
+        "learned_clicks": len(coverage["learned_step_ids"]) if coverage else learned,
+        **({"memory_id": entry["memory_id"], "coverage": coverage} if coverage else {})}
 
 
 def finish_plan(backend, snapshot):
@@ -291,7 +519,8 @@ def finish_plan(backend, snapshot):
                                                 library_root=root)
                 run_id = snapshot["run_id"]
                 if record["mode"] == "learn":
-                    plan = service._validated_run_plan(run_id)
+                    plan = (service._validated_run_plan(run_id, allow_reviewed_v2=True)
+                        if record.get("source_plan_schema_version") == "task_plan.v2" else service._validated_run_plan(run_id))
                     if _digest(plan) != record["request_sha256"]:
                         raise ValueError("automatic_learning_original_plan_changed")
                     outcome = _save_verified(backend, record, plan, backend.status(run_id), service.catalog)
@@ -314,4 +543,6 @@ def project_learning(backend, snapshot, *, record=None):
         record = _read(_journal(backend, snapshot["run_id"]))
     if record is not None:
         snapshot["automatic_learning"] = {key: record[key] for key in ("memory_id", "revision_sha256", "mode")}
+        if "source_plan_schema_version" in record:
+            snapshot["automatic_learning"]["source_plan_schema_version"] = record["source_plan_schema_version"]
         snapshot["automatic_learning"].update(record.get("outcome", {}))

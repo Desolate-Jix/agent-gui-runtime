@@ -11,6 +11,7 @@ from math import isfinite
 
 from PIL import Image
 
+from app.agent.native_identity import validate_native_identity_fact
 from app.core.json_snapshot import read_json_snapshot
 from app.core.artifact_paths import read_artifact_bytes
 from app.desktop_review.external_mapping import canonical_json_bytes
@@ -22,7 +23,7 @@ from app.learning_memory.target_resolution import resolve_target_recipe
 from app.learning_memory.target_read import target_read_scope
 from app.learning_memory.templates import _root as template_root, match_template_frame
 from app.learning_memory.workspace import MemoryWorkspace
-from .authoring import _box, _distinct_target_anchor
+from .authoring import _box, _captured_application, _distinct_target_anchor
 from .catalog import _definition
 
 
@@ -62,7 +63,7 @@ def _action_binding(action, event):
             and physical.get("kind") == "click"
             and action.get("click_kind", "single") == hints.get("click_kind") == physical.get("click_kind"))
     elif action["kind"] == "click":
-        valid = (event["kind"] == "step" and event["operation"] == "execute_recognition_plan"
+        valid = (event["kind"] in {"step", "grounding_execute"} and event["operation"] == "execute_recognition_plan"
             and action["goal"] == hints.get("goal")
             and action.get("click_kind", "single") == hints.get("click_kind", "single"))
     elif action["kind"] == "input_sequence":
@@ -104,10 +105,12 @@ def _context(library, definition, step_id):
     descriptor = read_json_snapshot(library._artifact_file(descriptor_path(source), "原存档来源"))
     event = descriptor["event"]
     _action_binding(step["action"], event)
-    for view in ("before", "after"):
-        application = event[view].get("application")
-        if application is not None and application != definition["application"]:
-            raise ValueError("function_memory_edit_application_mismatch")
+    native = event.get("target_before")
+    fact = (validate_native_identity_fact(native, target_window_handle=native.get("target_window_handle"))
+            if type(native) is dict else None)
+    application = _captured_application(event, fact)
+    if application != definition["application"]:
+        raise ValueError("function_memory_edit_application_mismatch")
     before_frame, before_raw = _frame(library, source["screenshot_sha256"])
     templates = {name: library.load_control_template_evidence(locator["template_id"])
         for name, locator in (("target", recipe["strategies"][0]), ("anchor", anchors[0]))}
@@ -140,7 +143,7 @@ def _context(library, definition, step_id):
     return {"definition": definition, "step": step, "recipe": recipe, "before": before,
         "before_frame": before_frame, "before_raw": before_raw, "after_frame": after_frame,
         "after_raw": after_raw, "templates": templates, "boxes": boxes, "padding": padding,
-        "event": event, "check": check,
+        "event": event, "check": check, "application": application, "native_identity": fact,
         "after_evidence_only": auxiliary is not None,
         "completion_linked": shared}
 
@@ -240,19 +243,13 @@ def _save_template(library, content, original, padding):
 
 def _archived_resolution(library, context, reference, action):
     """Run the real resolver with archived identity, never a fabricated capture."""
-    from pathlib import PureWindowsPath
-    from app.agent.native_identity import validate_native_identity_fact
     from app.execution.task_plan_contract import validate_task_plan_target
     original = context["event"]["before"]
-    identity, application = original.get("window_identity"), original.get("application")
-    native = context["event"].get("target_before")
-    fact = (validate_native_identity_fact(native, target_window_handle=native.get("target_window_handle"))
-            if type(native) is dict else None)
+    identity, application = original.get("window_identity"), context["application"]
+    fact = context["native_identity"]
     if identity is None and fact is not None:
         identity = {"handle": fact["target_window_handle"], "process_id": fact["process_id"],
                     "process_create_time": fact["process_create_time"]}
-    if application is None and fact is not None:
-        application = {"executable_name": PureWindowsPath(fact["executable_path"]).name.casefold()}
     try:
         if type(identity) is dict:
             identity = {"handle": identity.get("handle", identity.get("target_window_handle")),

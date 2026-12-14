@@ -35,6 +35,86 @@ def run_script(root, name, *args):
         encoding='utf-8', errors='replace', timeout=40)
 
 
+@pytest.mark.parametrize('case', ['fresh', 'preview', 'both', 'custom', 'legacy', 'instant_only'])
+def test_execution_configuration_and_learning_use_the_same_default_when_unambiguous(
+        bundle, tmp_path, monkeypatch, case):
+    # Installed Start menu shortcuts use Windows PowerShell 5.1, including
+    # systems that load BOM-less scripts in a legacy multibyte code page.
+    shell = Path(os.environ['SystemRoot']) / 'System32/WindowsPowerShell/v1.0/powershell.exe'
+    local = tmp_path / 'Local AppData 测试'
+    monkeypatch.setenv('LOCALAPPDATA', str(local))
+    current = local / 'AgentGUIRuntime/data'
+    preview = local / 'AgentGuiRuntime/FunctionLearningPreview/data'
+    legacy = bundle.parent / 'AgentReviewInstantData'
+    custom = tmp_path / 'custom data'
+    if case != 'instant_only':
+        shutil.copy2(ROOT / 'scripts/start_function_learning.py', bundle / 'scripts')
+    if case in ('preview', 'both', 'custom'):
+        (preview / 'memory-library').mkdir(parents=True)
+    if case == 'both':
+        (current / 'memory-library').mkdir(parents=True)
+    if case == 'legacy':
+        (legacy / 'memory-library').mkdir(parents=True)
+    args = ['-RecognitionSource', 'agent_current', '-Python', sys.executable]
+    if case == 'custom':
+        args += ['-DataDirectory', str(custom)]
+    result = subprocess.run([str(shell), '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass',
+        '-File', str(bundle / 'scripts/configure_instant.ps1'), *args], capture_output=True, text=True,
+        encoding='utf-8', errors='replace', timeout=40)
+    assert result.returncode == 0, result.stdout + result.stderr
+    config = json.loads((bundle / 'mcp-config.local.json').read_text(encoding='utf-8'))
+    command = config['mcpServers']['agent-review-instant']['args']
+    root = Path(command[command.index('--data-dir') + 1])
+    expected = {'preview': preview, 'legacy': legacy, 'instant_only': legacy, 'custom': custom}.get(case, current)
+    assert root == expected
+    if case in ('legacy', 'custom'):
+        assert '-DataRoot' in result.stdout
+    assert not custom.exists()
+    assert current.exists() == (case == 'both')
+    assert preview.exists() == (case in ('preview', 'both', 'custom'))
+    assert legacy.exists() == (case == 'legacy')
+    if case in ('fresh', 'preview', 'both'):
+        from types import SimpleNamespace
+        from app.function_memory.service import FunctionMemoryService
+        from app.function_memory.studio import FunctionStudio
+        from scripts.start_function_learning import default_data_root
+
+        studio = FunctionStudio(bundle, default_data_root())
+        agent = FunctionMemoryService(SimpleNamespace(data_root=root))
+        for enabled in (True, False):
+            studio.set_learning_enabled(enabled)
+            assert agent.handle({'action': 'discover'})['automation_enabled'] is enabled
+        assert studio.session is None
+
+
+@pytest.mark.parametrize('existing', ['mcp-config.local.json', 'mcp-config.local.toml'])
+def test_installed_setup_preserves_local_configuration_without_interpreting_it(
+        bundle, tmp_path, monkeypatch, existing):
+    local = tmp_path / 'Local'
+    monkeypatch.setenv('LOCALAPPDATA', str(local))
+    current = local / 'AgentGUIRuntime/data'
+    (bundle / '.component-install.json').write_text('{}')
+    shutil.copy2(ROOT / 'scripts/start_function_learning.py', bundle / 'scripts')
+    path = bundle / existing
+    original = b'operator-edited opaque settings'
+    path.write_bytes(original)
+    # The shortcut's fixed arguments must not silently replace a customized connection.
+    result = run_script(bundle, 'setup_instant.ps1', '-RecognitionSource', 'agent_current',
+                        '-DataDirectory', str(current), '-SkipEnvironment')
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert path.read_bytes() == original and list(bundle.glob('mcp-config.local.*')) == [path]
+    assert 'configure_instant.ps1' in result.stdout and '-DataRoot' in result.stdout
+    assert not current.exists()
+    # A direct request to regenerate remains available with an explicit directory.
+    explicit = tmp_path / 'chosen'
+    result = run_script(bundle, 'configure_instant.ps1', '-RecognitionSource', 'agent_current',
+                        '-Python', sys.executable, '-DataDirectory', str(explicit))
+    assert result.returncode == 0, result.stdout + result.stderr
+    generated = json.loads((bundle / 'mcp-config.local.json').read_text(encoding='utf-8'))
+    command = generated['mcpServers']['agent-review-instant']['args']
+    assert Path(command[command.index('--data-dir') + 1]) == explicit
+
+
 @pytest.mark.parametrize('source,profile', [('agent_current', None), ('agent_delegate', 'vision-luna')])
 def test_configure_agent_source_without_model_generates_correct_route(bundle, source, profile):
     args = ['-RecognitionSource', source, '-Python', sys.executable, '-DataDirectory', str(bundle / 'data')]
@@ -150,6 +230,63 @@ if ($env:UV_TEST_VERSION) { $setupArguments.PythonVersion = $env:UV_TEST_VERSION
         assert len(calls) == 1 and calls[0][:2] == ['pip', 'install']
         assert '--require-hashes' in calls[0]
         assert (bundle / 'mcp-config.local.json').is_file()
+
+
+@pytest.mark.parametrize('mode', ['upgrade', 'failed_repair', 'custom'])
+def test_function_learning_setup_repairs_only_managed_ocr_and_rechecks(bundle, tmp_path, mode):
+    (bundle / 'app/core').mkdir(parents=True)
+    shutil.copy2(ROOT / 'app/core/ocr_native.py', bundle / 'app/core')
+    for name in ('setup_function_learning.ps1', 'start_function_learning.ps1',
+                 'start_function_learning.py', 'start_learning_preview.py'):
+        shutil.copy2(ROOT / 'scripts' / name, bundle / 'scripts' / name)
+    environment = bundle / ('.venv-agent' if mode != 'custom' else 'custom python')
+    subprocess.run([sys.executable, '-I', '-B', '-m', 'venv', '--without-pip', str(environment)],
+                   check=True, timeout=30)
+    # Only the pre-existing non-OCR dependencies are assumed to be healthy.
+    (bundle / 'scripts/__init__.py').write_text(
+        'from scripts import start_learning_preview\nstart_learning_preview.check_dependencies = lambda: None\n')
+    driver = tmp_path / 'learning-driver.ps1'
+    log = tmp_path / 'uv-calls.jsonl'
+    driver.write_text('''
+$ErrorActionPreference = 'Stop'
+function uv {
+    [IO.File]::AppendAllText($env:UV_TEST_LOG, (ConvertTo-Json -InputObject @($args) -Compress) + "`n")
+    Set-Content -Path 'onnxruntime.py' -Value 'InferenceSession = object' -Encoding Ascii
+    if ($env:UV_TEST_MODE -eq 'upgrade') {
+        Set-Content -Path 'rapidocr_onnxruntime.py' -Value 'RapidOCR = object' -Encoding Ascii
+    }
+    $global:LASTEXITCODE = 0
+}
+& $env:UV_TEST_SETUP -NoLaunch -DataRoot $env:UV_TEST_DATA
+''', encoding='utf-8')
+    python = environment / 'Scripts/python.exe'
+    data = tmp_path / 'existing data'
+    env = dict(os.environ, UV_TEST_LOG=str(log), UV_TEST_MODE=mode, UV_TEST_DATA=str(data),
+               UV_TEST_SETUP=str(bundle / 'scripts/setup_function_learning.ps1'),
+               AGENT_GUI_PYTHON=str(python) if mode == 'custom' else '')
+    shell = Path(os.environ['SystemRoot']) / 'System32/WindowsPowerShell/v1.0/powershell.exe'
+    def run():
+        return subprocess.run([str(shell), '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass',
+                               '-File', str(driver)], cwd=tmp_path, env=env, capture_output=True,
+                              text=True, encoding='utf-8', errors='replace', timeout=40)
+    result = run()
+    if mode == 'custom':
+        assert result.returncode and 'onnxruntime' in result.stderr and 'AGENT_GUI_PYTHON' in result.stderr
+        assert not log.exists() and not (bundle / '.venv-agent').exists()
+        return
+    if mode == 'failed_repair':
+        assert result.returncode and 'rapidocr_onnxruntime' in result.stderr
+    else:
+        for attempt in (result, run()):
+            assert attempt.returncode == 0, attempt.stdout + attempt.stderr
+            paths = json.loads(attempt.stdout)
+            assert Path(paths['data_root']) == data and paths['dependencies_available']
+            assert not paths['input_authorized'] and not paths['service_started'] and not paths['host_started']
+    call, = [json.loads(line) for line in log.read_text(encoding='utf-8').splitlines()]
+    assert call[:2] == ['pip', 'install'] and '--require-hashes' in call
+    assert Path(call[call.index('-r') + 1]) == bundle / 'requirements/agent-runtime-api-win.lock.txt'
+    assert Path(call[call.index('--python') + 1]) == python
+    assert not (bundle / 'mcp-config.local.json').exists() and not data.exists()
 
 
 def test_agent_setup_whatif_has_no_environment_or_config_side_effect(bundle):

@@ -50,6 +50,33 @@ def observe(before, samples, clock):
     return after, evidence, captures
 
 
+def test_long_session_directory_can_read_before_and_after_without_changing_receipt_paths(tmp_path, monkeypatch):
+    import os
+    from pathlib import Path
+    from app.core.artifact_paths import artifact_io_path
+
+    deep = tmp_path.joinpath(*(["menu-observation-long-directory"] * 9))
+    artifact_io_path(deep).mkdir(parents=True)
+    before = frame(tmp_path, "before")
+    after = frame(tmp_path, "after", changed=True)
+    for item in (before, after):
+        source = Path(item["image_path"])
+        destination = deep / source.name
+        artifact_io_path(destination).write_bytes(source.read_bytes())
+        item["image_path"] = str(destination)
+    read = Path.read_bytes
+
+    def windows_legacy_read(path):
+        if os.name == "nt" and len(str(path)) >= 260 and str(path).startswith(str(tmp_path)):
+            raise OSError("long path support is off")
+        return read(path)
+
+    monkeypatch.setattr(Path, "read_bytes", windows_legacy_read)
+    result, evidence, _ = observe(before, lambda _: after, Clock())
+    assert evidence["early"] and result["image_path"] == str(deep / "after.png")
+    assert evidence["samples"][-1]["image_path"] == result["image_path"]
+
+
 def test_changed_scene_can_finish_early_but_never_authorizes_success(tmp_path):
     before = frame(tmp_path, "before")
     after = frame(tmp_path, "after", changed=True)

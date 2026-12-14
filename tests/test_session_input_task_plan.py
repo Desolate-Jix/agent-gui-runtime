@@ -104,6 +104,98 @@ def test_automatic_plan_learn_trial_and_reuse_settle_from_original_stored_states
     assert before == {p: p.read_bytes() for p in s.session.rglob("*") if p.is_file()}
 
 
+def no_fixed_controls_plan(tmp_path, monkeypatch):
+    from tests.test_automatic_plan_learning import _scene, _plan, _finish
+    from app.function_memory.automation_settings import set_learning_enabled
+    s = _scene(tmp_path, monkeypatch, grid=True)
+    s.root = tmp_path / "memory-library"
+    s.co._memory_library_root = s.root
+    set_learning_enabled(s.root, True)
+    s.reopen()
+    started = control(s, {"action": "start", "plan": _plan()}, "grid-learning-start")
+    s.run_id = started["run_id"]
+    final, originals = _finish(s)
+    assert final["status"] == "completed"
+    assert final["automatic_learning"]["status"] == "no_fixed_controls"
+    return s, originals
+
+
+def test_completed_learning_without_fixed_controls_still_settles_original_inputs(tmp_path, monkeypatch):
+    s, originals = no_fixed_controls_plan(tmp_path, monkeypatch)
+    before = {p: p.read_bytes() for p in s.session.rglob("*") if p.is_file()}
+    proof = inspect(s.session)
+    assert proof["input_terminal_settlement_verified"] is True
+    assert proof["commands"]["grid-learning-start"] == {
+        "kind": "task_plan", "terminal_status": "completed", "action_executed": True, "run_id": s.run_id}
+    assert all(proof["commands"][original.command_id]["action_executed"] is True for original in originals)
+    assert not list((s.root / "function-memory").glob("*/state.json"))
+    assert len(list(s.session.glob("commands/*.json"))) == 2
+    assert before == {p: p.read_bytes() for p in s.session.rglob("*") if p.is_file()}
+
+
+def test_refused_learning_of_literal_task_semantics_keeps_completed_original_input_settlement(tmp_path, monkeypatch):
+    from tests.test_automatic_plan_learning import _scene, _plan, _finish
+    from app.function_memory.automation_settings import set_learning_enabled
+    s = _scene(tmp_path, monkeypatch)
+    s.root = tmp_path / "memory-library"
+    s.co._memory_library_root = s.root
+    set_learning_enabled(s.root, True)
+    s.reopen()
+    source = _plan()
+    source["inputs"] = {"record": "PRIVATE-CURRENT-RECORD-731"}
+    source["goal"] = "Show record PRIVATE-CURRENT-RECORD-731."
+    started = control(s, {"action": "start", "plan": source}, "literal-task-start")
+    s.run_id = started["run_id"]
+    final, originals = _finish(s)
+    assert final["status"] == final["runner_state"] == "completed"
+    assert final["automatic_learning"]["status"] == "learning_incomplete"
+    assert final["automatic_learning"]["reason"] == "automatic_learning_task_values_in_fixed_semantics"
+    before = {path: path.read_bytes() for path in s.session.rglob("*") if path.is_file()}
+    proof = inspect(s.session)
+    assert proof["input_terminal_settlement_verified"] is True
+    assert proof["commands"]["literal-task-start"] == {
+        "kind": "task_plan", "terminal_status": "completed", "action_executed": True, "run_id": s.run_id}
+    assert all(proof["commands"][item.command_id]["action_executed"] is True for item in originals)
+    assert not list((s.root / "function-memory").glob("*/state.json"))
+    assert before == {path: path.read_bytes() for path in s.session.rglob("*") if path.is_file()}
+
+
+@pytest.mark.parametrize("extra", [{"reason": "Nothing fixed"}, {"revision_sha256": "a" * 64}, {"learned_clicks": 0}])
+def test_no_fixed_controls_rejects_extra_outcome_fields(tmp_path, monkeypatch, extra):
+    s, _ = no_fixed_controls_plan(tmp_path, monkeypatch)
+    path = s.session / "task-plans/automatic-learning" / (s.run_id + ".json")
+    journal = read_json_snapshot(path)
+    journal["outcome"].update(extra)
+    write_json_snapshot(path, journal)
+    with pytest.raises(ValueError, match="automatic_learning_outcome"):
+        inspect(s.session)
+
+
+@pytest.mark.parametrize("count", [2, 3])
+def test_no_fixed_controls_cannot_replace_a_trial_or_reuse_outcome(tmp_path, monkeypatch, count):
+    s, _ = automatic_plan_rounds(tmp_path, monkeypatch, count=count)
+    path = s.session / "task-plans/automatic-learning" / (s.run_id + ".json")
+    journal = read_json_snapshot(path)
+    journal["outcome"] = {"status": "no_fixed_controls"}
+    write_json_snapshot(path, journal)
+    with pytest.raises(ValueError, match="automatic_learning_outcome"):
+        inspect(s.session)
+
+
+@pytest.mark.parametrize("status", ["pending", "failed", "cancelled"])
+def test_no_fixed_controls_never_proves_a_noncompleted_plan_terminal(tmp_path, monkeypatch, status):
+    from app.core.task_plan_input_terminal import _automatic_start
+    s, _ = no_fixed_controls_plan(tmp_path, monkeypatch)
+    path = s.session / "task-plans/automatic-learning" / (s.run_id + ".json")
+    journal = read_json_snapshot(path)
+    state = s.runtime.backend._load(s.run_id)
+    source = s.runtime.backend._source(state)
+    request = read_json_snapshot(s.session / "commands/grid-learning-start.json")
+    state["status"] = status
+    with pytest.raises(ValueError, match="automatic_learning_outcome"):
+        _automatic_start(journal, state, source, request["request"]["plan"])
+
+
 @pytest.mark.parametrize("damage", ["unknown_nested", "orphan", "extra_field", "request", "target", "application",
     "memory", "mode", "revision", "outcome", "missing_journal", "requested_plan"])
 def test_automatic_plan_journal_is_authenticated_instead_of_filtered(tmp_path, monkeypatch, damage):

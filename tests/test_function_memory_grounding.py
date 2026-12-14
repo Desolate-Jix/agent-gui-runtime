@@ -159,13 +159,22 @@ def test_mixed_plan_ordinary_step_retains_original_model_review(timed_scene, mem
     assert "route" not in state.events
 
 
-def test_authenticated_memory_hit_skips_preflight_and_uses_existing_route(timed_scene, memory_scene, monkeypatch):
+@pytest.mark.parametrize("binding_version", ["v1", "v2"])
+@pytest.mark.parametrize("mode", ["trial", "reuse"])
+def test_authenticated_memory_hit_skips_preflight_and_uses_existing_route(
+        timed_scene, memory_scene, monkeypatch, binding_version, mode):
     from app.execution import action_review
     co, state, _, _ = timed_scene
+    co._decision_service = None
     memory_scene[1]["frame"]["window_identity"].update(handle=321, process_id=12, process_create_time=123.5)
     target = _target(memory_scene)
     monkeypatch.setattr(co, "prepare_memory_grounding", lambda **kwargs: (target, deepcopy(memory_scene[1])), raising=False)
-    proxy, calls = _proxy(co, _command(memory_scene[0]), monkeypatch)
+    command = _command(memory_scene[0])
+    binding = command["action_review"]["plan"]["function_memory"]
+    binding.update(schema_version="function_memory_binding." + binding_version, mode=mode)
+    if binding_version == "v2":
+        binding["prepared_context"] = {}
+    proxy, calls = _proxy(co, command, monkeypatch)
     @contextmanager
     def review_scope(service, *, context=None, **kwargs):
         assert context is None

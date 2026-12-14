@@ -1,8 +1,20 @@
-## Runtime 0.1.12 · Function Learning
+## Runtime 0.1.13 · Function Learning
 
-在工作台勾选 **自动学习并复用已完成的固定操作** 后，正常提交操作或计划即可。Runtime 按原始回执保存可复用的按钮，用本轮截图和原任务的核验条件处理后续调用。读取原请求或计划状态中的 `automatic_learning`，区分已保存、试运行、启用和复用。需要人工编排或修改功能时，可通过 `instant_memory` 选择修订，再将编译得到的 `start_command` 交给 `instant_run`。[安装与使用](docs/releases/FUNCTION_LEARNING_0112.md#中文) · [功能记忆 API](docs/development/FUNCTION_MEMORY_API.md)
+在工作台勾选 **自动学习并复用已完成的固定操作** 后，正常提交操作或计划即可。Runtime 按原始回执保存可复用的按钮，用本轮截图和原任务的核验条件处理后续调用。读取原请求或计划状态中的 `automatic_learning`，区分已保存、试运行、启用和复用。需要人工编排或修改功能时，可通过 `instant_memory` 选择修订，再将编译得到的 `start_command` 交给 `instant_run`。[安装与使用](docs/releases/FUNCTION_LEARNING_0113.md#中文) · [功能记忆 API](docs/development/FUNCTION_MEMORY_API.md)
 
-With **Automatically learn and reuse completed fixed actions** enabled in the workbench, submit the usual click or task plan. Inspect `automatic_learning` on the original request or plan status to distinguish a saved function, a trial and an enabled reuse. For a manually composed function, select and compile the exact revision via `instant_memory`, then run its `start_command` through `instant_run`. [Setup and usage](docs/releases/FUNCTION_LEARNING_0112.md#english)
+With **Automatically learn and reuse completed fixed actions** enabled in the workbench, submit the usual click or task plan. Inspect `automatic_learning` on the original request or plan status to distinguish a saved function, a trial and an enabled reuse. For a manually composed function, select and compile the exact revision via `instant_memory`, then run its `start_command` through `instant_run`. [Setup and usage](docs/releases/FUNCTION_LEARNING_0113.md#english)
+
+跨聊天使用同一功能库时，每个聊天独立连接 Runtime。上一项任务的输入、审核和业务核验都已结束时，在原连接调用 `instant_stop`，读 `instant_status` 直到 `cleanup_verified=true` 再断开。只读任务也需要这一收尾。工作台可以保持关闭，保存的功能可供下一次聊天发现。
+
+Each chat connects to the same local library. Once all input, reviews and business checks for the task have settled, call `instant_stop` on the original connection and poll `instant_status` until `cleanup_verified=true` before disconnecting. This also applies to read-only tasks. The workbench can stay closed and the next chat can discover saved functions.
+
+默认的计划状态保留当前审核、待处理请求和步骤历史。需要核对完整准备或核验记录时，用 `instant_status(detail="full")` 查看当前状态，或用 `instant_result(request_id=原请求ID, detail="full")` 查当次回执。若选窗回执提示 `application_unavailable`，先重新观察当前应用，再查找记忆。
+
+The default plan view retains the current review, pending requests and step history. For full preparation and verification records, use `instant_status(detail="full")` for the current state or `instant_result(request_id=original_id, detail="full")` for the original receipt. If a window receipt reports `application_unavailable`, observe the current application again before looking for saved functions.
+
+共享工作台的 HTTP 连接有一项收尾补救。原连接显式发出 `DELETE` 时，如果宿主由该连接新启动、只做了观测且已读取全部成功回执，服务可以请求正常关闭。它仍须确认清理后才能释放连接。断线不会触发该流程，未决输入或证据不足仍会阻止释放。
+
+On the shared workbench endpoint, an explicit `DELETE` by the original HTTP owner can request an orderly close if that owner launched the host, used it only for observation and read every successful receipt. Release still requires verified cleanup. A disconnect does not trigger this fallback. Pending input or missing evidence blocks release.
 
 用户在共享工作台示范完一个功能后，调用 `instant_teaching.get`（工具名 `instant_teaching`，请求为 `{"action":"get"}`）。将步骤与用户的功能目标对应，对有歧义的步骤用 `inspect` 看原始点击和前后图。把起始的数据选择整理成任务准备，把固定的软件操作整理成有名称的步骤；结果位置会随任务变化时，用 `result_instruction` 描述要从当前画面判断的效果。Agent 可以直接写入草稿，仅在原图和用户目标不足以区分两种意图时询问用户。操作约定见[工作台说明](docs/development/FUNCTION_LEARNING_STUDIO.md)。
 
@@ -274,6 +286,12 @@ test.6 的历史独立验收见 docs/verification/TEST6_CANDIDATE_ACCEPTANCE.md�
 浏览器导航可明确写成 `Click the browser toolbar button labelled "返回" at the top-left to return to the preceding search results page.`；`labelled/labeled/named` 的成对引号仅接受 Back、Forward、Refresh、Reload、返回、后退、前进、刷新。该路径可使用完整工具栏证据，保留父页面采集是否完整的事实；正文目标、多动作、否定或任意工具栏标签不能借此切换范围，结构化目标仍走其原范围。采集当前仍先扫描整窗，不承诺快速返回。 / Explicit quoted browser-navigation labels can use the complete chrome scope while retaining parent completeness facts. This does not authorize page targets, arbitrary toolbar controls, multi-action/negative requests or structured-target scope substitution. Collection still scans the full window first, so fast response is not guaranteed.
 
 ### 调用方调度 / Caller scheduling
+
+执行 `prepare.start_call` 和每次明确的 `continue` 时，使用 `instant_run` 并保留默认的 `images="after"`。如果 `plan_review.status="review"`，直接看所附原图，按 `plan_review.caller_controls.review` 提交本步判断。只在成功审核返回 `result.caller_controls.continue` 后继续，最后一步也一样。若没有随附审核，查原状态和回执。遇到 `memory_handoff`，先检查当前窗口与原回执，按[剩余步骤交接说明](docs/development/FUNCTION_MEMORY_INTENT.md)处理，禁止重复已完成动作。
+
+Run `prepare.start_call` and each explicit `continue` via `instant_run` with the default `images="after"`. When `plan_review.status="review"`, inspect the attached original pixels and submit your verdict with `plan_review.caller_controls.review`. Continue only using the successful review's `result.caller_controls.continue`, including the final wait. Otherwise inspect the original status and receipts. For `memory_handoff`, inspect the live window and original receipt before following the [remaining steps guide](docs/development/FUNCTION_MEMORY_INTENT.md). Never repeat completed input.
+
+开启自动学习后，处理日常任务时也可用 `instant_memory` 的 `discover` 动作按当前应用查功能卡。根据实际效果选择合适的固定子功能，使用本次数据并核验本次结果。调用方无需等用户说“复用”。 / When automatic learning is enabled and the connected Runtime offers the `discover` action on `instant_memory`, use application-scoped function cards for ordinary tasks. Choose an equivalent fixed subtask and verify the result against the current request. [Function-card calling guide / 调用说明](docs/development/FUNCTION_MEMORY_INTENT.md)
 
 - 新 `task_plan.v3` 使用外部 Luna 的 `target_description:true` 时，定位同次返回坐标和对象外观/所属区域描述，不生成干扰类别。原动作目标保持不变：input_sequence只问点是否在该输入框内，click只核对标记处图形/按钮是否符合原目标；每次只走一条路线。Decision非通过由普通Luna同图同问题复核，仍非通过交原Main。定位提示不是判断结论，不核焦点/空框，也不把本次目标核验当成输入内容或后续页面核验。旧显式身份诊断保留兼容。详见[目标核验](docs/development/TARGET_CHECK.md)。 / New source v3 plans use one unverified locator description, not generated distractor identities. The original action selects field containment or graphic matching. Nonpass gets one same-evidence ordinary review; unresolved cases return to the existing Main. Value and page checks remain separate.
 

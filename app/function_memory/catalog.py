@@ -149,8 +149,10 @@ def _definition(value):
     _identifier(value["memory_id"], "id")
     _text(value["title"], "title")
     application = value["application"]
+    from app.agent.packaged_application_identity import APPLICATION_FIELDS, PACKAGE_FIELDS, package_scope
     if (type(application) is not dict or "executable_name" not in application
-            or set(application) - {"executable_name", "window_class"}):
+            or set(application) - APPLICATION_FIELDS
+            or PACKAGE_FIELDS.intersection(application) and package_scope(application) is None):
         raise ValueError("function_memory_application_invalid")
     for name, item in application.items():
         _text(item, name, 1000)
@@ -471,11 +473,13 @@ class FunctionMemoryCatalog:
         return groups, unavailable
 
     def list(self, application=None):
+        from app.agent.packaged_application_identity import APPLICATION_FIELDS, PACKAGE_FIELDS, package_scope
         if type(application) is str:
             application = {"executable_name": application}
         if application is not None:
             if (type(application) is not dict or not application
-                    or set(application) - {"executable_name", "window_class"}):
+                    or set(application) - APPLICATION_FIELDS
+                    or PACKAGE_FIELDS.intersection(application) and package_scope(application) is None):
                 raise ValueError("function_memory_application_filter_invalid")
             for name, value in application.items():
                 _text(value, name, 1000)
@@ -489,6 +493,44 @@ class FunctionMemoryCatalog:
                                                    for key, value in application.items()):
                         result.append(entry)
             return result
+
+    def discover(self, application=None):
+        """Project callable cards from one snapshot without exposing definitions.
+
+        Preserve the enabled revision when a later draft exists, and expose a
+        newer reviewed revision as trial-only. Damaged records cannot make
+        another valid function disappear or become an execution fallback.
+        """
+        from .cards import application_filter, application_matches, function_card
+        application = application_filter(application)
+        if not artifact_io_path(self.root).is_dir():
+            return {"cards": [], "unavailable_count": 0}
+        cards, unavailable = [], 0
+        with _exclusive(self.root):
+            for directory in sorted(artifact_io_path(self.root).iterdir()):
+                if not _ID.fullmatch(directory.name) or not directory.is_dir():
+                    continue
+                try:
+                    state = self._read_state(directory.name)
+                    revisions = []
+                    if state["enabled_revision_sha256"] is not None:
+                        revisions.append(state["enabled_revision_sha256"])
+                    latest = state["latest_revision_sha256"]
+                    if state["revisions"][latest]["status"] == "reviewed" and latest not in revisions:
+                        revisions.append(latest)
+                except (OSError, ValueError, KeyError, TypeError):
+                    unavailable += 1
+                    continue
+                for revision in revisions:
+                    try:
+                        entry = self._entry(state, revision)
+                        if application_matches(entry["definition"]["application"], application, allow_unknown_package=True):
+                            card = function_card(entry, library_root=self.root.parent)
+                            if card is not None:
+                                cards.append(card)
+                    except (OSError, ValueError, KeyError, TypeError):
+                        unavailable += 1
+        return {"cards": cards, "unavailable_count": unavailable}
 
     @staticmethod
     def _review_record(*, reviewer_kind, reviewer_id, reason):
@@ -607,6 +649,11 @@ class FunctionMemoryCatalog:
                 raise ValueError("function_memory_validation_plan_mismatch")
             previous = state["enabled_revision_sha256"]
             if previous is not None and previous != revision_sha256:
+                # The caller may still have the enable action from an older
+                # completed trial. Check the lineage under the activation lock.
+                order = self._revision_order(state)
+                if order.index(previous) < order.index(revision_sha256):
+                    raise ValueError("function_memory_activation_revision_superseded")
                 state["revisions"][previous]["status"] = "reviewed"
             state["enabled_revision_sha256"] = revision_sha256
             state["revisions"][revision_sha256].update(status="enabled", validation_run_id=validation_run_id)

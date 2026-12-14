@@ -77,7 +77,7 @@ def _intersects(first, second, margin=0):
         and y < sy+sh+margin and sy-margin < y+height)
 
 
-def _phrases(mask, cv2, np):
+def _phrases(mask, cv2, np, *, row_labels=None):
     """Group complete visual lines at glyph-size word gaps, never substrings."""
     count, _, stats, _ = cv2.connectedComponentsWithStats(mask.astype(np.uint8), 8)
     if count > 12000:
@@ -121,13 +121,38 @@ def _phrases(mask, cv2, np):
                 continue
             y, end = y0+int(yy.min()), y0+int(yy.max())+1
             box = (left, y, right-left, end-y)
-            if not (24 <= box[2] <= 480 and 6 <= box[3] <= 36 and len(group) >= 4):
+            if not (16 <= box[2] <= 480 and 6 <= box[3] <= 36 and len(group) >= 3):
                 continue
             ink = mask[y:end, left:right]
             if not .07 <= float(ink.mean()) <= .65:
                 continue
-            proposals.append(box)
+            if row_labels is not None:
+                row_labels.append(box)
+            if box[2] >= 24 and len(group) >= 4:
+                proposals.append(box)
     return sorted(set(proposals))
+
+
+def _menu_peers(labels, target):
+    """Prefer a neighbouring command over text in the document below it.
+
+    Require a row of at least three separated, aligned labels, including
+    the clicked label. Never use an adjacent fragment of that label.
+    """
+    tx, ty, tw, th = target
+    cx, cy = tx + tw // 2, ty + th // 2
+    hits = [box for box in labels if box[0] <= cx < box[0]+box[2]
+            and box[1] <= cy < box[1]+box[3] and box[2] <= tw+12]
+    if len(hits) != 1:
+        return set()
+    x, y, w, h = hits[0]
+    peers = set()
+    for left, top, width, height in labels:
+        gap = max(x-left-width, left-x-w)
+        if (max(12, h) <= gap <= 4*th and width <= 8*h
+                and abs(top-y) <= 3 and abs(top+height-y-h) <= 3):
+            peers.add((left, top, width, height))
+    return peers if len(peers) >= 2 else set()
 
 
 def _unique(masks, pattern, expected, cv2, np):
@@ -265,11 +290,15 @@ def extract_button_contexts(before_png: bytes, after_png: bytes, *,
         phrase_bottom = min(size[1], ty+th+nearby_y+40)
         proposals = []
         for polarity, mask in enumerate(masks[0]):
-            for x, local_y, width, height in _phrases(mask[phrase_top:phrase_bottom], cv2, np):
+            row_labels = []
+            phrases = _phrases(mask[phrase_top:phrase_bottom], cv2, np, row_labels=row_labels)
+            peers = _menu_peers(row_labels, (tx, ty-phrase_top, tw, th)) if anchor is None else set()
+            for x, local_y, width, height in sorted(set(phrases) | peers):
                 y = local_y+phrase_top
                 box = (x, y, width, height)
+                peer = (x, local_y, width, height) in peers
                 if (_intersects(box, target, 10) or anchor and _intersects(box, anchor, 10)
-                        or abs(y+height/2-(ty+th/2)) <= (height+th)/2+8):
+                        or (not peer and abs(y+height/2-(ty+th/2)) <= (height+th)/2+8)):
                     continue
                 dx = max(tx-(x+width), x-(tx+tw), 0)
                 dy = max(ty-(y+height), y-(ty+th), 0)
@@ -301,7 +330,7 @@ def extract_button_contexts(before_png: bytes, after_png: bytes, *,
                 # Nearest line first, then edge alignment and enough distinct
                 # ink. Large unrelated headings never outrank nearby captions.
                 alignment = min(abs(x-tx), abs(x+width-tx-tw))
-                rank = (dx+2*dy, alignment, -min(width, 240), y, x, polarity)
+                rank = (not peer, dx+2*dy, alignment, -min(width, 240), y, x, polarity)
                 proposals.append((rank, complete_box, polarity, (left, top, right, bottom)))
         chosen = []
         for _, box, polarity, extent in sorted(proposals)[:_MAX_PROPOSALS]:

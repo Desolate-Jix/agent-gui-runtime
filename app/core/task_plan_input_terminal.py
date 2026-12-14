@@ -56,17 +56,29 @@ def _review_bound(values, state, request, request_id):
 
 def _automatic_start(journal, state, source, requested):
     """Authenticate the Runtime's saved selection, never a caller-supplied route."""
-    from app.function_memory.automatic_plan import _contract, _eligible, _id, _parameterize
+    from app.function_memory.automatic_plan import _contract, _eligible, pinned_invocation, plan_memory_ids
     fields = {"request_sha256", "target", "executable", "memory_id", "mode", "revision_sha256"}
-    _require(isinstance(journal, dict) and fields <= set(journal) <= fields | {"outcome"}
+    _require(isinstance(journal, dict) and fields <= set(journal) <= fields | {"outcome", "application", "source_plan_schema_version"}
         and _eligible(requested) and journal["request_sha256"] == _digest(requested)
         and journal["target"] == state["target_identity"]
         and isinstance(journal["executable"], str) and bool(journal["executable"])
         and not any(c in journal["executable"] for c in ("/", "\\", ":"))
         and journal["executable"] == journal["executable"].casefold()
         and journal["mode"] in {"learn", "trial", "reuse"}, "automatic_learning_binding")
-    invocation = _parameterize(requested)
-    _require(journal["memory_id"] == _id(journal["executable"], invocation), "automatic_learning_binding")
+    v2_source = requested["schema_version"] == "task_plan.v2"
+    _require((journal.get("source_plan_schema_version") == "task_plan.v2") if v2_source
+        else "source_plan_schema_version" not in journal, "automatic_learning_binding")
+    application = journal.get("application")
+    if "application" in journal:
+        from app.agent.packaged_application_identity import package_scope, shared_application_host
+        from app.function_memory.cards import application_filter
+        _require(type(application) is dict and shared_application_host(journal["executable"])
+            and application_filter(application) == application
+            and application.get("executable_name") == journal["executable"]
+            and package_scope(application) is not None, "automatic_learning_binding")
+    _require(isinstance(journal["memory_id"], str), "automatic_learning_binding")
+    invocation = pinned_invocation(requested, journal)
+    _require(journal["memory_id"] in plan_memory_ids(journal["executable"], invocation, application), "automatic_learning_binding")
     selected = source["plan"]
     if journal["mode"] == "learn":
         _require(journal["revision_sha256"] is None and selected == requested, "automatic_learning_plan")
@@ -84,18 +96,67 @@ def _automatic_start(journal, state, source, requested):
     _require(isinstance(outcome, dict) and state["status"] == "completed", "automatic_learning_outcome")
     status = outcome.get("status")
     if status == "saved_for_trial":
-        _require(journal["mode"] == "learn" and set(outcome) == {"status", "revision_sha256", "learned_clicks"}
+        saved_fields = {"status", "revision_sha256", "learned_clicks"} | ({"memory_id", "coverage"} if v2_source else set())
+        _require(journal["mode"] == "learn" and set(outcome) == saved_fields
             and isinstance(outcome["revision_sha256"], str)
             and re.fullmatch(r"[0-9a-f]{64}", outcome["revision_sha256"]) is not None
             and type(outcome["learned_clicks"]) is int and 0 < outcome["learned_clicks"] <= len(selected["steps"]),
             "automatic_learning_outcome")
+        if v2_source:
+            from app.function_memory.automatic_plan import _template
+            from app.function_memory.cards import _references
+            covered = _automatic_v2_coverage(outcome.get("coverage"), requested)
+            _require(len(covered) == outcome["learned_clicks"], "automatic_learning_outcome")
+            template = _template(invocation)
+            if covered != [step["step_id"] for step in template["steps"]]:
+                template["steps"] = [step for step in template["steps"] if step["step_id"] in covered]
+                template["title"] = " → ".join(step["action"]["goal"] for step in template["steps"])[:200]
+                last = template["steps"][-1]
+                template["completion"] = {"step_id": last["step_id"], "verification": last["verification"]}
+                names = set(_references(template))
+                invocation = {**template, "inputs": {key: value for key, value in invocation["inputs"].items() if key in names}}
+            _require(type(outcome["memory_id"]) is str
+                and outcome["memory_id"] in plan_memory_ids(journal["executable"], invocation, application),
+                "automatic_learning_outcome")
     elif status in {"trial_passed_enabled", "reused", "turned_off"}:
         _require(set(outcome) == {"status"} and (status == "turned_off"
             or status == "trial_passed_enabled" and journal["mode"] == "trial"
             or status == "reused" and journal["mode"] == "reuse"), "automatic_learning_outcome")
+    elif status == "no_fixed_controls":
+        _require(journal["mode"] == "learn" and set(outcome) == ({"status", "coverage"} if v2_source else {"status"}),
+            "automatic_learning_outcome")
+        if v2_source:
+            _require(_automatic_v2_coverage(outcome["coverage"], requested) == [], "automatic_learning_outcome")
     else:
         _require(status == "learning_incomplete" and set(outcome) == {"status", "reason"}
             and isinstance(outcome["reason"], str) and len(outcome["reason"]) <= 240, "automatic_learning_outcome")
+
+
+def _automatic_v2_coverage(coverage, requested):
+    """Check a descriptive subset without treating it as input authorization."""
+    fields = {"source_plan_schema_version", "source_step_ids", "learned_step_ids", "full_source_plan", "omitted_steps"}
+    source_ids = [step["step_id"] for step in requested["steps"]]
+    _require(type(coverage) is dict and set(coverage) == fields
+        and coverage["source_plan_schema_version"] == "task_plan.v2" and coverage["source_step_ids"] == source_ids
+        and type(coverage["learned_step_ids"]) is list and type(coverage["omitted_steps"]) is list
+        and type(coverage["full_source_plan"]) is bool, "automatic_learning_outcome")
+    covered = coverage["learned_step_ids"]
+    _require(all(type(step_id) is str and step_id in source_ids for step_id in covered)
+        and covered == [step_id for step_id in source_ids if step_id in covered]
+        and coverage["full_source_plan"] is (covered == source_ids), "automatic_learning_outcome")
+    if covered:
+        start = source_ids.index(covered[0])
+        _require(source_ids[start:start + len(covered)] == covered, "automatic_learning_outcome")
+        _require(all(step["action"]["kind"] == "click" and "target" not in step["action"]
+            for step in requested["steps"] if step["step_id"] in covered), "automatic_learning_outcome")
+    omissions = coverage["omitted_steps"]
+    _require(all(type(row) is dict and set(row) == {"step_id", "reason"}
+        and type(row["step_id"]) is str and type(row["reason"]) is str and 0 < len(row["reason"]) <= 240
+        for row in omissions), "automatic_learning_outcome")
+    omitted_ids = [row["step_id"] for row in omissions]
+    _require(len(omitted_ids) == len(set(omitted_ids)) and set(omitted_ids) == set(source_ids) - set(covered),
+        "automatic_learning_outcome")
+    return covered
 
 
 def settle_api_grounding(path, values, results, validate_worker, bind_dispatch):
@@ -143,8 +204,92 @@ def settle_api_grounding(path, values, results, validate_worker, bind_dispatch):
     return original_id, index
 
 
+def verify_unsubmitted_cancel(values, execution_id, command, response):
+    """A returned cancellation alone cannot distinguish an unsubmitted ticket."""
+    result = response["result"]
+    run_id = result.get("run_id")
+    _require(isinstance(run_id, str) and re.fullmatch(r"trial-[0-9a-f]{64}", run_id), "cancel_binding")
+    state = values.get("task-plans/" + run_id + ".json", {})
+    runner = values.get("task-plan-runners/" + run_id + ".json", {})
+    proof = runner.get("cancelled_submission") or {}
+    cancel_id = runner.get("cancel_request_id")
+    _require(isinstance(cancel_id, str) and state.get("cancel_requests", {}).get(cancel_id) is True
+        and state.get("status") == runner.get("runner_state") == "cancelled" and state.get("history")
+        and state["history"][-1].get("execution_request_id") == execution_id
+        and state["history"][-1].get("verdict") == "cancelled"
+        and proof.get("execution_request_id") == execution_id and proof.get("command_sha256") == _digest(command)
+        and proof.get("dispatch_state") in {"deferred", "rejected"}
+        and "agent-commands/" + execution_id + ".json" not in values
+        and "sequence-progress/" + execution_id + ".json" not in values
+        and result.get("action_executed") is False and result.get("success") is False
+        and response == {"command": command, "status": "returned", "result": {"status": "cancelled",
+            "success": False, "action_executed": False, "reason": "cancelled_before_submission",
+            "run_id": run_id}}, "unsubmitted_cancel_unproven")
+
+
+def _stopped_zero_dispatch(backend, state, runner, values, raw, input_result):
+    """Close only the input fact of an abandoned first-step intervention.
+
+    Never synthesize a plan verdict or transfer the dead owner's capability.
+    """
+    from app.execution.session_resources import decode_session_resources
+    from app.execution.task_plan_review import pending_packet, validate_packet
+    from app.runtime_task_ledger import _resources
+
+    root, run_id = backend.session, state["run_id"]
+    report = values.get("report.json") or {}
+    snapshot = report.get("task_plan_run") or {}
+    close_id = (values.get("closing.json") or {}).get("request_id")
+    _require(isinstance(close_id, str) and values.get("commands/" + close_id + ".json") == {"kind": "close"}
+        and values.get("responses/" + close_id + ".json", {}).get("result") == {"closing": True}
+        and report.get("phase") == report.get("host_phase") == "stopped" and report.get("finished_at")
+        and report.get("sampler_stopped") is True and report.get("cleanup_errors") == []
+        and "session-resources.json" in raw, "unsettled")
+    resources = decode_session_resources(root, raw["session-resources.json"])
+    _require(report.get("runner_pid") == resources["runner_identity"]["pid"], "runner_binding")
+    _resources(root, resources, allow_current_process=False)
+
+    pending = state["pending"]
+    _require(isinstance(pending, dict) and state.get("recovery_policy") == "intervention_v1"
+        and not any(state.get(key) for key in ("cancel_requests", "history", "step_attempts",
+            "intervention_recovery", "intervention_resumes", "manual_observations"))
+        and all(snapshot.get(key) == state[key] for key in
+            ("run_id", "owner_id", "plan_sha256", "status", "pending", "history"))
+        and runner.get("runner_state") == "waiting" and runner.get("cancel_request_id") is None
+        and not runner.get("resume_requests") and not runner.get("verification_waits")
+        and runner.get("seen_steps") == [pending["step_id"]], "unsettled")
+    eid, step = pending["execution_request_id"], pending["step_id"]
+    prepare = "wr-prepare-" + _digest([run_id, step, 1])[:32]
+    verify = "wr-verify-" + _digest([run_id, eid])[:32]
+    identity = {key: pending[key] for key in ("step_id", "execution_request_id", "command_sha256")}
+    waiting = runner.get("verification_wait") or {}
+    packet = pending_packet(state)
+    result = state["verification_results"].get(verify, {})
+    _require(isinstance(packet, dict) and result.get("review_packet") == packet
+        and result.get("reason") == packet.get("reason") == "blocked_before_dispatch"
+        and result.get("verdict") == "uncertain" and result.get("judged_by") == "runtime"
+        and result.get("action_executed") is False and result.get("original_input_status") == "failed"
+        and result.get("execution_request_id") == eid and result.get("step_id") == step
+        and set(state["verification_results"]) == set(state["verification_requests"]) == {verify}
+        and runner.get("ticket") == {**identity, "prepare_request_id": prepare, "verify_request_id": verify,
+            "suggested_command": pending["suggested_command"], "dispatch_state": "submitted"}
+        and state["prepare_requests"] == {prepare: {"request_sha256": _digest(pending["vision_capabilities"]),
+            "result": {"run_id": run_id, "status": "pending", **pending, "input_executed": False}}}
+        and runner.get("wait") == {"wait_id": packet["wait_id"], "reason": "verification_required",
+            "run_id": run_id, "step_id": step, "command_id": eid}
+        and all(waiting.get(key) == value for key, value in identity.items())
+        and values.get("commands/" + eid + ".json") == pending["suggested_command"], "blocked_ticket_unproven")
+    validate_packet(packet, state, root)
+    original = input_result(eid)
+    _require(original.get("action_executed") is False
+        and original.get("terminal_status") in {"failed", "not_dispatched", "interrupted"}, "input_unknown")
+    # Re-read the original response and worker, check all evidence hashes and
+    # require the same no-dispatch proof used by the live intervention gate.
+    backend._evidence(state, pending, result, request_id=verify, decision_service=None)
+
+
 def settle_task_plan_inputs(root, values, raw, input_result):
-    """Return control settlements only after every persisted plan and dispatch is terminal.
+    """Return control settlements only after every original input is proven terminal.
 
     Called by inspect_session_input_terminal inside its unchanged-catalog check. The
     backend's read-only loader authenticates source and history structure; original
@@ -217,8 +362,8 @@ def settle_task_plan_inputs(root, values, raw, input_result):
             # status() adds the public function outcome projection. The stored
             # trial is authenticated by the same loader before byte comparison.
             state = backend._load(run_id)
-            _require(state == value and state.get("status") in _TERMINAL
-                and state.get("pending") is None, "unsettled")
+            _require(state == value and (state.get("status") in _TERMINAL and state.get("pending") is None
+                or state.get("status") == "pending" and state.get("pending") is not None), "unsettled")
             source = backend._source(state)
             sources.add("task-plans/" + state["plan_id"] + ".json")
             states[run_id] = state
@@ -273,19 +418,26 @@ def settle_task_plan_inputs(root, values, raw, input_result):
             _require(start["request"].get("plan") == source["plan"], "start_binding")
         _require(run_id == "trial-" + _digest([str(root), state["start_request_id"]])
             and runner.get("start_request_id") == state["start_request_id"]
-            and runner.get("runner_state") == state["status"]
-            and runner.get("ticket") is None and runner.get("wait") is None
-            and runner.get("verification_wait") is None
             and runner.get("current_step_id") == state["current_step_id"]
             and type(runner.get("steps_completed")) is int
-            and runner["steps_completed"] == len(state["history"])
-            and runner.get("seen_steps") == [row["step_id"] for row in state["history"]], "runner_unsettled")
+            and runner["steps_completed"] == len(state["history"]), "runner_unsettled")
+        if state["status"] == "pending":
+            _require(active["run_id"] == run_id, "unsettled")
+            _stopped_zero_dispatch(backend, state, runner, values, raw, input_result)
+        else:
+            _require(runner.get("runner_state") == state["status"]
+                and runner.get("ticket") is None and runner.get("wait") is None
+                and runner.get("verification_wait") is None
+                and runner.get("seen_steps") == [row["step_id"] for row in state["history"]], "runner_unsettled")
         start_binding = [source["plan"], state["target_identity"]]
         if state.get("successor") is not None:
             _require(request.get("successor") == state["successor"], "start_binding")
             start_binding.append(state["successor"])
         if state.get("recovery_policy", "legacy") != "legacy":
             start_binding.append({"recovery_policy": state["recovery_policy"]})
+        _require(request.get("function_invocation_sha256") == state.get("function_invocation_sha256"), "start_binding")
+        if "function_invocation_sha256" in state:
+            start_binding.append({"function_invocation_sha256": state["function_invocation_sha256"]})
         _require(state.get("start_request_sha256") == _digest(start_binding), "start_binding")
         _require(state["status"] != "cancelled" or state["cancel_requests"]
             or isinstance(values.get("closing.json"), dict), "cancel_origin_unproven")
@@ -388,6 +540,7 @@ def settle_task_plan_inputs(root, values, raw, input_result):
                 continue
         else:
             _require(action in {"start", "status"}, "control_unsupported")
-        results[request_id] = {"kind": "task_plan", "terminal_status": state["status"],
+        results[request_id] = {"kind": "task_plan",
+            "terminal_status": "not_dispatched" if state["status"] == "pending" else state["status"],
             "action_executed": actions[run_id], "run_id": run_id}
     return results

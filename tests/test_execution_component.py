@@ -15,9 +15,9 @@ import pytest
 
 
 def test_actual_mcp_initialization_reports_release_version():
-    from app.instant_mcp import build_server
+    from app.instant_mcp import INSTANT_VERSION, build_server
     server = build_server(None)
-    assert server._lowlevel_server.create_initialization_options().server_version == "0.1.12"
+    assert server._lowlevel_server.create_initialization_options().server_version == INSTANT_VERSION
 
 
 def test_checker_rejects_descriptor_version_different_from_actual_mcp(monkeypatch):
@@ -82,7 +82,8 @@ def test_copied_execution_sources_close_adaptive_protocol_and_linked_profile(tmp
     payload = tmp_path / "copied-execution"
     manifest = copy_component_sources(root, payload, entries, resources=resources)
     paths = {row["path"] for row in manifest["files"]}
-    execution_documents = {"docs/development/TARGET_CHECK.md", "docs/development/SETTLED_OBSERVATION.md",
+    execution_documents = {"docs/development/FUNCTION_MEMORY_INTENT.md",
+        "docs/development/TARGET_CHECK.md", "docs/development/SETTLED_OBSERVATION.md",
         "docs/verification/DECISION_PROMPT_BENCHMARK_20261015.md",
         "docs/development/DECISION_LUNA_REVIEW.md", "docs/development/TARGET_IDENTITY_REVIEW.md",
         "docs/verification/EXECUTION_SPEED_20261015.md", "docs/verification/GOOGLE_JAVA_FIXED_20261015.md",
@@ -155,8 +156,9 @@ def test_real_payload_has_execution_identity_installer_manifest_and_isolated_inp
     from scripts.build_execution_component import build
     from scripts.build_component_installer import validate
     from app.learning_memory.execution_installation import load_execution_installation
+    from app.instant_mcp import INSTANT_VERSION
     root = Path(__file__).resolve().parents[1]
-    result = build(root, tmp_path / "execution", version="0.1.12")
+    result = build(root, tmp_path / "execution", version=INSTANT_VERSION)
     payload = Path(result["directory"])
     installer_rows = validate(payload, result["installer_manifest"])
     assert all(set(row) == {"path", "size", "sha256"} for row in installer_rows)
@@ -168,10 +170,12 @@ def test_real_payload_has_execution_identity_installer_manifest_and_isolated_inp
         "requirements/agent-runtime-win311.txt", "execution-installation.json"} <= paths
     assert "app/application_profiles/seek/application.py" in paths
     assert not any("workbench" in name or name.endswith(".qm") for name in paths)
-    assert load_execution_installation(payload).version == "0.1.12"
+    assert load_execution_installation(payload).version == INSTANT_VERSION
     evidence = json.loads(Path(result["verification_report"]).read_text(encoding="utf-8"))
     assert evidence["passed"] is True
-    assert evidence["mcp_server_version"] == evidence["version"] == "0.1.12"
+    assert evidence["image_feature_closure"]["button_ocr"] == {
+        "passed": True, "engine": "rapidocr_onnxruntime", "input_executed": False}
+    assert evidence["mcp_server_version"] == evidence["version"] == INSTANT_VERSION
     assert evidence["input_executed"] is False
     assert evidence["qt_imported"] is False
     assert evidence["function_studio"]["passed"] is True

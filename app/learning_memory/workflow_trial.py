@@ -177,6 +177,14 @@ def _receipt_state(receipt, receipt_path, request_id, command, *, terminal_snaps
         raise ValueError("workflow_trial_input_result_unproven")
     if command["kind"] == "input_sequence":
         return status == "completed" and result.get("action_executed") is True, terminal, None
+    if command["kind"] == "grounding_execute":
+        # The adapter has checked the original handoff, capture and nested click.
+        # A normal public click has no top-level success or action_executed flag.
+        proven = (terminal is not None and terminal["status"] == "completed"
+                  and status in (None, "completed", "returned", "success")
+                  and result.get("action_executed", True) is True
+                  and _actual_action_executed(result, terminal) is True)
+        return proven, terminal, None
     if command["kind"] == "step" and command["operation"] == "execute_recognition_plan":
         from .selection_satisfaction import selection_requested, validate_selection_receipt
         if selection_requested(command.get("request")):

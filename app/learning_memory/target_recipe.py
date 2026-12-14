@@ -64,6 +64,7 @@ def _strategy(value):
 
 
 def _scope(value):
+    from app.agent.packaged_application_identity import APPLICATION_FIELDS, PACKAGE_FIELDS, package_scope
     required = {"task_id", "interface_key", "state_key"}
     if not isinstance(value, dict) or not required <= set(value) or set(value) - required - {"application", "anchors"}:
         raise ValueError("target_recipe_scope_invalid")
@@ -72,12 +73,13 @@ def _scope(value):
             raise ValueError("target_recipe_scope_invalid")
     if "application" in value:
         app = value["application"]
-        if (not isinstance(app, dict) or set(app) not in ({"executable_name"}, {"executable_name", "window_class"})
+        if (not isinstance(app, dict) or "executable_name" not in app or set(app) - APPLICATION_FIELDS
                 or not isinstance(app.get("executable_name"), str) or not app["executable_name"].strip()
                 or len(app["executable_name"]) > 260
                 or "/" in app["executable_name"] or "\\" in app["executable_name"]
                 or ("window_class" in app and (not isinstance(app["window_class"], str)
-                    or not app["window_class"].strip() or len(app["window_class"]) > 260))):
+                    or not app["window_class"].strip() or len(app["window_class"]) > 260))
+                or PACKAGE_FIELDS.intersection(app) and package_scope(app) is None):
             raise ValueError("target_recipe_application_invalid")
     if "anchors" in value:
         anchors = value["anchors"]
@@ -191,18 +193,53 @@ def _validate_recipe(recipe):
     return deepcopy(recipe)
 
 
-def _root(library):
-    return library._artifact_root / "desktop-review" / "target-recipes"
+def _recipe_path(root, recipe_id):
+    return root / "desktop-review" / "target-recipes" / (recipe_id + ".json")
 
 
-def _check_evidence(library, recipe):
-    content = library.load_interface_content(recipe["interface_id"], recipe["interface_version_id"])
+def _read_recipe(root, ref):
+    try:
+        value = json.loads(read_artifact_bytes(_recipe_path(root, ref["recipe_id"])).decode("utf-8-sig"))
+    except (OSError, ValueError) as error:
+        raise ValueError("target_recipe_file_invalid") from error
+    recipe = _validate_recipe(value)
+    if (recipe["recipe_id"] != ref["recipe_id"]
+            or any(recipe["scope"][key] != ref[key] for key in ("interface_key", "state_key"))):
+        raise ValueError("target_recipe_reference_mismatch")
+    return recipe
+
+
+def _check_interface(recipe, content):
     scope = recipe["scope"]
     source = content["source"]
     if (content["content_sha256"] != recipe["evidence_refs"][0]["content_sha256"]
             or source.get("kind") != "execution_memory_v1"
             or any(source.get(key) != scope[key] for key in ("task_id", "interface_key", "state_key"))):
         raise ValueError("target_recipe_interface_evidence_mismatch")
+
+
+def target_source_event_id(library_root, reference):
+    """Read only the two immutable, digest-pinned JSON records for discovery.
+
+    The normal target loader still verifies images, templates and source
+    evidence for execution. No workspace lock is taken under the catalog lock.
+    """
+    from app.desktop_review.interface_content import _valid_version
+    recipe = _read_recipe(library_root, validate_target_reference(reference))
+    interface = recipe["interface_id"]
+    digest = recipe["evidence_refs"][0]["content_sha256"]
+    path = library_root / "desktop-review" / "interface-contents" / interface / "revisions" / (digest + ".json")
+    content = json.loads(read_artifact_bytes(path).decode("utf-8-sig"))
+    if not _valid_version(content, interface, digest) or content["version_id"] != recipe["interface_version_id"]:
+        raise ValueError("target_recipe_interface_evidence_mismatch")
+    _check_interface(recipe, content)
+    return content["source"]["event_id"]
+
+
+def _check_evidence(library, recipe):
+    content = library.load_interface_content(recipe["interface_id"], recipe["interface_version_id"])
+    scope = recipe["scope"]
+    _check_interface(recipe, content)
     evidence = library.load_interface_content_evidence(recipe["interface_id"], recipe["interface_version_id"])
     raw = read_artifact_bytes(library._artifact_file(evidence["image_path"], "目标原图"))
     digest = recipe["evidence_refs"][0]["source_image_sha256"]
@@ -239,7 +276,7 @@ def _check_evidence(library, recipe):
 def save_target_recipe(library, recipe: dict) -> dict:
     value = _validate_recipe(recipe)
     _check_evidence(library, value)
-    _write_immutable(_root(library) / (value["recipe_id"] + ".json"), canonical_json_bytes(value) + b"\n")
+    _write_immutable(_recipe_path(library._artifact_root, value["recipe_id"]), canonical_json_bytes(value) + b"\n")
     return deepcopy(value)
 
 
@@ -248,13 +285,7 @@ def load_target_recipe(library, reference: dict) -> dict:
     from .target_read import TargetReadSnapshot
     if isinstance(library, TargetReadSnapshot):
         return library.load_recipe(ref)
-    try:
-        value = json.loads(read_artifact_bytes(_root(library) / (ref["recipe_id"] + ".json")).decode("utf-8-sig"))
-    except (OSError, ValueError) as error:
-        raise ValueError("target_recipe_file_invalid") from error
-    recipe = _validate_recipe(value)
-    if (recipe["scope"]["interface_key"], recipe["scope"]["state_key"]) != (ref["interface_key"], ref["state_key"]):
-        raise ValueError("target_recipe_reference_mismatch")
+    recipe = _read_recipe(library._artifact_root, ref)
     _check_evidence(library, recipe)
     return recipe
 
@@ -279,5 +310,5 @@ def recipe_from_template(library, template_reference: dict, action: dict) -> dic
     return {"recipe_id": saved["recipe_id"], "interface_key": scope["interface_key"], "state_key": scope["state_key"]}
 
 
-__all__ = ["validate_target_reference", "save_target_recipe", "load_target_recipe",
+__all__ = ["validate_target_reference", "save_target_recipe", "load_target_recipe", "target_source_event_id",
            "action_semantics_sha256", "recipe_from_template"]

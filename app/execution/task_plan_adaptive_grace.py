@@ -77,6 +77,20 @@ def adaptive_grace(effective, frame):
     samples = value.get("samples")
     start, deadline, budget = value.get("started_ns"), value.get("deadline_ns"), value.get("budget_ms")
     elapsed = value.get("elapsed_ms")
+    memory_click = not sequence and (request.get("target_memory") is not None
+        or (result.get("request") or {}).get("target_memory") is not None
+        or any((item.get("action") or {}).get("target_memory") is not None for item in reviewed_steps))
+    if memory_click:
+        from app.function_memory.observation import memory_transition_matches
+        if (effective.get("status") != "returned" or not memory_transition_matches(command, result)
+                or capture.get("observation_stage") != "after_transition_observation"
+                or capture.get("render_completion_verified") is not False
+                or after.get("readiness") != "unassessed" or value.get("readiness") != "unassessed"
+                or value.get("early") and (not isinstance(samples, list) or len(samples) < 3
+                    or any(not isinstance(row, dict) or row.get("substantial_change") is not True
+                           or type(row.get("stable_samples")) is not int or row["stable_samples"] < minimum
+                           for minimum, row in enumerate(samples[-3:], 1)))):
+            raise ValueError("task_plan_adaptive_grace_binding_invalid")
     if (result.get("contract_version") != "local_direct_step_v1" or result.get("phase") != "returned"
             or not sequence and (command.get("kind") != "step" or command.get("operation") != "execute_recognition_plan")
             or command.get("observation_wait_ms") is not None or command.get("observation_condition") is not None
@@ -85,7 +99,8 @@ def adaptive_grace(effective, frame):
             or len(reviewed_steps) != 1 or reviewed_steps[0]["action"]["kind"] != ("input_sequence" if sequence else "click")
             or reviewed_steps[0]["verification"]["kind"] != "agent_judgment"
             or "wait_policy" in reviewed_steps[0]["verification"]
-            or any(request.get(key) is not None for key in ("capture_roi", "target_memory", "selection_intent"))
+            or request.get("target_memory") is not None and not memory_click
+            or any(request.get(key) is not None for key in ("capture_roi", "selection_intent"))
             or after.get("status") != "captured" or after.get("source") != "post_action"
             or after.get("authorizes_action") is not False or after.get("render_grace_ms") != 2000
             or type(value.get("early")) is not bool
@@ -188,7 +203,6 @@ def complete_adaptive_grace(backend, state, step, frame, original_frame, refs, s
         if not captures:
             if remaining > 0:
                 return observation._outcome(ledger, pending=True)
-            ledger.append("capture_claimed", {"round": 1, "claimed_ns": observation.now_ns()})
             def cancelled():
                 _header_guard(backend, state, ledger, frame, effective, service, target_reader)
                 return False
@@ -196,7 +210,8 @@ def complete_adaptive_grace(backend, state, step, frame, original_frame, refs, s
                 target_identity=state["target_identity"], original_frame=original_frame,
                 observation_id="grace-final-" + digest([state["run_id"], execution_id])[:32],
                 cancelled=cancelled, remaining_seconds=lambda: observation._remaining(ledger.header())[1],
-                wait_budget_exhausted=True)
+                wait_budget_exhausted=True, before_capture=lambda: ledger.append("capture_claimed",
+                    {"round": 1, "claimed_ns": observation.now_ns()}))
             current = captured["frame"]
             if (set(current) != {"capture_id", "sha256", "image_path", "window_identity", "role"}
                     or current["role"] != "observation" or current["window_identity"] != state["target_identity"]
@@ -220,7 +235,7 @@ def complete_adaptive_grace(backend, state, step, frame, original_frame, refs, s
             observation._put(path, {"binding": binding, "result": value, "validated": valid,
                 "policy_snapshot": ledger.header()["policy_snapshot"]})
             ledger.append("assessed", {"round": 1, "assessment_ref": observation.reference(backend.session, path)})
-        elif not api_claims:
+        elif not api_claims and not any(event["event"] == "reused_assessment" for event in events):
             ledger.append("reused_assessment", {"round": 1, "sha256": current["sha256"],
                 "assessment_ref": ledger.header()["initial_assessment_ref"]})
         _header_guard(backend, state, ledger, frame, effective, service, target_reader)
@@ -229,7 +244,7 @@ def complete_adaptive_grace(backend, state, step, frame, original_frame, refs, s
         return observation._finish(ledger, "authenticated_decision" if saved["validated"]
             and value.get("adopted") is True and value.get("disposition") == "continue" else
             value.get("reason", "decision_requires_agent_review"))
-    except observation.TaskPlanCancelPending:
+    except observation.CommandQueueBusy:
         raise
     except (ValueError, OSError) as error:
         reason = getattr(error, "reason_code", None) or (str(error) if str(error).startswith("task_plan_")

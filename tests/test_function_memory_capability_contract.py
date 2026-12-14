@@ -109,6 +109,18 @@ def test_invocation_descriptor_keeps_preparation_and_business_verification_unpro
     assert invocation_contract(entry["definition"])["return_to_agent"]["checklist"]
 
 
+def test_omitted_empty_preparation_is_normalized_only_when_compiling(tmp_path):
+    value = definition()
+    value["function_contract"]["preparation"] = {}
+    catalog = FunctionMemoryCatalog(tmp_path)
+    entry = reviewed(catalog, value)
+    compiled = catalog.compile(entry["memory_id"], entry["revision_sha256"], {})
+    assert compiled["function_memory"]["prepared_context"] == {}
+    absent = invocation_contract(value)
+    with pytest.raises(ValueError, match="prepared_context_required"):
+        validate_invocation_contract(absent, require_prepared=True)
+
+
 @pytest.mark.parametrize("change", ["function_id", "unknown_field", "business_scope", "no_business_verification",
     "empty_preparation_instructions", "empty_business_checklist", "default_preparation", "extra_spec_field"])
 def test_contract_schema_does_not_turn_readiness_or_business_correctness_into_defaults(tmp_path, change):

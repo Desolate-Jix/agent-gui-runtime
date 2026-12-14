@@ -29,11 +29,57 @@ _FIELDS = {
     "save": ({"action", "definition"}, {"parent_revision_sha256"}),
     "get": ({"action", "memory_id"}, {"revision_sha256"}),
     "list": ({"action"}, {"application"}),
+    "discover": ({"action"}, {"application"}),
+    "prepare": ({"action", "memory_id", "revision_sha256", "application", "inputs", "mode", "current_task", "start_request_id"},
+                {"prepared_context"}),
     "review": ({"action", "memory_id", "revision_sha256", "reason"}, set()),
     "disable": ({"action", "memory_id", "revision_sha256"}, set()),
     "compile": ({"action", "memory_id", "revision_sha256", "inputs", "mode"}, {"prepared_context"}),
     "enable": ({"action", "memory_id", "revision_sha256", "validation_run_id"}, set()),
 }
+
+
+def _ordinary_execution(*, empty):
+    """Incomplete by design. Only the caller knows the live controls and effects."""
+    guide = {
+        "when": "If no card fits and the task needs several known clicks in one window without "
+            "Decision, use the ordinary v2 sequence in instant_run. Keep read-only tasks read-only.",
+        "step_template": {"action": {"kind": "click"},
+            "verification": {"kind": "agent_judgment", "review_policy": "always_main"}},
+        "fill": "Each step needs a unique ASCII step_id, action.goal naming the control and "
+            "verification.decision_condition naming its observable effect. These are saved verbatim. "
+            "Write every step, including the last, so it still holds in a different document at another "
+            "starting value. Example: 'Zoom increases by one level compared with the before image.'",
+        "current_task_only": "Never put the document name, measured percentages, row or character counts "
+            "or the current data in a saved condition. Compare these separately against the original "
+            "before/after evidence during Main review. Preserve any fixed option the user actually requested. "
+            "If a card requires a different starting state, do not use it.",
+        "vision": "For agent_current put actual image_transport and current_vision capabilities in "
+            "command.request.vision_capabilities.",
+    }
+    # Keep nonempty discovery results compact. The full command shape is
+    # also in the ordinary execution tools, including when all cards differ.
+    if not empty:
+        guide.update(
+            when="No match, no Decision: group known clicks in one window with v2. Keep read-only tasks read-only.",
+            fill="Add unique ASCII step_id, action.goal (control) and verification.decision_condition "
+                 "(visible change vs before) to every step. Saved verbatim.",
+            current_task_only="Check document names, observed values and counts separately. Skip incompatible cards.",
+            vision="Put actual image_transport and current_vision in command.request.vision_capabilities.",
+        )
+    if empty:
+        guide.update({
+            "command_template": {"kind": "task_plan", "request": {
+                "action": "start", "plan": {"schema_version": "task_plan.v2", "inputs": {}}}},
+            "sequence": "Add request.plan.title and request.plan.steps. If the next control is unknown, "
+                "inspect the current result first. Never add input just to teach a function.",
+            "execution": "Submit once with instant_run and a fresh request_id. Follow instant_status.task_plan_run. "
+                "For grounding_required use grounding_resolve and agent_command_continue on the original worker. "
+                "At review inspect the original after image, add verdict and reason to caller_controls.review.request, "
+                "then use caller_controls.continue.request on success. Check automatic_learning.coverage "
+                "and the business result separately.",
+        })
+    return guide
 
 
 class FunctionMemoryService:
@@ -49,7 +95,10 @@ class FunctionMemoryService:
         action = request["action"]
         required, optional = _FIELDS[action]
         if not required <= set(request) or set(request) - required - optional:
-            raise ValueError("function_memory_request_fields_invalid")
+            error = ValueError("function_memory_request_fields_invalid")
+            error.missing_fields = sorted(required - set(request))
+            error.unknown_fields = sorted(set(request) - required - optional)
+            raise error
         if action.startswith("handoff_"):
             from .handoff import handle_handoff
             return handle_handoff(self, request)
@@ -92,6 +141,19 @@ class FunctionMemoryService:
             return {"status": "ok", "memory": self.catalog.get(request["memory_id"], request.get("revision_sha256"))}
         if action == "list":
             return {"status": "ok", "memories": self.catalog.list(request.get("application"))}
+        if action == "discover":
+            from .automation_settings import learning_enabled
+            from .cards import application_filter
+            application = application_filter(request.get("application"))
+            enabled = learning_enabled(self.library_root)
+            result = self.catalog.discover(application) if enabled else {"cards": [], "unavailable_count": 0}
+            # Only the caller can tell whether a nonempty list fits the task.
+            if enabled and application is not None:
+                result["when_no_match"] = _ordinary_execution(empty=not result["cards"])
+            return {"status": "ok", "automation_enabled": enabled, **result}
+        if action == "prepare":
+            from .invocation import prepare_function_invocation
+            return prepare_function_invocation(self, request)
         if action == "review":
             entry = self.catalog.review(request["memory_id"], request["revision_sha256"],
                 reviewer_kind="agent", reviewer_id="runtime-client", reason=request["reason"])
@@ -149,7 +211,7 @@ class FunctionMemoryService:
             seen.add(path)
         return seen
 
-    def _validated_run_plan(self, run_id):
+    def _validated_run_plan(self, run_id, *, allow_reviewed_v2=False):
         """Catalog callback: read the current session only, without catalog locks.
 
         Catalog.enable owns its catalog lock. This callback must not reopen the
@@ -159,20 +221,26 @@ class FunctionMemoryService:
         session = self._session_directory()
         backend = TaskPlanBackend(session, function_memory_library_root=self.library_root)
         try:
-            state = backend.status(run_id)
+            # The public projection looks up the current activation candidate.
+            # Activation already owns the catalog lock. Use the authenticated
+            # trial itself here, and verify its caller binding separately.
+            state = backend._load(run_id)
             source = backend._source(state)
         except OSError as error:
             raise ValueError("function_memory_validation_run_unavailable") from error
         plan = source["plan"]
         history = state["history"]
+        reviewed_v2 = allow_reviewed_v2 and plan.get("schema_version") == "task_plan.v2"
         if (state["status"] != "completed" or state.get("pending") is not None
-                or plan.get("schema_version") != "task_plan.v3" or not history
+                or plan.get("schema_version") != "task_plan.v3" and not reviewed_v2 or not history
                 or len(history) != len(plan["steps"])):
             raise ValueError("function_memory_validation_run_not_completed")
         for step, row in zip(plan["steps"], history):
             if row.get("verdict") != "success" or row.get("original_input_status") != "completed":
                 raise ValueError("function_memory_validation_step_not_successful")
             result = state["verification_results"][row["verification_request_id"]]
+            if reviewed_v2 and (row.get("judged_by") != "agent" or result.get("judged_by") != "agent"):
+                raise ValueError("function_memory_validation_main_review_required")
             seen = self._evidence(session, row.get("evidence_refs"))
             execution_id = row["execution_request_id"]
             command_path = session / "commands" / (execution_id + ".json")
@@ -205,11 +273,19 @@ class FunctionMemoryService:
                     library_root=self.library_root)
         final_result = state["verification_results"][history[-1]["verification_request_id"]]
         goal = goal_completion_proof(plan, final_result)
-        if (goal is None or goal.get("proof") not in {"final_step", "main_review", "function_memory_image"}
+        if not reviewed_v2 and (goal is None or goal.get("proof") not in {"final_step", "main_review", "function_memory_image"}
                 or final_result.get("goal_completion") != goal or history[-1].get("goal_completion") != goal):
             raise ValueError("function_memory_validation_goal_not_proven")
-        if backend.status(run_id) != state or self._session_directory() != session:
+        if backend._load(run_id) != state or self._session_directory() != session:
             raise ValueError("function_memory_validation_run_changed")
+        if "function_memory" in plan and str(state.get("start_request_id", "")).startswith("memory-intent-"):
+            from .automation_settings import learning_enabled
+            from .invocation import current_task_projection
+            if not learning_enabled(self.library_root):
+                raise ValueError("function_memory_automatic_learning_disabled")
+            projection = current_task_projection(session, state, plan)
+            if projection.get("function_invocation", {}).get("source_status") != "bound":
+                raise ValueError("function_memory_validation_current_task_unavailable")
         return deepcopy(plan)
 
 

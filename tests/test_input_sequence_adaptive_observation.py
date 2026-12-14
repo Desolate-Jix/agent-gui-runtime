@@ -289,6 +289,7 @@ def queued_sequence(submitted_sequence, tmp_path, monkeypatch, *, final="success
     def capture(coordinator, **kwargs):
         assert kwargs["wait_budget_exhausted"] is True
         assert kwargs["cancelled"]() is False
+        kwargs["before_capture"]()
         captures.append(kwargs["observation_id"])
         current = image_frame(tmp_path, "final-readonly", changed=False)
         if unchanged:

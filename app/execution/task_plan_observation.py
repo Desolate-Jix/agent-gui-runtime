@@ -7,6 +7,7 @@ from pathlib import Path
 from time import perf_counter_ns
 from uuid import uuid4
 
+from app.core.instant_command_queue import CommandQueueBusy
 from .task_plan_cancellation import assert_no_queued_plan_cancel, TaskPlanCancelPending
 from .task_plan_review import assess, digest, policy_snapshot, review_context
 from .task_plan_conditions import semantic_binding
@@ -200,7 +201,7 @@ def drive_observation(backend, state, step, frame, original_frame, refs, service
         return _outcome(ledger, reason=ledger.finished()["reason"])
     try:
         _guard(backend, state, ledger, service, target_reader)
-    except TaskPlanCancelPending:
+    except CommandQueueBusy:
         raise
     except ValueError as error:
         return _finish(ledger, str(error))
@@ -216,6 +217,15 @@ def drive_observation(backend, state, step, frame, original_frame, refs, service
 
     def evaluate(round_number, frames):
         elapsed, remaining = _guard(backend, state, ledger, service, target_reader)
+        # The queue may have been busy at the guard *after* the durable
+        # assessment. Recheck the saved binding, never call the service twice.
+        if assessed and assessed[-1]["round"] == round_number:
+            saved = ledger.last_assessment()
+            if (saved["binding"] != api_claims[-1]["binding"] or saved["binding"]["frames"] != frames
+                    or saved["policy_snapshot"] != header["policy_snapshot"]
+                    or api_claims[-1]["input_evidence_refs"] != ledger.input_refs()):
+                raise ValueError("task_plan_observation_assessment_changed")
+            return saved["result"], saved["validated"]
         if len(api_claims) >= 2:
             raise ValueError("task_plan_observation_request_limit")
         input_refs = ledger.input_refs()
@@ -240,10 +250,11 @@ def drive_observation(backend, state, step, frame, original_frame, refs, service
         _guard(backend, state, ledger, service, target_reader)
         return value, valid
 
-    if not api_claims:
+    observing = next((event["payload"] for event in events if event["event"] == "observing"), None)
+    if not api_claims or (observing is None and len(assessed) == 1 and assessed[0]["round"] == 0):
         try:
             value, valid = evaluate(0, [frame])
-        except TaskPlanCancelPending:
+        except CommandQueueBusy:
             raise
         except ValueError as error:
             return _finish(ledger, str(error))
@@ -253,7 +264,6 @@ def drive_observation(backend, state, step, frame, original_frame, refs, service
             return _outcome(ledger, pending=True)
         return _finish(ledger, "authenticated_decision" if valid and value.get("adopted") is True
             else value.get("reason", "decision_requested_agent_review"))
-    observing = next((event["payload"] for event in events if event["event"] == "observing"), None)
     if observing is None:
         return _finish(ledger, "task_plan_observation_assessment_unknown")
     elapsed_observation = (now_ns() - observing["started_ns"]) / 1_000_000_000
@@ -266,16 +276,21 @@ def drive_observation(backend, state, step, frame, original_frame, refs, service
     if next_round is not None and elapsed_observation < (.5 if next_round == 1 else 1.5):
         return _outcome(ledger, pending=True)
     if next_round is not None:
-        ledger.append("capture_claimed", {"round": next_round, "claimed_ns": now_ns()})
         try:
             _, remaining = _guard(backend, state, ledger, service, target_reader)
+        except CommandQueueBusy:
+            raise
+        except ValueError as error:
+            return _finish(ledger, str(error))
+        try:
             def cancelled():
                 _guard(backend, state, ledger, service, target_reader)
                 return False
             captured = capture_followup(coordinator, session_dir=backend.session, target_identity=header["target_identity"],
                 original_frame=header["original_frame"], observation_id="task-observation-" + digest([
                     state["run_id"], state["pending"]["execution_request_id"], next_round])[:32],
-                cancelled=cancelled, remaining_seconds=lambda: _remaining(header)[1])
+                cancelled=cancelled, remaining_seconds=lambda: _remaining(header)[1],
+                before_capture=lambda: ledger.append("capture_claimed", {"round": next_round, "claimed_ns": now_ns()}))
             new_frame = captured["frame"]
             if (set(new_frame) != {"capture_id", "image_path", "sha256", "window_identity", "role"}
                     or new_frame["role"] != "observation" or new_frame["window_identity"] != header["target_identity"]
@@ -293,9 +308,12 @@ def drive_observation(backend, state, step, frame, original_frame, refs, service
                 raise ValueError("task_plan_observation_capture_hash_invalid")
             ledger.append("captured", {"round": next_round, "frame": new_frame, "image_ref": image_ref,
                 "capture_elapsed_ms": captured["capture_elapsed_ms"], "completed_ns": now_ns()})
-            _guard(backend, state, ledger, service, target_reader)
         except TaskPlanCancelPending as error:
             ledger.append("capture_rejected", {"round": next_round, "reason": str(error)})
+            raise
+        except CommandQueueBusy:
+            # With no claim the original slot is still available. An open
+            # claim becomes capture_unknown on the next guard, never replayed.
             raise
         except ValueError as error:
             try:
@@ -303,23 +321,32 @@ def drive_observation(backend, state, step, frame, original_frame, refs, service
             except TaskPlanCancelPending as cancelled_error:
                 ledger.append("capture_rejected", {"round": next_round, "reason": str(cancelled_error)})
                 raise
+            except CommandQueueBusy:
+                raise
             except ValueError as guard_error:
                 error = guard_error
             reason = getattr(error, "reason_code", None) or (str(error) if str(error).startswith("task_plan_")
                 else "task_plan_observation_capture_failed:" + type(error).__name__)
             ledger.append("capture_rejected", {"round": next_round, "reason": reason})
             return _finish(ledger, reason)
-        if next_round == 1:
-            if now_ns() - observing["started_ns"] < 1_500_000_000:
-                return _outcome(ledger, pending=True)
+        crossed_slot = next_round == 1 and now_ns() - observing["started_ns"] >= 1_500_000_000
+        if crossed_slot:
             ledger.append("slot_skipped", {"round": 2, "reason": "capture_crossed_later_slot"})
+        try:
+            _guard(backend, state, ledger, service, target_reader)
+        except CommandQueueBusy:
+            raise
+        except ValueError as error:
+            return _finish(ledger, str(error))
+        if next_round == 1 and not crossed_slot:
+            return _outcome(ledger, pending=True)
     captures = [event["payload"] for event in ledger.read() if event["event"] == "captured"]
     if not captures or captures[-1]["frame"]["sha256"] == frame["sha256"]:
         return _finish(ledger, "task_plan_observation_pixels_unchanged")
     latest = captures[-1]
     try:
         value, valid = evaluate(latest["round"], [frame, latest["frame"]])
-    except TaskPlanCancelPending:
+    except CommandQueueBusy:
         raise
     except ValueError as error:
         return _finish(ledger, str(error))

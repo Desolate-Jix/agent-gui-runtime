@@ -827,12 +827,9 @@ class FunctionStudio:
 
     def _demonstration_candidate(self, session, recording_id, event_id, *, expected_mode):
         """Read genuine source images without creating templates or a revision."""
-        from pathlib import PureWindowsPath
-        from app.agent.native_identity import validate_native_identity_fact
         from .authoring import _image
-        from .recording import _identity
         from app.learning_memory.receipt_adapter import content_hash
-        from .demonstration import read_demonstration
+        from .demonstration import demonstration_binding, read_demonstration
         session = Path(session).resolve()
         if not session.is_relative_to(self.data_root):
             raise ValueError("studio_source_outside_data_root")
@@ -841,12 +838,12 @@ class FunctionStudio:
                 or receipt.get("dispatch_attempted") is not True or receipt.get("observation_settled") is not True
                 or receipt.get("gaps") != [] or receipt.get("error") is not None):
             raise ValueError("studio_retake_candidate_incomplete")
-        identity = _identity(receipt.get("window_identity"))
-        fact = validate_native_identity_fact(receipt.get("native_identity"),
-            target_window_handle=identity["handle"], expected_process_id=identity["process_id"])
-        if fact is None or fact["process_create_time"] != identity["process_create_time"]:
-            raise ValueError("studio_retake_candidate_identity_changed")
-        application = {"executable_name": PureWindowsPath(fact["executable_path"]).name.casefold()}
+        try:
+            _, _, application = demonstration_binding(receipt)
+        except ValueError as error:
+            if str(error) == "function_demonstration_frame_identity_changed":
+                raise ValueError("studio_retake_candidate_frame_changed") from error
+            raise ValueError("studio_retake_candidate_identity_changed") from error
         from .demonstration import validate_demonstration_action
         action = validate_demonstration_action(receipt)
         if action["click_kind"] != expected_mode:
@@ -854,9 +851,6 @@ class FunctionStudio:
         images = {}
         for role in ("before", "after"):
             frame = receipt.get(role)
-            if (type(frame) is not dict or frame.get("window_identity") != identity
-                    or frame.get("window_rect") != receipt.get("window_rect") or frame.get("application") != application):
-                raise ValueError("studio_retake_candidate_frame_changed")
             _, size = _image(session, frame)
             if frame.get("image_size") != {"width": size[0], "height": size[1]}:
                 raise ValueError("studio_retake_candidate_frame_changed")
@@ -1651,12 +1645,11 @@ class FunctionStudio:
     def _runtime_combination(self, rows):
         """Read every source before composing new manual or Runtime assets."""
         from .runtime_sources import read_runtime_source
-        from .demonstration import read_demonstration
+        from .demonstration import demonstration_binding, read_demonstration
         from .recording import _identity
         from .image_editor import _context
         from app.learning_memory.workspace import MemoryWorkspace
         from app.learning_memory.receipt_adapter import content_hash
-        from pathlib import PureWindowsPath
         import re
         application, identity, sources, current_sources, bindings = None, None, set(), set(), {}
         for row in rows:
@@ -1676,8 +1669,7 @@ class FunctionStudio:
                     validate_observed_click(receipt)
                 except ValueError as error:
                     raise ValueError(f"“{row['label']}”仍需助手处理；已保留原始操作，不能直接回放。") from error
-                app = {"executable_name": PureWindowsPath(receipt["native_identity"]["executable_path"]).name.casefold()}
-                window = _identity(receipt["window_identity"])
+                window, _, app = demonstration_binding(receipt)
                 key = ("observed_input", str(session), source["recording_id"], source["event_id"])
             elif source:
                 session = Path(source["session_dir"]).resolve()
@@ -1690,8 +1682,7 @@ class FunctionStudio:
                         or receipt.get("dispatch_attempted") is not True or receipt.get("observation_settled") is not True
                         or receipt.get("gaps") != [] or receipt.get("error") is not None):
                     raise ValueError("原手工示范尚未完整结算，不能与 Runtime 步骤组合。")
-                app = {"executable_name": PureWindowsPath(receipt["native_identity"]["executable_path"]).name.casefold()}
-                window = _identity(receipt["window_identity"])
+                window, _, app = demonstration_binding(receipt)
                 key = ("manual_click", str(session), source["recording_id"], source["event_id"])
             else:
                 with MemoryWorkspace(self.library_root) as library:

@@ -315,6 +315,9 @@ class LocalDirectStepMixin:
                     and review_step["action"].get("submit_search") is True
                     and type(grounding_target) is VisualSubmitTarget
                     and grounding_target._context == action_review)
+                timing_context["memory_transition"] = (
+                    function_memory_grounding is not None and observation_wait_ms is None
+                    and observation_condition is None and learning_context is None)
                 timing_context["adaptive_observation"] = bool(
                     observation_wait_ms is None and timing_context["observation_wait_ms"] >= 400
                     and observation_condition is None and action_review is not None
@@ -636,10 +639,15 @@ class LocalDirectStepMixin:
                         adaptive_result = None
                         memory_result = None
                         memory_observation = None
-                        if timing_context.get("function_memory_grounding") is not None and wait_ms > 0:
-                            from app.function_memory.observation import memory_result_observation_context, observe_memory_result
-                            memory_observation = memory_result_observation_context(
-                                timing_context["function_memory_grounding"], report)
+                        capability = timing_context.get("function_memory_grounding")
+                        memory_transition = False
+                        if capability is not None and wait_ms > 0:
+                            from app.function_memory.observation import (
+                                memory_result_observation_context, memory_transition_matches, observe_memory_result,
+                            )
+                            memory_observation = memory_result_observation_context(capability, report)
+                            if memory_observation is None and timing_context.get("memory_transition"):
+                                memory_transition = memory_transition_matches(capability._command, report)
                         if condition is not None:
                             after, condition_result = observe_until_condition(probe,
                                 lambda: _capture_observation(manager, reader, identity, handle, pid, output, roi),
@@ -651,7 +659,7 @@ class LocalDirectStepMixin:
                                 lambda: _capture_observation(manager, reader, identity, handle, pid, output, roi),
                                 library_root=self._memory_library_root, timeout_ms=wait_ms,
                                 cancelled=cancelled, wait=self._cancel_wait.wait, clock=perf_counter)
-                        elif timing_context.get("adaptive_observation") and report["phase"] == "returned":
+                        elif (memory_transition or timing_context.get("adaptive_observation")) and report["phase"] == "returned":
                             from .adaptive_observation import observe_after_transition
                             submit_target = timing_context.get("adaptive_submit_target")
                             if submit_target is not None:
@@ -774,8 +782,7 @@ def _capture_observation(manager, reader, identity, handle, pid, output, roi):
     def check_identity():
         current = validate_native_identity_fact(reader.read_identity(handle),
             target_window_handle=handle, expected_process_id=pid)
-        keys = ("process_create_time", "executable_path", "process_id", "target_window_handle")
-        if current is None or any(current.get(key) != identity.get(key) for key in keys):
+        if current is None or current != identity:
             raise ValueError("post-action observation target identity changed")
 
     check_identity()

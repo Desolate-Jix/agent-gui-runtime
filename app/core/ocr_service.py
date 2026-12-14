@@ -167,7 +167,9 @@ class OCRService:
             return self._rapid_engine
 
         try:
-            from rapidocr_onnxruntime import RapidOCR
+            from app.core.ocr_native import ocr_dll_directory
+            with ocr_dll_directory():
+                from rapidocr_onnxruntime import RapidOCR
         except Exception as exc:  # pragma: no cover - depends on local install/runtime
             self._engine_import_error = str(exc)
             raise RuntimeError(f"RapidOCR backend is unavailable: {exc}") from exc

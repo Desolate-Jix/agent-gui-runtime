@@ -1,16 +1,16 @@
 """观察已改变且短暂稳定的画面；只决定采图时机，不核准动作或任务结果。"""
 from hashlib import sha256
 from io import BytesIO
-from pathlib import Path
 from time import perf_counter
 
 from PIL import Image, ImageChops
+from app.core.artifact_paths import read_artifact_bytes
 from app.runtime_activity import feedback
 
 
 def _pixels(frame, geometry=None):
     try:
-        data = Path(frame["image_path"]).read_bytes()
+        data = read_artifact_bytes(frame["image_path"])
         size, rect = frame["window_size"], frame["window_rect"]
         if sha256(data).hexdigest() != frame["sha256"]:
             raise ValueError("hash")

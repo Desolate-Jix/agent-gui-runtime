@@ -113,6 +113,13 @@ def _template_diagnostic(match, locator, role):
         diagnostic = {"role": role, "matcher_status": status, "template_id": locator["template_id"],
             "expected_viewport": [expected["width"], expected["height"]],
             "actual_viewport": [actual["width"], actual["height"]]}
+        # A failed label check can invalidate even an exact visual match.
+        # Keep the distinction without forwarding OCR text or local paths.
+        if (match.get("text_identity") or {}).get("reason") == "local_ocr_failed":
+            diagnostic["text_reason"] = "local_ocr_failed"
+            score = (match.get("diagnostics") or {}).get("match_score")
+            if type(score) in (int, float) and -1 <= score <= 1:
+                diagnostic["image_match_score"] = score
     return diagnostic
 
 

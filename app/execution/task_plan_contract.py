@@ -177,6 +177,12 @@ def _verification(value, action, *, version="task_plan.v1", inputs=None, functio
         raise ValueError("task_plan_verification_unsupported")
 
 
+def observable_completion(verification, *, memory=False):
+    return (verification["kind"] != "agent_judgment"
+            or "decision_condition" in verification or "condition_binding" in verification
+            or memory and "image_check" in verification)
+
+
 def validate_task_plan(value: dict) -> dict:
     """返回独立副本；来源、分支、坐标和动态输出均不能由调用方扩充。"""
     if not isinstance(value, dict):
@@ -232,9 +238,7 @@ def validate_task_plan(value: dict) -> dict:
             raise ValueError("task_plan_completion_final_step_required")
         _verification(completion["verification"], steps[-1]["action"], version=version, inputs=inputs,
                       function_memory=memory)
-        if (completion["verification"]["kind"] == "agent_judgment"
-                and not {"decision_condition", "condition_binding"}.intersection(completion["verification"])
-                and not (memory and "image_check" in completion["verification"])):
+        if not observable_completion(completion["verification"], memory=memory):
             raise ValueError("task_plan_completion_observable_condition_required")
     if version in {"task_plan.v2", "task_plan.v3"}:
         from .task_plan_review import review_context

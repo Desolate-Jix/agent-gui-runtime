@@ -217,7 +217,8 @@ class WindowPreparationMixin:
                 failure.diagnostics = details
                 raise failure from error
             self._cache_prepared_identity(checked, checked["identity"])
-            return {"status": "focused" if checked["mode"] == "focus" else "maximized", "window": _bound(bound)}
+            return {"status": "focused" if checked["mode"] == "focus" else "maximized", "window": _bound(bound),
+                    "native_identity": deepcopy(checked["identity"])}
         if getattr(self, "_unverified_window_launch", None) is not None:
             raise self._error("window_launch_requires_inventory", "Inspect existing windows before another launch.")
         from app.core.application_launch import launch_process

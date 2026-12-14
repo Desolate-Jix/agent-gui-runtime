@@ -13,6 +13,8 @@ class ExecutionReceiptPending(ValueError):
 
 
 def resolve_execution_receipt(response, receipt_path, request_id, *, terminal_snapshot=None):
+    if (response.get("command") or {}).get("kind") == "grounding_execute":
+        return _grounding_execution_receipt(response, receipt_path, request_id, terminal_snapshot=terminal_snapshot)
     result = response.get("result") or {}
     if result.get("contract_version") != "agent_command.v1":
         return response, None
@@ -37,6 +39,70 @@ def resolve_execution_receipt(response, receipt_path, request_id, *, terminal_sn
     effective["status"] = "returned" if terminal["status"] == "completed" else "failed"
     return effective, {"path": str(path), "sha256": content_hash(terminal),
                        "status": terminal["status"], "hash_scope": "canonical_json"}
+
+
+def _grounding_execution_receipt(response, receipt_path, request_id, *, terminal_snapshot=None):
+    """Bind the real public click to its original completed, single-use handoff."""
+    from app.agent.native_identity import validate_native_identity_fact
+    from app.core.artifact_paths import read_artifact_bytes
+    from app.vision.grounding_contract import validate_grounding_result
+    import re
+
+    command, result = response.get("command") or {}, response.get("result") or {}
+    request = command.get("request") or {}
+    grounding_id = request.get("grounding_request_id")
+    if (set(request) != {"grounding_request_id"} or not isinstance(grounding_id, str)
+            or re.fullmatch(r"[a-z0-9][a-z0-9_-]{0,79}", grounding_id) is None):
+        raise ValueError("function_memory_grounding_reference_invalid")
+    session = resolved_artifact_path(Path(receipt_path).parent.parent)
+    path = resolved_artifact_path(session / "grounding" / (grounding_id + ".json"))
+    if not path.is_relative_to(session) or path.parent != resolved_artifact_path(session / "grounding"):
+        raise ValueError("function_memory_grounding_receipt_outside_session")
+    state = read_json_snapshot(path) if terminal_snapshot is None else deepcopy(terminal_snapshot)
+    if (response.get("status") != "returned" or state.get("contract_version") != "grounding_handoff.v1"
+            or state.get("request_id") != grounding_id or state.get("execution_id") != request_id
+            or state.get("phase") != "completed" or state.get("execution_result") != result
+            or state.get("input_attempted") is not True or state.get("input_dispatched") is not None
+            or result.get("grounding_request_id") != grounding_id
+            or result.get("contract_version") != "local_direct_step_v1"
+            or result.get("operation") != "execute_recognition_plan" or result.get("phase") != "returned"
+            or result.get("local_input_scope_closed") is not True or result.get("automatic_retry_allowed") is not False
+            or (result.get("response") or {}).get("success") is not True):
+        raise ValueError("function_memory_grounding_execution_unproven")
+    audited, capture = result.get("request") or {}, state.get("capture") or {}
+    if (not isinstance(state.get("goal"), str) or not state["goal"].strip()
+            or audited.get("goal") != state["goal"] or audited.get("click_kind", "single") != "single"
+            or audited.get("selection_intent") is not None or audited.get("target_memory") is not None):
+        raise ValueError("function_memory_grounding_action_changed")
+    raw = result.get("target_identity")
+    fact = validate_native_identity_fact(raw, target_window_handle=raw.get("target_window_handle")) if isinstance(raw, dict) else None
+    expected = ({"handle": fact["target_window_handle"], "process_id": fact["process_id"],
+        "process_create_time": fact["process_create_time"]} if fact is not None else None)
+    if expected is None or capture.get("window_identity") != expected:
+        raise ValueError("function_memory_grounding_window_changed")
+    size = capture.get("image_size") or {}
+    grounded = validate_grounding_result(state.get("result"), request_id=grounding_id,
+        capture_id=capture.get("capture_id"), image_size=(size.get("width"), size.get("height")))
+    candidate = next((row for row in grounded.candidates if row.id == grounded.selected_candidate_id), None)
+    data = (result.get("response") or {}).get("data", {}).get("result", {})
+    evidence = (data.get("recognition_plan") or {}).get("grounding_evidence") or {}
+    click, point = data.get("click_result") or {}, data.get("selected_click_point")
+    if (grounded.status != "found" or candidate is None or candidate.click_point.model_dump() != point
+            or data.get("selected_click_point_coordinate_space") != "capture_image_pixels"
+            or (data.get("execution_path") or {}).get("action_executed") is not True
+            or click.get("clicked") is not True or click.get("window_point") != point
+            or click.get("window_handle") != expected["handle"] or click.get("click_count", 1) != 1
+            or click.get("button", "left") != "left"
+            or evidence.get("request_id") != grounding_id or evidence.get("capture_id") != capture.get("capture_id")
+            or evidence.get("source_sha256") != capture.get("sha256")
+            or evidence.get("source") != (state.get("configuration") or {}).get("source")
+            or evidence.get("evidence_source") != candidate.evidence_source):
+        raise ValueError("function_memory_grounding_dispatch_unproven")
+    source = resolved_artifact_path(capture.get("image_path", ""))
+    if not source.is_relative_to(session) or hashlib.sha256(read_artifact_bytes(source)).hexdigest() != capture.get("sha256"):
+        raise ValueError("function_memory_grounding_source_changed")
+    return response, {"path": str(path), "sha256": content_hash(state), "status": "completed",
+                      "hash_scope": "canonical_json"}
 
 
 RECORDED_KINDS = frozenset({"launch", "select", "maximize", "capture", "read_text",
@@ -119,8 +185,11 @@ def _shared_before_capture_id(value):
             or "window_identity" in capture and capture["window_identity"] != expected):
         return None
     application = frame.get("application")
+    from app.agent.packaged_application_identity import APPLICATION_FIELDS, PACKAGE_FIELDS, package_scope
     if (type(application) is not dict or not application or "executable_name" not in application
-            or set(application) - {"executable_name", "window_class"}
+            or set(application) - APPLICATION_FIELDS
+            or PACKAGE_FIELDS.intersection(application) and package_scope(application) is None
+            or package_scope(application) != package_scope(fact.get("packaged_application") or {})
             or any(type(v) is not str or not v.strip() for v in application.values())
             or application["executable_name"].casefold() != PureWindowsPath(fact["executable_path"]).name.casefold()):
         return None
@@ -194,8 +263,11 @@ def project_receipt(request_id, response, receipt_path, ticket, *, recover_share
              "steps": []}
     if terminal is not None:
         event["terminal_receipt"] = terminal
-    if kind == "step":
+    if kind in {"step", "grounding_execute"}:
         event.update(_step(result, recover_shared_capture_id=recover_shared_capture_id))
+        if kind == "grounding_execute":
+            event["operation"] = result["operation"]
+            event["action_hints"] = {"goal": result["request"]["goal"], "click_kind": "single"}
     elif kind == "input_sequence":
         event.update(sequence_status=result.get("status"), interrupted_at=result.get("interrupted_at"),
                      completed_steps=deepcopy(result.get("completed_steps", [])),

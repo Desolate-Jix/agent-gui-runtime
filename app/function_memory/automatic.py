@@ -20,13 +20,55 @@ def dispatched_point(data, source):
     return point
 
 
+def _wide_row_box(data, frame, point):
+    """Use a revalidated Agent row only to bound a crop around the actual click."""
+    plan = data.get("recognition_plan")
+    if not isinstance(plan, dict):
+        return None
+    candidate = plan.get("recommended_target")
+    evidence = plan.get("grounding_evidence")
+    decision = data.get("pre_click_decision")
+    path = data.get("execution_path")
+    if not all(isinstance(row, dict) for row in (candidate, evidence, decision, path)):
+        return None
+    fresh = candidate.get("freshness")
+    box = candidate.get("bbox")
+    if (not isinstance(fresh, dict) or fresh.get("status") != "revalidated"
+            or fresh.get("current_sha256") != frame["sha256"]
+            or not evidence.get("source_sha256") or fresh.get("source_sha256") != evidence["source_sha256"]
+            or not evidence.get("capture_id") or candidate.get("capture_id") != evidence["capture_id"]
+            or evidence.get("source") not in ("agent_current", "agent_delegate")
+            or evidence.get("evidence_source") != "agent_visual" or candidate.get("source") != "agent_visual"
+            or path.get("coordinate_source") != "agent_visual" or path.get("action_executed") is not True
+            or decision.get("allowed") is not True or not candidate.get("candidate_id")
+            or decision.get("selected_candidate_id") != candidate["candidate_id"]
+            or decision.get("selected_click_point") != data["selected_click_point"]
+            or candidate.get("click_point") != data["selected_click_point"]
+            or candidate.get("viewport_size") != frame["image_size"]
+            or not isinstance(box, dict) or set(box) != {"x", "y", "w", "h"}
+            or any(type(v) is not int for v in box.values()) or candidate.get("refined_bbox") != box):
+        return None
+    x, y, w, h = (box[key] for key in ("x", "y", "w", "h"))
+    size = frame["image_size"]
+    if (not 24 <= h <= 48 or not 3 * h <= w <= 384 or min(x, y) < 0
+            or x + w > size["width"] or y + h > size["height"]):
+        return None
+    # Keep the original 24px height inside this row. Leave an 8px horizontal
+    # inset at each end to exclude menu edges, and never shift the click center.
+    px, py = point
+    half_width = min(px - x, x + w - px) - 8
+    if half_width <= 40 or min(py - y, y + h - py) < 12:
+        return None
+    return [px - half_width, py - 12, 2 * half_width, 24]
+
+
 def suggest_runtime_click(session_dir, execution_request_id, *, expected_source_fingerprint=None,
                           verified_plan_effect=False):
     """Use the dispatched window-pixel point, never an Agent's proposed point alone."""
     import cv2
     import numpy as np
     from PIL import Image
-    from .teaching_proposal import _after_box, _anchor, _grid_at, _review, _target
+    from .teaching_proposal import _after_box, _anchor, _grid_at, _review, _target, _unique
 
     session = Path(session_dir)
     try:
@@ -67,6 +109,12 @@ def suggest_runtime_click(session_dir, execution_request_id, *, expected_source_
                 or not 0 <= point[1] < original.shape[0] or _grid_at(original, point)):
             return _review("runtime_click_requires_current_selection")
         target = _target(original, raws["before"], before, point)
+        if target is None or target[3] > 32:
+            # A wide menu can have a blank center. A taller square may match
+            # only because it includes text from an adjacent command.
+            row = _wide_row_box(data, before, point)
+            if row is not None:
+                target = row if _unique(original, raws["before"], before, row) else None
         if target is None:
             return _review("runtime_click_target_ambiguous")
         anchor = _anchor(original, after, raws["before"], before, point, target, after_raw=raws["after"])

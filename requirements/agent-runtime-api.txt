@@ -1,6 +1,9 @@
 # Windows API/Agent execution runtime, Python 3.11 or 3.12.
 # Source inputs for agent-runtime-api-win.lock.txt; install the hashed lock.
-# Local OCR/VISTA and the desktop-review UI keep their separate environments.
+# CPU OCR is lazy and used for learned button labels. VISTA and Qt remain separate.
+rapidocr-onnxruntime==1.4.4
+# ONNX Runtime also needs the C++ runtime on a clean Windows installation.
+msvc-runtime==14.44.35112 ; sys_platform == "win32"
 mcp==2.1.1
 fastapi==0.135.2
 pydantic==2.12.5

@@ -1,4 +1,4 @@
-# 测试版一键配置：管理员 MCP、本地即时输入、自动安全策略关闭。
+# Supervised test setup: administrator MCP, real local input, automatic interception off.
 [CmdletBinding(SupportsShouldProcess = $true)]
 param(
     [string]$ModelDirectory,
@@ -20,9 +20,20 @@ if (-not $Python) {
     $environmentName = if ($RecognitionSource -eq 'local') { '.venv' } else { '.venv-agent' }
     $Python = Join-Path (Join-Path $root $environmentName) 'Scripts\python.exe'
 }
-if (-not $DataDirectory) { $DataDirectory = Join-Path (Split-Path -Parent $root) 'AgentReviewInstantData' }
 if ($PSCmdlet.ShouldProcess($root, 'Generate ADMINISTRATOR MCP configuration with automatic interception OFF')) {
     if (-not (Test-Path -LiteralPath $Python -PathType Leaf)) { throw 'Python not found. Run setup_instant.ps1 first or supply -Python.' }
+    $legacy = Join-Path (Split-Path -Parent $root) 'AgentReviewInstantData'
+    $learning = Join-Path $PSScriptRoot 'start_function_learning.py'
+    if (-not $DataDirectory) {
+        $DataDirectory = $legacy
+        # Existing execution data and instant-only bundles keep their original
+        # location. New installations share the workbench's default library.
+        if ((Test-Path -LiteralPath $learning -PathType Leaf) -and -not (Test-Path -LiteralPath $legacy)) {
+            $selected = & $Python -I -B $learning --print-default-data-root
+            if ($LASTEXITCODE -ne 0 -or -not $selected) { throw 'Could not determine the Function Learning data directory.' }
+            $DataDirectory = ConvertFrom-Json -InputObject $selected
+        }
+    }
     $arguments = @((Join-Path $PSScriptRoot 'configure_instant_mcp.py'), '--python', $Python,
         '--recognition-source', $RecognitionSource, '--data-dir', $DataDirectory, '--enable-local-input', '--administrator')
     if ($ModelDirectory) { $arguments += @('--model-directory', $ModelDirectory) }
@@ -30,6 +41,10 @@ if ($PSCmdlet.ShouldProcess($root, 'Generate ADMINISTRATOR MCP configuration wit
     if ($ApiProfile) { $arguments += @('--api-profile', $ApiProfile) }
     & $Python @arguments
     if ($LASTEXITCODE -ne 0) { throw "Configuration failed (exit $LASTEXITCODE)." }
+    if (Test-Path -LiteralPath $learning -PathType Leaf) {
+        $path = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($DataDirectory)
+        Write-Host ("To share the Agent library, run .\scripts\setup_function_learning.ps1 -DataRoot '" + $path.Replace("'", "''") + "'")
+    }
     Write-Host 'Merge the single agent-review-instant entry into your Agent, then reconnect and confirm UAC.'
     Write-Host 'WARNING: supervised test mode; automatic safety interception is OFF; keyboard/mouse operations are real.'
 }

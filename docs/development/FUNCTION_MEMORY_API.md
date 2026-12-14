@@ -1,6 +1,6 @@
 # 功能记忆 API
 
-Runtime 0.1.12 将工作台的学习开关接入普通点击和任务计划。下文说明如何显式选择修订、编排固定步骤、检查原图和试运行。日常自动学习、安装方式和当前验证记录见[版本说明](../releases/FUNCTION_LEARNING_0112.md#中文)。历史 Excel 测试的布局和数据范围见 [Excel 实机实验报告](../verification/FUNCTION_MEMORY_EXCEL_LIVE_20261112.md)和[跨数据图表报告](../verification/FUNCTION_MEMORY_CHART_CAPABILITIES_20261112.md)。
+Runtime 0.1.13 支持从普通点击和任务计划学习固定操作，供 Agent 跨对话查找、试运行和复用。下文说明如何显式选择修订、编排固定步骤、检查原图和试运行。日常自动学习、安装方式和当前验证记录见[版本说明](../releases/FUNCTION_LEARNING_0113.md#中文)。历史 Excel 测试的布局和数据范围见 [Excel 实机实验报告](../verification/FUNCTION_MEMORY_EXCEL_LIVE_20261112.md)和[跨数据图表报告](../verification/FUNCTION_MEMORY_CHART_CAPABILITIES_20261112.md)。
 
 ## 功能边界：先准备，再复用，再核验
 
@@ -54,7 +54,9 @@ instant_run(request_id="chart-trial-001", command=compiled["start_command"])
 
 编译返回 `invocation_contract`，其 `preparation_verified:false` 表明准备说明没有被 Runtime 核验。实际运行中的 `function_outcome` 单独报告固定流程状态；只有真实完成才可标为 `fixed_ui_sequence_completed`，业务核验仍为 `business_verification.required:true`、`status:"not_performed_by_runtime"`，责任方为 Agent。失败、取消、待审核及原输入未知不能因此转成成功。Agent 读取同次运行的原回执/后图完成业务核验，再决定下一个功能。
 
-`v2` 编译得到 `function_memory_binding.v2`，包含本次 `prepared_context`；宿主按冻结的同一上下文重编译。`v1` 仍用原绑定且不接受新准备字段。试运行启用认证的是固定 UI 功能的原回执和完成条件，不保证未来任意数据的业务结果正确。
+`prepare` 和 `compile` 遵循相同规则。`v1` 使用原绑定，省略 `prepared_context`。`v2` 按 `preparation` 的类型提供本次必填字段。没有必填字段时可省略 `prepared_context` 或传 `{}`，两者都在 `function_memory_binding.v2` 中冻结为空对象。校验拒绝时查看 `error.code`、`error.field` 和 `error.missing_fields`，本次调用未派发输入。
+
+执行 `prepare` 的结果时将 `start_call` 原样提交。请求里的 `function_invocation_sha256` 将本次应用、业务目标和检查项绑定到冻结计划。若记录缺失或与原绑定不符，可继续查看原输入事实，不能据此启用修订。已启用较新的修订时，旧的试运行回执不能将其回退。试运行启用认证的是固定 UI 功能的原回执和完成条件，不保证未来任意数据的业务结果正确。
 
 ## 支持范围
 
@@ -117,6 +119,14 @@ instant_run(request_id="chart-trial-001", command=compiled["start_command"])
 上例结构和字段续行边界已离线验证；本轮实机速度表只统计固定图表步骤，不能把此准备计划示例写成已完成整套实机验收。
 
 ## 状态和存储
+
+对 `instant_memory.prepare` 返回的绑定调用，`instant_run` 的启动和继续可在同一个等待预算内提供 `plan_review`。仅当 `status="review"`、`image_delivery` 的执行 ID 与 `review_packet.execution_request_id` 相同、图片摘要与 `review_packet.after.sha256` 相符时才可据此审核。使用 `plan_review.caller_controls.review.request` 加上本次 `verdict` 和 `reason`。审核成功后取 `result.caller_controls.continue.request`，为该控制生成新的请求 ID。原始控制回执、当前步骤结果和业务完成是三个独立状态。
+
+`memory_handoff` 仅提供未执行步骤的建议。在原连接核对当前窗口和原始回执后，可按 `cancel_request` 结算原运行。确认两项状态均为 `cancelled`、无 pending、未执行步骤记录明确后，把结算后返回的 `prefix_sha256`、新的 `successor_request_id` 和 `reason` 加到 `successor_fields`。以 `action="start"`、`plan=remaining_plan`、`successor` 和当前所需的 `vision_capabilities` 提交后继计划。不要提前构造摘要，也不要在原步骤上点击一次再恢复执行。
+
+当开关已启用，成功选窗或启动应用的回执可以带有 `function_discovery`。Runtime 会核对原始进程和当前应用。多个应用共用同一 Windows 宿主时，原回执缺少包身份或当前包已变化，返回 `application_unavailable`。需要重新观察窗口，不要用旧回执推断当前应用。
+
+MCP 的 `instant_start`、`instant_status`、`instant_stop` 默认返回精简状态。调用方计划的精简视图省去 `prepare_requests`、`verification_requests`、`verification_results` 三个索引，仍保留步骤历史、当前审核和续行参数。用 `detail="full"` 获取完整状态。核对历史请求时使用原 ID 的 `instant_result`，默认返回完整回执。两种读取方式都不会重新执行操作。
 
 管理工具是 `instant_memory(request={...})`。目录由宿主固定为 `<data_root>/memory-library/function-memory`，图像和模板保存在该宿主的共享记忆库；请求不能指定库路径、会话路径或外部证据文件。
 

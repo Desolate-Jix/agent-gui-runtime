@@ -335,6 +335,7 @@ def test_grace_final_success_cannot_release_grounding_from_the_early_frame(pipel
     def capture(coordinator, **kwargs):
         from PIL import Image
         assert kwargs["cancelled"]() is False
+        kwargs["before_capture"]()
         path = p.s.session / "captures" / "grace-final-fresh.png"
         Image.new("RGB", (80, 60), "blue").save(path)
         p.behavior["decision_error"] = None

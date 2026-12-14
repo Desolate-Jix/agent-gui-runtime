@@ -1,8 +1,8 @@
-## Runtime 0.1.12 · Function Learning
+## Runtime 0.1.13 · Function Learning
 
-The Windows installer includes the bilingual learning workbench. Its opt-in preference lets the Runtime learn fixed controls from successful operations, trial a saved revision and reuse it on a subsequent matching task. [Release and installation](docs/releases/FUNCTION_LEARNING_0112.md#english)
+Enable Function Learning once in the bilingual workbench. Across chats, your agent can discover and try saved menu actions, reuse them with new data and check the current result. For upgrades from 0.1.12, use the installer and refresh the managed environment for local OCR. [Release and installation](docs/releases/FUNCTION_LEARNING_0113.md#english)
 
-Windows 安装包包含双语学习工作台。勾选后，Runtime 根据成功操作学习固定控件，试运行已保存的修订，并在后续匹配任务中复用。[版本与安装说明](docs/releases/FUNCTION_LEARNING_0112.md#中文)
+在双语工作台勾选一次自动学习，Agent 就能跨对话查找、试用并在新数据上复用保存的菜单操作，再核验本次结果。从 0.1.12 升级请用安装包并更新托管环境，补齐本地文字识别依赖。[版本与安装说明](docs/releases/FUNCTION_LEARNING_0113.md#中文)
 
 ## 2026-10-28 执行 0.1.11 / Execution 0.1.11
 

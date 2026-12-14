@@ -112,8 +112,8 @@ class _CoordinatorProxy:
             raise AgentCommandError("recognition_goal_invalid")
         from app.function_memory.automatic_step import prepare_automatic_step, standalone_command
         original = getattr(job, "command", {})
-        automatic = (prepare_automatic_step(manager.coordinator, job.target, original)
-                     if standalone_command(original) else None)
+        automatic = (prepare_automatic_step(manager.coordinator, job.target, original, job.command_id)
+                     if standalone_command(original, job.command_id) else None)
         if automatic is not None:
             kwargs.update(automatic)
             memory_target = kwargs.pop("memory_target")
@@ -716,7 +716,7 @@ class AgentCommandJobs(PreActionReviewWait, FieldReviewWait):
                  command.get("operation") == "execute_recognition_plan"))
             if memory_reference is None and route.code == "capability_unknown":
                 from app.function_memory.automatic_step import automatic_step_candidate
-                automatic = automatic_step_candidate(self.coordinator, target, command)
+                automatic = automatic_step_candidate(self.coordinator, target, command, command_id)
                 if automatic is not None:
                     memory_reference = automatic["definition"]["plan"]["steps"][0]["action"]["target_memory"]
             if route.code != "capability_unknown" or not memory_command:

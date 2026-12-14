@@ -50,7 +50,7 @@ def current_agent_environment():
             os.environ[key] = previous
 
 
-def main(argv=None):
+def main(argv=None, *, require_button_ocr=False):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--mode", choices=("studio", "agent"), default="studio")
     parser.add_argument("--data-root", type=Path, default=default_data_root(),
@@ -91,6 +91,22 @@ def main(argv=None):
         return
     try:
         check_dependencies()
+        if require_button_ocr:
+            # Only the installed runtime ships the button verification dependencies.
+            # Probe the actual imports without loading models or starting a host.
+            from app.core.ocr_native import ocr_dll_directory
+            name, symbol = "onnxruntime", "InferenceSession"
+            try:
+                with ocr_dll_directory():
+                    getattr(importlib.import_module(name), symbol)
+                    name, symbol = "rapidocr_onnxruntime", "RapidOCR"
+                    getattr(importlib.import_module(name), symbol)
+            except (ImportError, OSError, AttributeError) as error:
+                # setup_function_learning.ps1 handles this exit only for its managed environment.
+                remedy = ("Select a prepared AGENT_GUI_PYTHON or unset it and run "
+                          if os.environ.get("AGENT_GUI_PYTHON") else "Run ")
+                parser.exit(3, f"Cannot load button OCR dependency {name}.{symbol} ({error}). "
+                            f"{remedy}scripts/setup_function_learning.ps1 for .venv-agent.\n")
         if args.check:
             print(json.dumps({**paths, "dependencies_available": True,
                               "service_started": False, "host_started": False}, ensure_ascii=False, indent=2))

@@ -1,39 +1,57 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="600" height="442" viewBox="0 0 600 442" role="img" aria-labelledby="title desc">
-<title id="title">Agent Review Instant</title>
-<desc id="desc">Visual grounding. Decision checks. Continuous execution.. Plan, Ground, Check, Act, Verify. Workflow illustration.</desc>
-<defs><linearGradient id="bg" x1="0" y1="0" x2="1" y2="1"><stop stop-color="#101b30"/><stop offset="1" stop-color="#0b1220"/></linearGradient><linearGradient id="accent" x1="0" y1="0" x2="1" y2="1"><stop stop-color="#285bea"/><stop offset="1" stop-color="#2043b8"/></linearGradient></defs>
-<rect width="600" height="442" rx="24" fill="url(#bg)"/>
-<rect x=".5" y=".5" width="599" height="441" rx="23.5" fill="none" stroke="#26364f"/>
-<g font-family="Segoe UI, Inter, Noto Sans, Microsoft YaHei, Arial, sans-serif">
-<text x="300" y="38" text-anchor="middle" font-size="13" font-weight="600" letter-spacing="2.8" fill="#85cfff">WINDOWS COMPUTER USE</text>
-<text x="300" y="94" text-anchor="middle" font-size="40" font-weight="700" letter-spacing="-1.5" fill="#f8fafc">Agent Review Instant</text>
-<text x="300" y="130" text-anchor="middle" font-size="18" fill="#b6c9e5">Visual grounding. Decision checks. Continuous execution.</text>
-<rect x="105.5" y="154" width="116" height="27" rx="7" fill="#1d2d45" stroke="#31445f"/>
-<text x="163.5" y="172" text-anchor="middle" font-size="13" font-weight="600" fill="#dbeafe">Windows x64</text>
-<rect x="229.5" y="154" width="112" height="27" rx="7" fill="#1d2d45" stroke="#31445f"/>
-<text x="285.5" y="172" text-anchor="middle" font-size="13" font-weight="600" fill="#dbeafe">Python 3.11</text>
-<rect x="349.5" y="154" width="61" height="27" rx="7" fill="#1d2d45" stroke="#31445f"/>
-<text x="380" y="172" text-anchor="middle" font-size="13" font-weight="600" fill="#dbeafe">MCP</text>
-<rect x="418.5" y="154" width="76" height="27" rx="7" fill="#1d2d45" stroke="#31445f"/>
-<text x="456.5" y="172" text-anchor="middle" font-size="13" font-weight="600" fill="#dbeafe">v0.1.11</text>
-<rect x="38" y="210" width="164" height="94" rx="14" fill="#18263b" stroke="#30415c"/>
-<text x="52" y="233" font-size="12" fill="#9cb4d5">01</text>
-<g transform="translate(104 222)" fill="none" stroke="#90d1ff" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="m2 7 3 3 5-6M14 7h12M2 19l3 3 5-6M14 19h12"/></g>
-<text x="120" y="280" text-anchor="middle" font-size="22" font-weight="600" fill="#f1f5f9">Plan</text>
-<rect x="218" y="210" width="164" height="94" rx="14" fill="#18263b" stroke="#30415c"/>
-<text x="232" y="233" font-size="12" fill="#9cb4d5">02</text>
-<g transform="translate(284 222)" fill="none" stroke="#90d1ff" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M3 10V3h7m12 0h7v7M3 22v7h7m12 0h7v-7"/><circle cx="16" cy="16" r="6"/><circle cx="16" cy="16" r="1"/></g>
-<text x="300" y="280" text-anchor="middle" font-size="22" font-weight="600" fill="#f1f5f9">Ground</text>
-<rect x="398" y="210" width="164" height="94" rx="14" fill="url(#accent)" stroke="#638aff"/>
-<text x="412" y="233" font-size="12" fill="#dce7ff">03</text>
-<g transform="translate(464 222)" fill="none" stroke="#ffffff" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M16 2 28 7v9c0 7-6 12-12 15C10 28 4 23 4 16V7Z"/><path d="m10 16 4 4 8-9"/></g>
-<text x="480" y="280" text-anchor="middle" font-size="22" font-weight="600" fill="#f1f5f9">Check</text>
-<rect x="128" y="320" width="164" height="94" rx="14" fill="#18263b" stroke="#30415c"/>
-<text x="142" y="343" font-size="12" fill="#9cb4d5">04</text>
-<g transform="translate(194 332)" fill="none" stroke="#90d1ff" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="m7 3 20 14-10 2-5 9Z"/><path d="m17 19 6 10"/></g>
-<text x="210" y="390" text-anchor="middle" font-size="22" font-weight="600" fill="#f1f5f9">Act</text>
-<rect x="308" y="320" width="164" height="94" rx="14" fill="#18263b" stroke="#30415c"/>
-<text x="322" y="343" font-size="12" fill="#9cb4d5">05</text>
-<g transform="translate(374 332)" fill="none" stroke="#90d1ff" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><circle cx="16" cy="16" r="13"/><path d="m9 16 5 5 9-10"/></g>
-<text x="390" y="390" text-anchor="middle" font-size="22" font-weight="600" fill="#f1f5f9">Verify</text>
-</g></svg>
+<svg xmlns="http://www.w3.org/2000/svg" width="600" height="470" viewBox="0 0 600 470" role="img" aria-labelledby="title desc">
+  <title id="title">Agent Review Instant · Function Learning · v0.1.13</title>
+  <desc id="desc">A Notepad example. The agent learns the zoom menu, tries it on a different note and reuses it across chats. The main agent checks the zoom and the text.</desc>
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="0.95" y2="1">
+      <stop offset="0" stop-color="#142845"/>
+      <stop offset="0.52" stop-color="#0e1b31"/>
+      <stop offset="1" stop-color="#0a1223"/>
+    </linearGradient>
+    <linearGradient id="panel" x1="0" y1="0" x2="0.85" y2="1">
+      <stop offset="0" stop-color="#1c3251"/>
+      <stop offset="1" stop-color="#13253e"/>
+    </linearGradient>
+    <linearGradient id="active" x1="0" y1="0" x2="0.92" y2="1">
+      <stop offset="0" stop-color="#235bdf"/>
+      <stop offset="1" stop-color="#163ca4"/>
+    </linearGradient>
+  </defs>
+  <rect x="1" y="1" width="598" height="468" rx="24" fill="url(#bg)" stroke="#294565" stroke-width="2"/>
+  <g font-family="Segoe UI, Arial, Microsoft YaHei, PingFang SC, Noto Sans CJK SC, sans-serif" text-anchor="middle">
+  <g transform="translate(129 43)">
+    <rect x="0" y="-11" width="40" height="22" rx="11" fill="#58e1ca"/><circle cx="29" cy="0" r="7.25" fill="#0b2941"/>
+    <text x="153" y="7" fill="#86e6ff" font-size="17" font-weight="700">FUNCTION LEARNING</text>
+    <path d="M266 -9v18" stroke="#487298" stroke-width="1.5"/>
+    <text x="311" y="6" fill="#bdcff0" font-size="18" font-weight="600">v0.1.13</text>
+  </g>
+    <text x="300" y="111" fill="#f5f9ff" font-size="44" font-weight="700">Agent Review Instant</text>
+    <rect x="47" y="140" width="506" height="56" rx="28" fill="#0a172a" stroke="#315276" stroke-width="1.5"/>
+    <g transform="translate(73 150)" fill="none" stroke="#89cafc" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M9 5h18a5 5 0 0 1 5 5v12a5 5 0 0 1-5 5H16l-8 5v-5a5 5 0 0 1-4-5V10a5 5 0 0 1 5-5Z"/><path d="M12 13h12m-12 6h7"/></g>
+    <text x="322" y="175" fill="#e1efff" font-size="21" font-weight="500">“Zoom in a bit. Keep my text as it is.”</text>
+  <g transform="translate(106 222)">
+    <rect x="-83" y="0" width="166" height="156" rx="17" fill="url(#panel)" stroke="#345379" stroke-width="1.5"/>
+    <g transform="translate(-18 16)" fill="none" stroke="#90d5ff" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12V7a2 2 0 0 1 2-2h5m12 0h5a2 2 0 0 1 2 2v5M5 24v5a2 2 0 0 0 2 2h5"/><path d="M12 11l19 9-8 3-3 8Z"/><path d="M23 23l8 8"/></g>
+    <text x="0" y="82" fill="#f3f8ff" font-size="24" font-weight="700">Learn</text>
+    <text x="0" y="111" fill="#bed4f0" font-size="20" font-weight="400">Save the</text>
+    <text x="0" y="135" fill="#bed4f0" font-size="20" font-weight="400">menu clicks</text>
+    <path d="M90 78h14m-6-6 6 6-6 6" fill="none" stroke="#82b6ee" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"/>
+  </g>
+  <g transform="translate(300 222)">
+    <rect x="-83" y="0" width="166" height="156" rx="17" fill="url(#panel)" stroke="#345379" stroke-width="1.5"/>
+    <g transform="translate(-18 16)" fill="none" stroke="#90d5ff" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="4" width="32" height="28" rx="5"/><path d="M2 12h32M8 8h1m4 0h1m-1 14 4 4 7-8"/></g>
+    <text x="0" y="82" fill="#f3f8ff" font-size="24" font-weight="700">Trial run</text>
+    <text x="0" y="111" fill="#bed4f0" font-size="20" font-weight="400">Try them on</text>
+    <text x="0" y="135" fill="#bed4f0" font-size="20" font-weight="400">a new note</text>
+    <path d="M90 78h14m-6-6 6 6-6 6" fill="none" stroke="#82b6ee" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"/>
+  </g>
+  <g transform="translate(494 222)">
+    <rect x="-83" y="0" width="166" height="156" rx="17" fill="url(#active)" stroke="#669bff" stroke-width="1.5"/>
+    <g transform="translate(-18 16)" fill="none" stroke="#ffffff" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M4 15a14 14 0 0 1 24-7l3 4M32 21a14 14 0 0 1-24 7l-3-4"/><path d="M31 4v8h-8M5 32v-8h8"/><path d="M15 13l8 5-8 5Z" fill="#fff" stroke="none"/></g>
+    <text x="0" y="82" fill="#f3f8ff" font-size="24" font-weight="700">Reuse</text>
+    <text x="0" y="111" fill="#e4efff" font-size="20" font-weight="400">Run in a</text>
+    <text x="0" y="135" fill="#e4efff" font-size="20" font-weight="400">new chat</text>
+  </g>
+    <g transform="translate(81 404)" fill="none" stroke="#64e2c6" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M18 3l12 5v9c0 7-6 13-12 16C12 30 6 24 6 17V8Z"/><path d="m12 18 4 4 8-9"/></g>
+    <text x="320" y="430" fill="#cce0f7" font-size="22" font-weight="500">Your main agent checks the result.</text>
+  </g>
+</svg>

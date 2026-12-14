@@ -72,11 +72,12 @@ def test_real_health_probes_run_from_ordinary_temp_under_max_path_policy(win32_l
 @pytest.mark.skipif(os.name != "nt", reason="Windows isolated payload and MAX_PATH shadow")
 def test_full_isolated_health_entrypoint_under_max_path_policy():
     from scripts.build_execution_component import build
+    from app.instant_mcp import INSTANT_VERSION
     # A real ordinary TEMP root keeps this test representative of the guest,
     # independently of pytest's much deeper workspace-selected temp root.
     with temporary.payload_health_temporary_directory(prefix="health-package-") as work:
         payload, report = work / "runtime", work / "health.json"
-        build(Path(__file__).resolve().parents[1], payload, version="0.1.12", python=sys.executable)
+        build(Path(__file__).resolve().parents[1], payload, version=INSTANT_VERSION, python=sys.executable)
         code = dedent('''
             import io, os, runpy, sys
             from contextlib import ExitStack

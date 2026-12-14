@@ -448,8 +448,12 @@ def memory_diagnostic(packet, state, artifacts):
         pair_geometry_changed = resolution["reason"] == "button_pair_geometry_changed"
         if pair_geometry_changed and (resolution["status"] != "miss" or len(details) != 1):
             return None
+        required = {"role", "matcher_status", "template_id", "expected_viewport", "actual_viewport"}
         for item in details:
-            if (not isinstance(item, dict) or set(item) != {"role", "matcher_status", "template_id", "expected_viewport", "actual_viewport"}
+            if (not isinstance(item, dict) or not required <= set(item) <= required | {"text_reason", "image_match_score"}
+                    or set(item) != required and (pair_geometry_changed or item.get("text_reason") != "local_ocr_failed")
+                    or "image_match_score" in item and (type(item["image_match_score"]) not in (int, float)
+                        or not -1 <= item["image_match_score"] <= 1)
                     or item["role"] not in {"context_anchor", "target"}
                     or item["matcher_status"] not in {"not_found", "viewport_changed_relearn_required", "template_has_insufficient_detail", "ambiguous", "button_pair_geometry_changed"}
                     or (item["matcher_status"] == "button_pair_geometry_changed") != pair_geometry_changed
@@ -467,6 +471,61 @@ def memory_diagnostic(packet, state, artifacts):
             "reason": resolution["reason"], "details": deepcopy(details)}
     except (KeyError, TypeError, ValueError, AttributeError):
         return None
+
+
+def ordinary_click_handoff(backend, state, packet):
+    """Describe the unexecuted suffix to Main, without cancelling or authorizing input."""
+    from .task_plan_contract import validate_task_plan
+    from .task_plan_intervention import zero_input_verified
+    diagnostic = state.get("memory_diagnostic") or {}
+    if (packet.get("reason") != "blocked_before_dispatch" or "cancel" not in packet.get("allowed_controls", ())
+            or state.get("recovery_policy") != "intervention_v1" or state.get("cancel_requests")
+            or state.get("intervention_recovery") or state.get("intervention_resumes")
+            or state.get("lineage_generation") != 0 or (backend.session / "closing.json").exists()
+            or diagnostic.get("action_executed") is not False
+            or diagnostic.get("execution_request_id") != packet["execution_request_id"]
+            or not diagnostic.get("details")
+            or any(item["matcher_status"] not in ("not_found", "button_pair_geometry_changed",
+                    "viewport_changed_relearn_required") or item.get("text_reason")
+                   for item in diagnostic["details"])
+            or diagnostic.get("reason") not in ("context_anchor_miss", "target_not_found", "button_pair_geometry_changed")):
+        return None
+    try:
+        pending = state["pending"]
+        plan = deepcopy(pending["suggested_command"]["action_review"]["plan"])
+        history = state["history"]
+        if (plan.get("inputs") or "function_memory" not in plan or digest(plan) != state["plan_sha256"]
+                or not zero_input_verified(backend, state, pending)
+                or any(row.get("verdict") != "success" or row.get("action_executed") is not True
+                       or row.get("original_input_status") != "completed" for row in history)):
+            return None
+        completed = [row["step_id"] for row in history]
+        if completed != [step["step_id"] for step in plan["steps"][:len(history)]]:
+            return None
+        del plan["function_memory"]
+        plan["steps"] = plan["steps"][len(history):]
+        if not plan["steps"] or plan["steps"][0]["step_id"] != state["current_step_id"]:
+            return None
+        for step in plan["steps"]:
+            action = step["action"]
+            if (action["kind"] != "click" or action.get("click_kind", "single") != "single"
+                    or not action.pop("target_memory", None)):
+                return None
+        # Never drop the original checks. Ordinary plans cannot express all
+        # memory-specific image checks, so such functions stay in manual review.
+        remaining = validate_task_plan(plan)
+    except (KeyError, ValueError, OSError, TypeError):
+        return None
+    return {"status": "main_review_required", "execution_request_id": packet["execution_request_id"],
+        "action_executed": False, "authorizes_action": False, "automatic_retry_allowed": False,
+        "completed_step_ids": completed, "remaining_plan": remaining,
+        "cancel_request": {"action": "cancel", "run_id": state["run_id"]},
+        "successor_fields": {"successor_of": state["run_id"], "parent_plan_sha256": state["plan_sha256"],
+            "lineage_generation": state["lineage_generation"]},
+        "next": "Inspect the original receipt and current window. If the remaining goal is clear, cancel this run. "
+                "Wait for status and runner_state cancelled with no pending input. Add that final prefix_sha256, "
+                "a fresh successor_request_id and reason to successor_fields. Start remaining_plan with this "
+                "successor and current vision capabilities. Never replay the prefix or enable the failed revision."}
 
 
 def validate_review(review, state, session):

@@ -9,6 +9,38 @@ import pytest
 from scripts import verify_function_learning_release_guest as checker
 
 
+@pytest.mark.parametrize("version", ["0.1.12", "0.1.13"])
+def test_release_identity_accepts_only_the_explicit_formal_version(version):
+    checker.verify_release_identity({"version": version, "component": "execution"}, version)
+
+
+@pytest.mark.parametrize("version,expected,component", [
+    ("0.1.12", "0.1.13", "execution"), ("0.1.13", "0.1.12", "execution"),
+    ("0.1.13", "0.1.13-preview", "execution"), ("0.1.13", "00.1.13", "execution"),
+    ("0.1.13", "0.1.13", "learning"),
+])
+def test_release_identity_rejects_another_version_or_component(version, expected, component):
+    with pytest.raises(ValueError, match="formal_release_identity_invalid"):
+        checker.verify_release_identity({"version": version, "component": component}, expected)
+
+
+def test_guest_rejects_a_pinned_stale_release_before_creating_an_installation(tmp_path, monkeypatch):
+    manifest = tmp_path / "runtime-update.json"
+    manifest.write_text(json.dumps({"version": "0.1.12", "component": "execution"}), encoding="utf-8")
+    (tmp_path / "approved-files.json").write_text(json.dumps({manifest.name: checker.digest(manifest)}))
+    calls = []
+    def run(*arguments, **kwargs):
+        calls.append(arguments)
+        return json.dumps({"Model": "Virtual Machine", "Manufacturer": "Microsoft Corporation"})
+    monkeypatch.setattr(checker, "run", run)
+    monkeypatch.setattr(checker, "create_test_workspace", lambda: pytest.fail("stale release reached installation"))
+    report = tmp_path / "report.json"
+    assert checker.main(["--assets", str(tmp_path), "--report", str(report), "--expected-version", "0.1.13"]) == 1
+    result = json.loads(report.read_text(encoding="utf-8"))
+    assert result["error"] == "formal_release_identity_invalid" and result["input_executed"] is False
+    assert len(calls) == 1 and calls[0][0] == "powershell.exe"
+
+
 def test_pinned_gui_payload_expands_only_into_a_fresh_owned_directory(tmp_path):
     archive = tmp_path / "payload.zip"
     with ZipFile(archive, "w") as bundle:

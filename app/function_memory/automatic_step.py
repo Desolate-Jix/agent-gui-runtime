@@ -1,14 +1,17 @@
 """Opted-in standalone click learning; the maintained executor owns all input."""
 from copy import deepcopy
 from hashlib import sha256
-from pathlib import Path, PureWindowsPath
+from pathlib import Path
+import re
 from types import SimpleNamespace
 
+from app.agent.packaged_application_identity import application_from_native_fact, package_scope, shared_application_host
 from app.core.artifact_paths import resolved_artifact_path
 from app.core.json_snapshot import read_json_snapshot
 from app.desktop_review.external_mapping import canonical_json_bytes
 from app.learning_memory.receipt_adapter import ExecutionReceiptPending, content_hash, resolve_execution_receipt
 from .automation_settings import learning_enabled
+from .cards import application_matches
 
 
 REVIEWER = "automatic-standalone-step"
@@ -18,14 +21,29 @@ def _digest(value):
     return sha256(canonical_json_bytes(value)).hexdigest()
 
 
-def standalone_command(command):
+def _workflow_execution(request_id):
+    # Both task plans and workflow trials allocate this ticket namespace.
+    # A v2 command has no action_review, and can look just like a public step.
+    return isinstance(request_id, str) and re.fullmatch(r"trial-exec-[0-9a-f]{32}", request_id) is not None
+
+
+def standalone_command(command, request_id=None):
     request = command.get("request") if type(command) is dict else None
-    return (type(request) is dict and command.get("kind") == "step"
+    return (not _workflow_execution(request_id) and type(request) is dict and command.get("kind") == "step"
         and command.get("operation") == "execute_recognition_plan"
         and command.get("action_review") is None
         and request.get("target_memory") is None and request.get("selection_intent") is None
         and type(request.get("goal")) is str and bool(request["goal"].strip())
         and request.get("click_kind", "single") in ("single", "double"))
+
+
+def standalone_learning_command(command, request_id=None):
+    """Keep the public grounding command intact; settlement reads its handoff."""
+    if _workflow_execution(request_id):
+        return False
+    return standalone_command(command) or (type(command) is dict and command.get("kind") == "grounding_execute"
+        and type(command.get("request")) is dict and set(command["request"]) == {"grounding_request_id"}
+        and type(command["request"]["grounding_request_id"]) is str)
 
 
 def _application(value):
@@ -34,6 +52,25 @@ def _application(value):
 
 def automatic_step_id(application, action):
     return "auto-step-" + _digest([_application(application), action["goal"], action.get("click_kind", "single")])
+
+
+def standalone_source_allowed(library_root, entry):
+    """Keep old workflow clicks out of automatic use without editing the catalog."""
+    review = entry.get("review") or {}
+    if (not entry["memory_id"].startswith("auto-step-")
+            or review.get("reviewer_kind") != "runtime" or review.get("reviewer_id") != REVIEWER):
+        return True
+    from app.learning_memory.target_recipe import target_source_event_id
+    try:
+        step, = entry["definition"]["plan"]["steps"]
+        original_id = target_source_event_id(Path(library_root), step["action"]["target_memory"])
+        return not _workflow_execution(original_id)
+    except (OSError, ValueError, KeyError, TypeError):
+        return False
+
+
+def _unproven_host(application):
+    return shared_application_host(application["executable_name"]) and package_scope(application) is None
 
 
 def _current_application(coordinator, target):
@@ -48,7 +85,7 @@ def _current_application(coordinator, target):
             target_window_handle=target["handle"], expected_process_id=target["process_id"])
         if fact is None:
             raise ValueError("automatic_step_application_unavailable")
-        result = {"executable_name": PureWindowsPath(fact["executable_path"]).name.casefold()}
+        result = application_from_native_fact(fact)
         window_class = _window_class(target["handle"])
         if window_class:
             result["window_class"] = window_class.casefold()
@@ -56,10 +93,10 @@ def _current_application(coordinator, target):
     return coordinator._owner.call(read)
 
 
-def automatic_step_candidate(coordinator, target, command):
+def automatic_step_candidate(coordinator, target, command, request_id=None):
     """Read current application and catalog only; never capture or dispatch input."""
     root = getattr(coordinator, "_memory_library_root", None)
-    if root is None or not standalone_command(command) or not learning_enabled(root):
+    if root is None or not standalone_command(command, request_id) or not learning_enabled(root):
         return None
     try:
         from .catalog import FunctionMemoryCatalog
@@ -78,7 +115,9 @@ def automatic_step_candidate(coordinator, target, command):
             if (action.get("kind") != "click" or action.get("goal") != command["request"]["goal"]
                     or action.get("click_kind", "single") != command["request"].get("click_kind", "single")
                     or entry["memory_id"] != automatic_step_id(definition["application"], action)
-                    or any(application.get(key) != value for key, value in _application(definition["application"]).items())):
+                    or _unproven_host(definition["application"])
+                    or not application_matches(definition["application"], application)
+                    or not standalone_source_allowed(root, entry)):
                 continue
             eligible.append(entry)
         return eligible[0] if len(eligible) == 1 else None
@@ -91,8 +130,8 @@ def _review():
         "reason": "Original standalone click, independent context and changed result pixels were verified locally."}
 
 
-def prepare_automatic_step(coordinator, target, command):
-    entry = automatic_step_candidate(coordinator, target, command)
+def prepare_automatic_step(coordinator, target, command, request_id=None):
+    entry = automatic_step_candidate(coordinator, target, command, request_id)
     if entry is None:
         return None
     request = deepcopy(command["request"])
@@ -109,10 +148,15 @@ def prepare_automatic_step(coordinator, target, command):
         current = catalog.get(entry["memory_id"])
         if current != entry or not learning_enabled(coordinator._memory_library_root):
             return None
+        application = entry["definition"]["application"]
         def require_admission():
             if (not learning_enabled(coordinator._memory_library_root)
-                    or catalog.get(entry["memory_id"]) != entry):
+                    or catalog.get(entry["memory_id"]) != entry
+                    or not standalone_source_allowed(coordinator._memory_library_root, entry)):
                 raise ValueError("function_memory_automatic_admission_changed")
+            if shared_application_host(application["executable_name"]) and not application_matches(
+                    application, _current_application(coordinator, target)):
+                raise ValueError("function_memory_automatic_application_changed")
         memory_target.bind_admission_validator(require_admission)
         return {"request": request, "memory_target": memory_target, "memory_resolution": resolution,
                 "memory_action": deepcopy(action)}
@@ -126,16 +170,20 @@ def _source(session, request_id):
     response = read_json_snapshot(path)
     effective, terminal = resolve_execution_receipt(response, path, request_id)
     command = read_json_snapshot(session / "commands" / (request_id + ".json"))
-    if command != response.get("command") or not standalone_command(command):
+    if command != response.get("command") or not standalone_learning_command(command, request_id):
         raise ValueError("function_memory_standalone_command_changed")
     source = inspect_runtime_step(session, request_id)
+    # A shared frame alone proves neither the original app nor a later trial.
+    if _unproven_host(source["application"]):
+        raise ValueError("function_memory_captured_package_unproven")
     if (source["terminal_receipt"] != terminal or source["receipt_sha256"] != content_hash(response)
             or read_json_snapshot(session / "commands" / (request_id + ".json")) != command):
         raise ValueError("function_memory_standalone_receipt_changed")
     result = effective["result"]
     audited = result.get("request") or {}
-    if (result.get("operation") != "execute_recognition_plan" or audited.get("goal") != command["request"]["goal"]
-            or audited.get("click_kind", "single") != command["request"].get("click_kind", "single")):
+    original_action = source["action"] if command["kind"] == "grounding_execute" else command["request"]
+    if (result.get("operation") != "execute_recognition_plan" or audited.get("goal") != original_action["goal"]
+            or audited.get("click_kind", "single") != original_action.get("click_kind", "single")):
         raise ValueError("function_memory_standalone_command_changed")
     if (result.get("local_input_scope_closed") is not True or result.get("automatic_retry_allowed") is not False
             or source["frames"]["before"]["sha256"] == source["frames"]["after"]["sha256"]
@@ -175,6 +223,23 @@ def _validate_after_decision(session, request_id, check, result):
         service.close()
 
 
+def _needs_review(session, request_id, reason):
+    outcome = {"status": "needs_review", "reason": reason}
+    try:
+        command = read_json_snapshot(session / "commands" / (request_id + ".json"))
+    except (OSError, ValueError):
+        return outcome
+    if isinstance(command, dict) and command.get("kind") == "grounding_execute":
+        outcome.update(saved=False, next_action="continue_task_and_inspect_original_evidence",
+            evidence={"tool": "instant_result", "arguments": {
+                "request_id": request_id, "detail": "full", "images": "both"}},
+            guidance="This step did not save or enable a function. action_executed proves input only. "
+                "Continue the business task. If the original evidence supports a fixed function, inspect it and use "
+                "instant_memory propose_step, propose_sequence or remember_sequence; otherwise leave it unsaved "
+                "until a later ordinary execution supplies sufficient evidence. Do not repeat input to force learning.")
+    return outcome
+
+
 def settle_automatic_step(session_dir, library_root, request_id):
     """Read one already-published receipt. Pending is inspected again, never replayed."""
     if not learning_enabled(library_root):
@@ -194,13 +259,15 @@ def settle_automatic_step(session_dir, library_root, request_id):
                 raise
             existing = None
         if existing is not None:
+            if source["event"]["kind"] == "grounding_execute":
+                return _needs_review(session, request_id, "function_memory_standalone_trial_requires_memory_recipe")
             enabled = catalog.enable_standalone(identity, existing["revision_sha256"],
                 session_dir=session, execution_request_id=request_id)
             return {"status": "reused" if existing["status"] == "enabled" else "enabled",
                     "memory_id": identity, "revision_sha256": enabled["revision_sha256"]}
         proposed = suggest_runtime_click(session, request_id, expected_source_fingerprint=source["source_fingerprint"])
         if proposed["status"] != "suggested":
-            return {"status": "needs_review", "reason": proposed.get("reason")}
+            return _needs_review(session, request_id, proposed.get("reason"))
         if not learning_enabled(library_root):
             return {"status": "off"}
         candidate = propose_step(session, library_root, {"execution_request_id": request_id, **proposed["boxes"]},
@@ -218,8 +285,8 @@ def settle_automatic_step(session_dir, library_root, request_id):
     except ExecutionReceiptPending:
         return {"status": "pending"}
     except Exception as error:
-        return {"status": "needs_review", "reason": str(error) if str(error).startswith("function_memory_")
-                else "function_memory_standalone_evidence_unavailable"}
+        return _needs_review(session, request_id, str(error) if str(error).startswith("function_memory_")
+                else "function_memory_standalone_evidence_unavailable")
 
 
 def validate_standalone_trial(library_root, entry, session_dir, request_id):
@@ -235,7 +302,8 @@ def validate_standalone_trial(library_root, entry, session_dir, request_id):
     steps = definition["plan"]["steps"]
     if (definition["schema_version"] != "function_memory.v1" or len(steps) != 1 or definition["parameters"]
             or entry["review"] != _review() or entry["memory_id"] != automatic_step_id(source["application"], source["action"])
-            or _application(definition["application"]) != _application(source["application"])):
+            or _application(definition["application"]) != _application(source["application"])
+            or not standalone_source_allowed(library_root, entry)):
         raise ValueError("function_memory_standalone_binding_invalid")
     step = steps[0]
     action = deepcopy(step["action"])
@@ -260,6 +328,7 @@ def validate_standalone_trial(library_root, entry, session_dir, request_id):
     if (point is None or candidate.get("click_point") != point
             or candidate.get("viewport_size") != size or live.get("image_size") != size
             or capture.get("window_identity") != source["window_identity"]
+            or not application_matches(source["application"], capture.get("application"))
             or not live.get("capture_id") or live["capture_id"] != candidate.get("capture_id")
             or live["capture_id"] != capture.get("capture_id")
             or not scene.get("capture_id")):

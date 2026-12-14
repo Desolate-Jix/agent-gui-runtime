@@ -8,7 +8,7 @@ from copy import deepcopy
 from datetime import datetime
 from hashlib import sha256
 from io import BytesIO
-from pathlib import Path, PureWindowsPath
+from pathlib import Path
 import re
 import math
 
@@ -72,11 +72,13 @@ def _action(effective, event):
         raise ValueError("function_memory_original_action_unsupported")
     if effective.get("status") != "returned" or event.get("action_executed") is not True:
         raise ValueError("function_memory_original_input_not_successful")
-    if command.get("kind") == "step" and command.get("operation") == "execute_recognition_plan":
+    if (command.get("kind") == "step" and command.get("operation") == "execute_recognition_plan"
+            or command.get("kind") == "grounding_execute"):
         if (result.get("phase") != "returned" or (result.get("response") or {}).get("success") is not True
                 or result.get("status") not in {None, "completed", "returned", "success"}):
             raise ValueError("function_memory_original_input_not_successful")
-        action = {"kind": "click", "goal": request.get("goal"), "click_kind": request.get("click_kind", "single")}
+        recorded_request = result["request"] if command.get("kind") == "grounding_execute" else request
+        action = {"kind": "click", "goal": recorded_request.get("goal"), "click_kind": recorded_request.get("click_kind", "single")}
         if action["click_kind"] not in {"single", "double"}:
             raise ValueError("function_memory_original_action_unsupported")
         if action["click_kind"] == "double":
@@ -117,7 +119,7 @@ def _application_and_binding(effective, event):
     """Use captured metadata or the original invocation's native binding."""
     from app.agent.native_identity import validate_native_identity_fact
     result = effective["result"]
-    receipts = [result] if effective["command"]["kind"] == "step" else [row["receipt"] for row in result["steps"]]
+    receipts = [result] if effective["command"]["kind"] in {"step", "grounding_execute"} else [row["receipt"] for row in result["steps"]]
     facts = []
     for receipt in receipts:
         raw = receipt.get("target_identity")
@@ -151,17 +153,7 @@ def _application_and_binding(effective, event):
                     or identity.get("process_id") != fact["process_id"]
                     or identity.get("process_create_time") != fact["process_create_time"]):
                 raise ValueError("function_memory_original_window_identity_mismatch")
-    application = event["before"].get("application")
-    if application is None and fact is not None:
-        application = {"executable_name": PureWindowsPath(fact["executable_path"]).name.casefold()}
-    if (type(application) is not dict or set(application) not in ({"executable_name"}, {"executable_name", "window_class"})
-            or any(type(item) is not str or not item.strip() or len(item) > 260 for item in application.values())
-            or "/" in application["executable_name"] or "\\" in application["executable_name"]):
-        raise ValueError("function_memory_captured_application_unavailable")
-    if fact is not None and application["executable_name"].casefold() != PureWindowsPath(fact["executable_path"]).name.casefold():
-        raise ValueError("function_memory_captured_application_mismatch")
-    if event["after"].get("application", application) != application:
-        raise ValueError("function_memory_captured_application_mismatch")
+    application = _captured_application(event, fact)
     identity = ({"handle": fact["target_window_handle"], "process_id": fact["process_id"],
                  "process_create_time": fact["process_create_time"]} if fact is not None else before_identity)
     if type(identity) is not dict:
@@ -173,6 +165,35 @@ def _application_and_binding(effective, event):
             or not math.isfinite(identity["process_create_time"]) or identity["process_create_time"] <= 0):
         raise ValueError("function_memory_original_window_identity_invalid")
     return application, identity
+
+
+def _captured_application(event, fact):
+    """Use the same original application evidence for authoring and archived previews."""
+    from app.agent.packaged_application_identity import (
+        APPLICATION_FIELDS, PACKAGE_FIELDS, application_from_native_fact, package_scope,
+    )
+    native = application_from_native_fact(fact) if fact is not None else {}
+    application = event["before"].get("application")
+    if application is None and native:
+        # Older before captures omit application while the after capture
+        # can still declare the host executable alone.
+        application = {"executable_name": native["executable_name"]}
+    if (type(application) is not dict or "executable_name" not in application or set(application) - APPLICATION_FIELDS
+            or any(type(item) is not str or not item.strip() or len(item) > 260 for item in application.values())
+            or "/" in application["executable_name"] or "\\" in application["executable_name"]):
+        raise ValueError("function_memory_captured_application_unavailable")
+    if native and application["executable_name"].casefold() != native["executable_name"]:
+        raise ValueError("function_memory_captured_application_mismatch")
+    if event["after"].get("application", application) != application:
+        raise ValueError("function_memory_captured_application_mismatch")
+    package = package_scope(native)
+    if PACKAGE_FIELDS.intersection(application):
+        captured = package_scope(application)
+        if captured is None:
+            raise ValueError("function_memory_captured_application_unavailable")
+        if captured != package:
+            raise ValueError("function_memory_captured_package_unproven")
+    return {**application, **package} if package is not None else application
 
 
 def _original_execution_timing(result):
@@ -272,7 +293,7 @@ def inspect_runtime_step(session_dir, execution_request_id):
                         "width": size[0], "height": size[1]}
     # A terminal may be published while inspection is reading its images. Do
     # not combine two versions or let a changed source acquire the old pin.
-    terminal_value = read_json_snapshot(terminal_path) if terminal is not None else None
+    terminal_value = read_json_snapshot(terminal["path"]) if terminal is not None else None
     if (content_hash(read_json_snapshot(receipt_path)) != receipt_sha
             or terminal is not None and content_hash(terminal_value) != terminal["sha256"]):
         raise ValueError("function_memory_original_receipt_changed")
@@ -288,7 +309,8 @@ def inspect_runtime_step(session_dir, execution_request_id):
         "terminal_receipt": terminal, "source_id": source_id, "event": event,
         "action": action, "parameters": parameters, "application": application,
         "window_identity": source_window_identity, "frames": frames,
-        "completed_at": (terminal_value if terminal is not None else effective).get("finished_at"),
+        "completed_at": (effective if effective["command"]["kind"] == "grounding_execute"
+            else terminal_value if terminal is not None else effective).get("finished_at"),
         **({"execution_timing": timing} if timing is not None else {}),
         "source_fingerprint": fingerprint}
 

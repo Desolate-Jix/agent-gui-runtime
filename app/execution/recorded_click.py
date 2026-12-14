@@ -7,11 +7,11 @@ from copy import deepcopy
 from hashlib import sha256
 from io import BytesIO
 from math import ceil
-from pathlib import PureWindowsPath
 from threading import Event, get_ident
 from time import monotonic
 
 from app.agent.native_identity import WindowsNativeIdentityReader, validate_native_identity_fact
+from app.agent.packaged_application_identity import PACKAGE_FIELDS, application_from_native_fact, package_scope
 from app.core.local_input_policy import _local_operator_input_scope, _local_operator_step_scope, _window_rect
 from app.learning_memory.memory_observation import capture_memory_observation
 from app.function_memory.recording import _intent_ready_time, _ObservationCaptureFailure, valid_double_dispatch
@@ -114,8 +114,8 @@ class RecordedClickAdapter:
             raw = data.getvalue()
             return ({"capture_id": capture["capture_id"], "sha256": sha256(raw).hexdigest(),
                 "window_identity": deepcopy(identity), "window_rect": capture["window_rect"],
-                "image_size": capture["image_size"], "application": {"executable_name":
-                    PureWindowsPath(self._target["native_identity"]["executable_path"]).name.casefold()}}, raw)
+                "image_size": capture["image_size"],
+                "application": application_from_native_fact(self._target["native_identity"])}, raw)
 
         return self.co._owner.call(acquire)
 
@@ -128,6 +128,7 @@ class RecordedClickAdapter:
         started = self.clock() if role == "after" else None
         self._validate_target(event, before_dispatch=role == "before")
         identity = event["window_identity"]
+        expected = application_from_native_fact(self._target["native_identity"])
 
         def take():
             captured = self._capture(self.co, identity["handle"], identity["process_id"])
@@ -135,11 +136,13 @@ class RecordedClickAdapter:
             if (frame.get("window_identity") != identity
                     or frame.get("window_rect") != self._target["window_rect"]):
                 raise ValueError("recording_capture_identity_or_geometry_changed")
-            executable = PureWindowsPath(self._target["native_identity"]["executable_path"]).name.casefold()
-            if (type(frame.get("application")) is not dict
-                    or frame["application"].get("executable_name", "").casefold() != executable):
+            application = frame.get("application")
+            if (type(application) is not dict
+                    or application.get("executable_name", "").casefold() != expected["executable_name"]
+                    or PACKAGE_FIELDS.intersection(application) != PACKAGE_FIELDS.intersection(expected)
+                    or package_scope(application) != package_scope(expected)):
                 raise ValueError("recording_capture_application_changed")
-            return {**deepcopy(frame), "application": {"executable_name": executable}}
+            return {**deepcopy(frame), "application": deepcopy(expected)}
 
         if role == "before":
             return take()

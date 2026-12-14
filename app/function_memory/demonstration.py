@@ -1,9 +1,10 @@
 """Author manual demonstrations without inventing recognition-plan receipts."""
 from copy import deepcopy
-from pathlib import Path, PureWindowsPath
+from pathlib import Path
 import re
 
 from app.agent.native_identity import validate_native_identity_fact
+from app.agent.packaged_application_identity import application_from_native_fact
 from app.core.function_recording_terminal import validate_observed_evidence
 from app.core.json_snapshot import read_json_snapshot
 from app.learning_memory.event_store import LearningEventStore
@@ -104,6 +105,25 @@ def validate_demonstration_action(receipt):
     return deepcopy(physical)
 
 
+def demonstration_binding(receipt):
+    """Check the recorded frames against their own original native observation."""
+    identity = _identity(receipt.get("window_identity"))
+    fact = validate_native_identity_fact(receipt.get("native_identity"),
+        target_window_handle=identity["handle"], expected_process_id=identity["process_id"])
+    if fact is None or fact["process_create_time"] != identity["process_create_time"]:
+        raise ValueError("function_demonstration_native_identity_invalid")
+    application = application_from_native_fact(fact)
+    for role in ("before", "after", "stability_witness"):
+        if role == "stability_witness" and role not in receipt:
+            continue
+        frame = receipt.get(role)
+        if (type(frame) is not dict or frame.get("window_identity") != identity
+                or frame.get("window_rect") != receipt.get("window_rect")
+                or frame.get("application") != application):
+            raise ValueError("function_demonstration_frame_identity_changed")
+    return identity, fact, application
+
+
 def propose_demonstration_step(session_dir, library_root, request, *, observed=False):
     required = {"recording_id", "event_id", "goal", "target_bbox"}
     if (type(request) is not dict or not required <= set(request)
@@ -118,13 +138,7 @@ def propose_demonstration_step(session_dir, library_root, request, *, observed=F
             or receipt.get("observation_settled") is not True or receipt.get("gaps") != []
             or receipt.get("error") is not None):
         raise ValueError("function_demonstration_incomplete")
-    identity = _identity(receipt.get("window_identity"))
-    native = receipt.get("native_identity")
-    fact = validate_native_identity_fact(native, target_window_handle=identity["handle"],
-                                        expected_process_id=identity["process_id"])
-    if fact is None or fact["process_create_time"] != identity["process_create_time"]:
-        raise ValueError("function_demonstration_native_identity_invalid")
-    application = {"executable_name": PureWindowsPath(fact["executable_path"]).name.casefold()}
+    identity, fact, application = demonstration_binding(receipt)
     physical = validate_observed_click(receipt) if observed else validate_demonstration_action(receipt)
     if observed:
         # The first stable acquisition can have its own file. Check its bytes
@@ -133,10 +147,6 @@ def propose_demonstration_step(session_dir, library_root, request, *, observed=F
     frames = {}
     for view in ("before", "after"):
         frame = deepcopy(receipt.get(view))
-        if (type(frame) is not dict or frame.get("window_identity") != identity
-                or frame.get("window_rect") != receipt.get("window_rect")
-                or frame.get("application") != application):
-            raise ValueError("function_demonstration_frame_identity_changed")
         frame["status"] = "referenced"
         _, size = _image(session, frame)
         if frame.get("image_size") != {"width": size[0], "height": size[1]}:

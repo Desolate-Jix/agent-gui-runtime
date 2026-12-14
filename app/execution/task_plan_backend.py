@@ -160,6 +160,13 @@ class TaskPlanBackend:
             identity.append({"invocation_contract_sha256": _digest(contract)})
         elif "invocation_contract" in source or "invocation_contract_sha256" in state:
             raise ValueError("task_plan_function_contract_source_invalid")
+        if "function_invocation_sha256" in source or "function_invocation_sha256" in state:
+            pin = source.get("function_invocation_sha256")
+            if (not memory or not str(state.get("start_request_id", "")).startswith("memory-intent-")
+                    or type(pin) is not str or not _HASH.fullmatch(pin)
+                    or pin != state.get("function_invocation_sha256")):
+                raise ValueError("task_plan_function_invocation_source_invalid")
+            identity.append({"function_invocation_sha256": pin})
         expected_id = "task-plan-" + _digest(identity)
         if (source.get("schema_version") != "task_plan_source.v1"
                 or source.get("source_kind") != self.source_kind
@@ -422,7 +429,7 @@ class TaskPlanBackend:
                 "source_kind": "caller_plan", "plan_id": state["plan_id"],
                 "plan_sha256": state["plan_sha256"], "target_identity": deepcopy(state["target_identity"])}
 
-    def start(self, plan, target, request_id, *, recovery_policy=None):
+    def start(self, plan, target, request_id, *, recovery_policy=None, function_invocation_sha256=None):
         plan = validate_task_plan(plan)
         if recovery_policy is None:
             recovery_policy = "intervention_v1" if plan["schema_version"] == "task_plan.v3" else "legacy"
@@ -430,15 +437,22 @@ class TaskPlanBackend:
         _identifier(request_id, "request_id")
         self._require_owner(admit=True)
         with self._locked():
-            return self._start_locked(plan, target, request_id, recovery_policy=recovery_policy)
+            return self._start_locked(plan, target, request_id, recovery_policy=recovery_policy,
+                function_invocation_sha256=function_invocation_sha256)
 
-    def _start_locked(self, plan, target, request_id, *, successor=None, transport_request_id=None, recovery_policy="legacy"):
+    def _start_locked(self, plan, target, request_id, *, successor=None, transport_request_id=None,
+                      recovery_policy="legacy", function_invocation_sha256=None):
         if recovery_policy not in {"legacy", "intervention_v1"}:
             raise ValueError("task_plan_recovery_policy_invalid")
         run_id = "trial-" + _digest([str(self.session), request_id])
         binding = [plan, target] + ([successor] if successor is not None else [])
         if recovery_policy != "legacy":
             binding.append({"recovery_policy": recovery_policy})
+        if function_invocation_sha256 is not None:
+            if (not request_id.startswith("memory-intent-") or "function_memory" not in plan
+                    or type(function_invocation_sha256) is not str or not _HASH.fullmatch(function_invocation_sha256)):
+                raise ValueError("function_memory_invocation_binding_invalid")
+            binding.append({"function_invocation_sha256": function_invocation_sha256})
         request_hash = _digest(binding)
         path = self._path(run_id)
         if artifact_io_path(path).exists():
@@ -461,12 +475,16 @@ class TaskPlanBackend:
             identity.append({"recovery_policy": recovery_policy})
         if invocation is not None:
             identity.append({"invocation_contract_sha256": _digest(invocation)})
+        if function_invocation_sha256 is not None:
+            identity.append({"function_invocation_sha256": function_invocation_sha256})
         plan_id = "task-plan-" + _digest(identity)
         source = {"schema_version": "task_plan_source.v1", "source_kind": self.source_kind,
             "session_directory": str(self.session), "owner_id": self.owner_id,
             "plan_id": plan_id, "plan_sha256": _digest(plan), "plan": plan, "target_identity": target}
         if invocation is not None:
             source["invocation_contract"] = deepcopy(invocation)
+        if function_invocation_sha256 is not None:
+            source["function_invocation_sha256"] = function_invocation_sha256
         if recovery_policy != "legacy":
             source["recovery_policy"] = recovery_policy
         completion = completion_snapshot(plan)
@@ -499,6 +517,8 @@ class TaskPlanBackend:
             "cancel_requests": {}, "verification_results": {}}
         if invocation is not None:
             state["invocation_contract_sha256"] = _digest(invocation)
+        if function_invocation_sha256 is not None:
+            state["function_invocation_sha256"] = function_invocation_sha256
         if recovery_policy != "legacy":
             state.update(recovery_policy=recovery_policy, step_attempts={}, intervention_resumes={}, intervention_recovery=None)
         if completion is not None:
@@ -582,13 +602,20 @@ class TaskPlanBackend:
             original_steps = self._source(parent)["plan"]["steps"]
             def action_command(step, inputs):
                 command = self._command(step, inputs)
-                return {key: value for key, value in command.items()
-                    if key not in {"observation_condition", "observation_wait_ms"}}
+                command.pop("observation_condition", None)
+                command.pop("observation_wait_ms", None)
+                # Ordinary grounding omits the recipe. Keep the resolved input
+                # and any explicit control selector when comparing the actions.
+                recipe = command.get("request", {}).pop("target_memory", None)
+                return command, recipe
             completed_actions = [action_command(original_steps[index], parent["inputs"])
                 for index, row in enumerate(parent["history"])
                 if row.get("action_executed") is True and row.get("original_input_status") == "completed"]
-            if any(action_command(step, plan["inputs"]) in completed_actions for step in plan["steps"]):
-                raise ValueError("task_plan_successor_completed_input_replay_forbidden")
+            for step in plan["steps"]:
+                command, recipe = action_command(step, plan["inputs"])
+                if any(command == previous and (recipe is None or prior_recipe is None or recipe == prior_recipe)
+                       for previous, prior_recipe in completed_actions):
+                    raise ValueError("task_plan_successor_completed_input_replay_forbidden")
             if prior is None:
                 run_id = "trial-" + _digest([str(self.session), key])
                 if artifact_io_path(self._path(run_id)).exists():
@@ -609,13 +636,20 @@ class TaskPlanBackend:
         return {**deepcopy(state), **self.function_snapshot(state)}
 
     def function_snapshot(self, state):
-        """Project the admitted fixed-UI contract and its recorded outcome only."""
-        if "invocation_contract_sha256" not in state:
-            return {}
-        source = self._source(state)
+        """Project fixed UI facts and separately bound current caller obligations."""
+        caller = {}
+        source = None
+        start_id = state.get("start_request_id")
+        if isinstance(start_id, str) and start_id.startswith("memory-intent-"):
+            from app.function_memory.invocation import current_task_projection
+            source = self._source(state)
+            if "function_memory" not in source["plan"]:
+                return {}  # Ordinary plans saved before this prefix was reserved.
+            caller = current_task_projection(self.session, state, source["plan"])
+        if "invocation_contract_sha256" not in state and not caller:
+            return caller
+        source = source if source is not None else self._source(state)
         contract = source.get("invocation_contract")
-        if contract is None:
-            return {}
         history = state.get("history") or []
         completed = (state.get("status") == "completed" and state.get("pending") is None
             and not state.get("review_required") and len(history) == len(source["plan"]["steps"])
@@ -650,9 +684,31 @@ class TaskPlanBackend:
             evidence.update(read_original_receipt={"tool": "instant_result", "arguments": {
                 "request_id": execution_id, "detail": "full", "images": "none"}},
                 read_original_image={"tool": "instant_image", "arguments": {"request_id": execution_id, "view": "after"}})
+        memory = source["plan"]["function_memory"]
+        if (caller and completed and memory["mode"] == "trial"
+                and caller["function_invocation"]["source_status"] == "bound"):
+            from app.function_memory.automation_settings import learning_enabled
+            from app.function_memory.catalog import FunctionMemoryCatalog
+            entry = None
+            if learning_enabled(self.function_memory_library_root):
+                try:
+                    entry = FunctionMemoryCatalog(self.function_memory_library_root / "function-memory").get(
+                        memory["memory_id"])
+                except (OSError, ValueError, TypeError, KeyError):
+                    pass  # Preserve original input evidence if the catalog is unavailable.
+            if entry and entry["status"] == "reviewed" and entry["revision_sha256"] == memory["revision_sha256"]:
+                caller["function_activation"] = {
+                    "status": "business_verification_required", "responsible": "agent",
+                    "instruction": "Check the current task against the original evidence. If every business check passes, call enable_call unchanged in this session; no additional user opt-in is needed.",
+                    "business_checks": deepcopy(caller["business_verification"]["checklist"]),
+                    "evidence": deepcopy(evidence),
+                    "enable_call": {"tool": "instant_memory", "arguments": {"request": {
+                        "action": "enable", "memory_id": memory["memory_id"],
+                        "revision_sha256": memory["revision_sha256"], "validation_run_id": state["run_id"]}}}}
+        if contract is None:
+            return caller
         status = ("fixed_ui_sequence_completed" if completed else "not_completed" if state["status"] == "completed" else "verification_required"
             if state.get("review_required") or state.get("wait_reason") == "verification_required" else state["status"])
-        memory = source["plan"]["function_memory"]
         outcome = {"schema_version": "function_outcome.v1", "function_id": contract["function_id"],
             "memory_id": memory["memory_id"], "revision_sha256": memory["revision_sha256"], "mode": memory["mode"],
             "run_id": state["run_id"], "status": status, "completion_scope": "fixed_ui_sequence",
@@ -661,7 +717,9 @@ class TaskPlanBackend:
                 "responsible": "agent", "status": "not_performed_by_runtime",
                 "checklist": deepcopy(contract["return_to_agent"]["checklist"])},
             "evidence": evidence}
-        return {"invocation_contract": deepcopy(contract), "function_outcome": outcome}
+        if caller:
+            outcome["business_verification"] = deepcopy(caller["business_verification"])
+        return {"invocation_contract": deepcopy(contract), "function_outcome": outcome, **caller}
 
     def pinned_step(self, run_id, step_id):
         state = self._load(run_id)

@@ -19,7 +19,7 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError
 from app.core.instant_attachment_transport import InstantAttachmentTransport, InstantAdmissionError, _validate_request_id
 from app.core.artifact_paths import artifact_io_path, read_artifact_bytes, resolved_artifact_path
 
-INSTANT_VERSION = "0.1.12"
+INSTANT_VERSION = "0.1.13"
 
 
 def _run_wait_budget(kind, requested):
@@ -499,6 +499,27 @@ class InstantSession(InstantAttachmentTransport):
                                     "Preserve the receipt and mismatched frame for diagnosis; do not substitute another frame or replay the action.")
         return data
 
+    def _plan_before_stop(self):
+        """Read the owner files, since report publication can lag the queue."""
+        directory = self.session / "task-plan-runners"
+        active = directory / "active.json"
+        if not active.exists():
+            if any((self.session / "task-plans").glob("trial-*.json")):
+                raise ValueError("task_plan_active_state_missing")
+            return None
+        from app.execution.task_plan_backend import TaskPlanBackend
+        run_id = read_json(active)["run_id"]
+        trial = TaskPlanBackend(self.session)._load(run_id)
+        runner = read_json(directory / (run_id + ".json"))
+        if runner.get("run_id") != run_id or runner.get("source_kind") != "caller_plan":
+            raise ValueError("task_plan_active_state_mismatch")
+        if (trial["status"] in {"completed", "failed", "cancelled"}
+                and trial.get("pending") is None and runner.get("runner_state") == trial["status"]
+                and runner.get("ticket") is None and runner.get("wait") is None
+                and runner.get("verification_wait") is None):
+            return None
+        return runner
+
     def stop(self):
         with self.guard:
             status = self.status()
@@ -508,13 +529,41 @@ class InstantSession(InstantAttachmentTransport):
                 return {**status, 'cleanup_retry_requested': True,
                         'next': 'Poll instant_status; cleanup retry never replays input.'}
             if self.session and status["host_alive"] and (self.session / "commands").is_dir():
-                # 不把关闭排到正在执行的动作前面，也不把排队关闭当作已清理。
-                marker = self.session / "closing.json"
-                if not marker.exists():
-                    request_id = "close-" + uuid4().hex
-                    write_json(marker, {"request_id": request_id})
-                    write_json(self._path(request_id, "commands"), {"kind": "close"})
-                return {**self.status(), "stop_requested": True, "interrupts_inflight_input": False}
+                from app.core.instant_command_queue import CommandQueueBusy, command_queue_lock
+                waiting = {"stop_requested": False, "interrupts_inflight_input": False,
+                    "next": "Read the original pending results and retry instant_stop after the owner settles the plan. Do not replay input."}
+                try:
+                    with command_queue_lock(self.session):
+                        status = self.status()
+                        pending = status["pending_ids"]
+                        # A queued start may not have created a runner yet.
+                        for command_id in pending:
+                            command = read_json(self._path(command_id, "commands"))
+                            if command.get("kind") == "task_plan":
+                                cancel = (command.get("request") or {}).get("action") == "cancel"
+                                return {**status, **waiting, **({"task_plan_cancel_request_id": command_id} if cancel else {})}
+                        runner = self._plan_before_stop()
+                        if runner is None:
+                            marker = self.session / "closing.json"
+                            if not marker.exists():
+                                request_id = "close-" + uuid4().hex
+                                write_json(marker, {"request_id": request_id})
+                                write_json(self._path(request_id, "commands"), {"kind": "close"})
+                            return {**self.status(), "stop_requested": True, "interrupts_inflight_input": False}
+                except CommandQueueBusy:
+                    return {**status, **waiting, "reason": "command_queue_busy"}
+                # Closing disables ticks. Keep the original owner alive until
+                # both the trial and the runner confirm a genuine terminal state.
+                cancel_id = runner.get("cancel_request_id")
+                if not cancel_id and not pending:
+                    cancel_id = "stop-cancel-" + hashlib.sha256(runner["run_id"].encode()).hexdigest()[:32]
+                    try:
+                        self.submit(cancel_id, {"kind": "task_plan",
+                            "request": {"action": "cancel", "run_id": runner["run_id"]}})
+                    except InstantAdmissionError as error:
+                        return {**self.status(), **waiting, "reason": error.code}
+                return {**self.status(), **waiting, "task_plan_cancel_request_id": cancel_id,
+                    "task_plan_stop_run_id": runner["run_id"]}
             return status
 
     def release_attachment(self):
@@ -529,10 +578,14 @@ class InstantSession(InstantAttachmentTransport):
 
     def close(self):
         try:
-            self.stop()
+            stop = self.stop()
             if self.process:
+                deadline = time.monotonic() + 15
+                while stop.get("stop_requested") is False and time.monotonic() < deadline:
+                    time.sleep(.1)
+                    stop = self.stop()
                 try:
-                    self.process.wait(timeout=15)
+                    self.process.wait(timeout=max(0, deadline - time.monotonic()))
                 except subprocess.TimeoutExpired:
                     # Do not kill input to update. The child's lease remains.
                     pass
@@ -556,9 +609,51 @@ def build_server(session):
     from mcp.types import CallToolResult, ImageContent, TextContent
     server = MCPServer(name="agent-review-instant", version=INSTANT_VERSION, description="Windows instant runtime. Default bounded v2 plans use local verification, optional adaptive Decision and review by the existing Main; standalone input remains available. Start explicitly and keep one input owner. Advance only on declared verified outcomes; inspect original evidence when review is returned. Optional receipt recording starts disabled. No input replay, implicit authority or automatic retries.")
 
-    def instant_start(new_session: bool = False) -> CallToolResult:
+    def function_discovery_status(value):
+        # Reattaching after a chat can return a *completed* plan, even when
+        # the next request names the very same document. Keep its receipts
+        # available for inspection, but distinguish them from this task.
+        if value.get("phase") in ("stopped", "host_exited_without_cleanup_proof"):
+            history = {
+                "scope": "historical_session_only",
+                "live_observation": False,
+                "guidance": "The target, actions, images and results below belong to an earlier session. "
+                            "They cannot fulfill a new request, even for the same window or wording.",
+            }
+            if (value["phase"] == "stopped" and value.get("host_alive") is False
+                    and value.get("cleanup_verified") is True and value.get("pending_ids") == []
+                    and not value.get("next")):
+                history["for_new_task"] = {
+                    "tool": "instant_start", "arguments": {"new_session": True},
+                    "then": "Wait for ready, observe the current window and discover its functions. "
+                            "Use fresh request IDs. Do not restart for receipt inspection or after finishing.",
+                }
+            else:
+                history["guidance"] += " Resolve original receipts and cleanup first. Do not replay input."
+            value = {"session_evidence": history, **value}
+        data_root = getattr(session, "data_root", None)
+        if data_root is None:
+            return value
+        from app.function_memory.automation_settings import learning_enabled
+        value = {**value, "automation_enabled": learning_enabled(Path(data_root) / "memory-library")}
+        if value["automation_enabled"]:
+            value["function_discovery"] = {"tool": "instant_memory", "action": "discover",
+                "status": "application_required",
+                "next": "Observe the current application's executable_name (and window_class when known), then call instant_memory request={action:'discover',application:{executable_name,...}}. No library has been enumerated."}
+        return value
+
+    def instant_start(new_session: bool = False, detail: Literal["compact", "full"] = "compact") -> CallToolResult:
+        from app.instant_receipt import compact_session_status
         try:
-            value = session.start(new_session=new_session)
+            value = function_discovery_status(session.start(new_session=new_session))
+            if detail == "compact":
+                value = compact_session_status(value)
+            if value.get("host_alive"):
+                value = {**value, "before_disconnect": {
+                    "when": "At the end of this chat's task, after outstanding commands, reviews and business checks are settled.",
+                    "tool": "instant_stop", "arguments": {},
+                    "verify": "Poll instant_status on this connection until cleanup_verified is true before disconnecting. Saved functions remain available to the next chat.",
+                }}
         except InstantStartError as error:
             # 不捕获启动后的异常，不能把未知宿主状态伪装成未启动。
             value = {"status": "start_rejected", "host_launch_attempted": False,
@@ -576,12 +671,13 @@ def build_server(session):
         return CallToolResult(content=[TextContent(type="text", text=json.dumps(value, ensure_ascii=False))],
                               structuredContent=value)
 
-    def instant_status() -> dict:
-        value = session.status()
+    def instant_status(detail: Literal["compact", "full"] = "compact") -> dict:
+        from app.instant_receipt import compact_session_status
+        value = function_discovery_status(session.status())
         if getattr(session, "root", None) is not None:
             from app.runtime_update_schedule import cached_check
             value["updates"] = cached_check(session.root)
-        return value
+        return compact_session_status(value) if detail == "compact" else value
 
     def instant_recovery_preview() -> CallToolResult:
         try:
@@ -653,9 +749,25 @@ def build_server(session):
         return CallToolResult(content=[TextContent(type="text", text=json.dumps(value, ensure_ascii=False))],
                               structuredContent=value)
 
-    def result_bundle(request_id, *, detail="compact", images="after", receipt=None):
+    def result_bundle(request_id, *, detail="compact", images="after", receipt=None, progress=None):
         from app.instant_receipt import compact_receipt
         receipt = session.result(request_id) if receipt is None else receipt
+        result = receipt.get("result") or {}
+        if (receipt.get("operation_succeeded") is True
+                and result.get("status") in {"focused", "launched_window_ready"}
+                and getattr(session, "data_root", None) is not None):
+            from app.function_memory.automation_settings import learning_enabled
+            if learning_enabled(Path(session.data_root) / "memory-library"):
+                import psutil
+                from app.function_memory.invocation_admission import receipt_application
+                try:
+                    application = receipt_application(receipt)
+                    receipt["function_discovery"] = {"tool": "instant_memory", "arguments": {
+                        "request": {"action": "discover", "application": application}}}
+                except (OSError, ValueError, psutil.Error) as error:
+                    receipt["function_discovery"] = {"tool": "instant_memory", "action": "discover",
+                        "status": "application_unavailable", "reason": str(error)[:240],
+                        "next": "Observe/select the current application before filtered discovery; no library has been enumerated."}
         value = (compact_receipt(receipt, full_receipt_path=session._path(request_id, "responses"))
                  if detail == "compact" else receipt)
         image_blocks = []
@@ -714,6 +826,18 @@ def build_server(session):
                     image_blocks.append(ImageContent(type="image", data=base64.b64encode(data).decode("ascii"),
                                                      mimeType="image/png"))
             value["image_delivery"] = delivery
+        if progress is not None:
+            info, data = progress
+            value = {**value, "plan_review": info, "next_action": "inspect_original_plan_status_without_resubmitting_start"}
+            if data is not None:
+                packet = info["review_packet"]
+                value["next_action"] = ("Inspect the included original after image against plan_review.review_packet. "
+                    "Use plan_review.caller_controls.review with your verdict and reason. No new status call needed.")
+                value["image_delivery"] = [{"view": "after", "status": "included",
+                    "request_id": packet["execution_request_id"], "sha256": packet["after"]["sha256"],
+                    "content_index": len(image_blocks) + 1, "original_pixels": True}]
+                image_blocks.append(ImageContent(type="image", data=base64.b64encode(data).decode("ascii"),
+                                                 mimeType="image/png"))
         return CallToolResult(content=[TextContent(type="text", text=json.dumps(value, ensure_ascii=False)),
                                        *image_blocks], structuredContent=value)
 
@@ -740,7 +864,18 @@ def build_server(session):
         while True:
             value = session.result(request_id)
             if value.get("status") != "pending":
-                return result_bundle(request_id, detail=detail, images=images, receipt=value)
+                progress = None
+                if (command.kind == "task_plan" and (sent.structured_content or {}).get("status") == "pending"):
+                    action = command.request["action"]
+                    result = value.get("result") or {}
+                    if (action == "review" and (result.get("function_invocation") or {}).get("source_status") == "bound"
+                            and "continue" in (result.get("caller_controls") or {})):
+                        value = {**value, "next_action": "Use caller_controls.continue.request in instant_run with a new "
+                                 "request_id and images='after'. Even the final reviewed wait needs explicit continue."}
+                    if action in ("start", "continue") and images == "after" and wait_ms > 0:
+                        from app.core.instant_function_progress import next_function_review
+                        progress = await next_function_review(session, value, command.request, deadline)
+                return result_bundle(request_id, detail=detail, images=images, receipt=value, progress=progress)
             remaining = deadline - time.monotonic()
             if remaining <= 0:
                 value.update(wait_expired=True, command_cancelled=False,
@@ -760,24 +895,49 @@ def build_server(session):
                                   structuredContent=value)
         return CallToolResult(content=[ImageContent(type="image", data=base64.b64encode(data).decode("ascii"), mimeType="image/png")])
 
-    def instant_stop() -> dict:
-        return session.stop()
+    def instant_stop(detail: Literal["compact", "full"] = "compact") -> dict:
+        from app.instant_receipt import compact_session_status
+        value = session.stop()
+        return compact_session_status(value) if detail == "compact" else value
 
-    def instant_memory(request: dict) -> dict:
+    def instant_memory(request: dict) -> CallToolResult:
         from app.function_memory.service import FunctionMemoryService
-        return FunctionMemoryService(session).handle(request)
+        try:
+            value = FunctionMemoryService(session).handle(request)
+        except ValueError as error:
+            code = str(error)
+            if (request.get("action") not in ("discover", "prepare", "compile", "enable")
+                    or not re.fullmatch(r"function_memory_[a-z0-9_]+", code)):
+                raise
+            detail = {"code": code}
+            for prefix, field in (("prepared_context", "prepared_context"), ("current_task", "current_task"),
+                                  ("current_inputs", "inputs"), ("input", "inputs"), ("required_input", "inputs"),
+                                  ("current_application", "application"), ("application", "application"),
+                                  ("invocation_start_request_id", "start_request_id")):
+                if code.startswith("function_memory_" + prefix):
+                    detail["field"] = field
+                    break
+            for key in ("missing_fields", "unknown_fields", "invalid_fields"):
+                if getattr(error, key, None):
+                    detail[key] = getattr(error, key)
+            value = {"status": "validation_rejected", "accepted": False, "action_executed": False,
+                     "automatic_retry_allowed": False, "error": detail}
+            return CallToolResult(isError=True, content=[TextContent(type="text", text=json.dumps(value, ensure_ascii=False))],
+                                  structuredContent=value)
+        return CallToolResult(content=[TextContent(type="text", text=json.dumps(value, ensure_ascii=False))],
+                              structuredContent=value)
 
     descriptions = {
-        "instant_memory": "Experimental function-memory management; never dispatches input. request.action: propose_step requires execution_request_id from this session plus target_bbox [x,y,width,height], optional after_bbox. For clicks, omit anchor_bbox to select a stable independent context from the original images, or supply a specific required anchor. Input sequences require anchor_bbox; returns a draft from successful original before/after receipts, not an enabled memory. save requires definition (function_memory.v1 or function_memory.v2), optional parent_revision_sha256 for an edit. V2 function_contract describes a fixed software UI sequence, Agent preparation and a business-verification checklist. list accepts optional application. get requires memory_id, optional revision_sha256. review requires memory_id, revision_sha256 and reason; attributed to the Agent, not a human. compile requires memory_id, revision_sha256, inputs and mode=trial|reuse, and accepts prepared_context for the v2 preparation fields. Prepared context is the Agent's declaration, not proof that data or selection is correct. V2 compile returns invocation_contract; submit its unchanged start_command using instant_run. Actual task_plan/status results retain invocation_contract and function_outcome: fixed_ui_sequence_completed is UI completion only, business_verification.required remains true for the original Agent to check current data and task results using the recorded evidence. enable requires memory_id, revision_sha256 and validation_run_id for a completed original trial in this session; a v2 trial validates the fixed UI sequence, never business success. disable requires memory_id and revision_sha256. Reviewed templates and full plan must match the host catalog; normal input ownership and original-plan Main review rules remain. Compiled memory plans stop on a missing or ambiguous template and return original evidence to Main; they do not silently fall through to a model. disable affects future admission, not already admitted or running actions; use the original cancellation flow and inspect settlement. Same-window experimental plans only; no automatic recording overlay, workflow discovery or arbitrary scale support. See docs/development/FUNCTION_MEMORY_API.md for definition fields and limits.",
+        "instant_memory": "Experimental function-memory management; never dispatches input. request.action: propose_step requires execution_request_id from this session plus target_bbox [x,y,width,height], optional after_bbox. For clicks, omit anchor_bbox to select a stable independent context from the original images, or supply a specific required anchor. Input sequences require anchor_bbox; returns a draft from successful original before/after receipts, not an enabled memory. save requires definition (function_memory.v1 or function_memory.v2), optional parent_revision_sha256 for an edit. V2 function_contract describes a fixed software UI sequence, Agent preparation and a business-verification checklist. list accepts optional application. get requires memory_id, optional revision_sha256. review requires memory_id, revision_sha256 and reason; attributed to the Agent, not a human. compile requires memory_id, revision_sha256, inputs and mode=trial|reuse, and accepts prepared_context for the v2 preparation fields. Prepared context is the Agent's declaration, not proof that data or selection is correct. V2 compile returns invocation_contract; submit its unchanged start_command using instant_run. Actual task_plan/status results retain invocation_contract and function_outcome: fixed_ui_sequence_completed is UI completion only, business_verification.required remains true for the original Agent to check current data and task results using the recorded evidence. enable requires memory_id, revision_sha256 and validation_run_id for a completed original trial in this session; a v2 trial validates the fixed UI sequence, never business success. disable requires memory_id and revision_sha256. Reviewed templates and full plan must match the host catalog; normal input ownership and original-plan Main review rules remain. Compiled memory plans stop on a missing or ambiguous template and return original evidence to Main; they do not silently fall through to a model. disable affects future admission, not already admitted or running actions; use the original cancellation flow and inspect settlement. Same-window plans only. Discovery describes saved functions and does not inspect the live screen. See docs/development/FUNCTION_MEMORY_API.md for definition fields and limits.",
         "instant_run": "Preferred one-call execution: submit one durable command, wait up to wait_ms (0..120000; omitted/null uses 45000 for form_fill, 25000 otherwise), return compact receipt plus exact original after PNG together. This is a maximum receipt wait, NOT an added action delay: ready results return immediately. Configure client timeout above this budget. images=both adds before; detail=full preserves diagnostics. Same commands as instant_submit, including input_sequence request={field_goal,text,clear_existing:true,submit_search:true|false}. A sequence focuses the field through recognition, types, checks the actual focused UIA value, optionally presses Enter for search, then observes. No arbitrary batch, next-result click or task-success claim. Unsupported/unreadable fields interrupt with partial receipts; do not blindly replay. A wait timeout is NOT cancellation: use next to read the same ID, keeping this MCP connection alive.",
         "instant_start": "Start isolated host or reattach last session after reconnect, without launching apps/input. Poll status. new_session=true starts a fresh session ONLY after previous cleanup is verified and receipts resolved; request IDs are session-scoped. Requires operator --allow-local-input option. Known preflight configuration failures and unresolved previous-session rejection return isError=true, status=start_rejected, error.code and next guidance; host_launch_attempted=false refers only to this call, not existing sessions.",
         "instant_status": "Read host, target, pending IDs and cleanup status; no screenshot or input.",
         "instant_recovery_preview": "Experimental read-only recovery preview after the original host exits: verify original resource cleanup and all input terminal/settlement facts, returning preview_sha256. Does not modify the old session, start a host, grant input, replay commands or take over a workflow. Unknown dispatch or unverifiable resources reject. Ordinary instant_start cleanup requirements remain unchanged.",
         "instant_recover_session": "Experimental explicit new-epoch admission: use the exact preview_sha256 from instant_recovery_preview and a unique durable request_id. Reuses the original launcher only after resource and input proofs; requires the existing operator --allow-local-input and route configuration. Re-read this SAME request_id/hash to inspect a starting host or recover interrupted pointer publication; NEVER create another request ID for an unresolved admission. launch_unknown cannot be replayed. Exceptions after launch may mean a host exists: inspect the durable admission, not zero-input or restart assumptions. Before submitting ANY new command, this SAME recovery request must return recovery_admission.phase=ready and new_epoch_ready=true; instant_status.phase=ready alone is insufficient. Premature commands return state_rejected/recovery_admission_not_ready with this original request/hash in next; original receipt reads remain available. Readiness does not complete workflow takeover, and old commands are never consumed.",
-        "instant_submit": "Submit exactly one command with a unique durable ID. desktop_capture and desktop_click require NO prior select or caller handle: auto-resolve the current desktop icon host. desktop_click request={goal,click_kind:'double'} uses a FRESH desktop capture and the existing recognition route; no raw/stale coordinates. Desktop occlusion may remain; inspect images. After an icon opens an app, discover/select its new window; input dispatch is NOT app-launch verification. discover lists configured plus installed desktop apps/windows (Start Menu/Desktop shortcuts and App Paths); launch requires exactly one of app_id, name or absolute local .exe/.lnk path, optional url for configured browsers. Names resolve exactly then by substring; ambiguity returns diagnostics.candidates, choose app_id. prefer_existing defaults true for argument-free launches: reuse a unique identity-matched window, never silently choose among multiple windows. URL/shortcut arguments still dispatch their intended launch. UWP-only links and launcher-to-different-executable window binding are not guaranteed; unavailable is not launch failure proof. select focuses handle/process_id; maximize/capture use selected target; read_text={max_chars:10000} captures the selected window NOW and returns OCR text/line boxes plus exact image evidence (1..20000 chars). Read-only, no VISTA or learning; only captured visible pixels, NOT full page/DOM or guaranteed exact text. Overlays/browser chrome may be included; inspect instant_image for the same request ID; close_launched_window={handle,process_id} explicitly requests graceful close ONLY for a new window launched in this session. window_close_pending is not closed: inspect before disconnecting, never force or auto-confirm unsaved prompts. prepare_models/release_models manage residency. step operations: execute_recognition_plan request={goal,click_kind:'single'|'double'|'right'} (default single; fresh non-learning input only); type_text={text,x,y,click_before_typing:true,clear_existing:false} (explicit click_before_typing:false keeps CURRENT FOCUS/selection; coordinates do not set focus in that mode; clear_existing:true replaces the whole field; never implicitly submits); press_key={key,x,y}, supported keys: Enter, Tab, Shift+Tab, Escape, Backspace, Delete, Left, Right, Up, Down, Home, End, Ctrl+A, Ctrl+Z, Ctrl+Y, Shift+Left, Shift+Right, Shift+Up, Shift+Down, Shift+Home, Shift+End, Ctrl+Home, Ctrl+End. Keys go to CURRENT FOCUS; x/y is an observed window point, not a click or focus instruction. scroll={direction:'down'|'up',wheel_clicks:3,x,y}. Coordinates are current original window screenshot pixels, NOT desktop or resized image coordinates. No arbitrary hotkeys, learning, or shell commands. Submission is NOT completion. Poll same ID; inspect image before next input. Avoid payment/send/delete/final submission.",
+        "instant_submit": "Submit exactly one command with a unique durable ID. desktop_capture and desktop_click require NO prior select or caller handle: auto-resolve the current desktop icon host. desktop_click request={goal,click_kind:'double'} uses a FRESH desktop capture and the existing recognition route; no raw/stale coordinates. Desktop occlusion may remain; inspect images. After an icon opens an app, discover/select its new window; input dispatch is NOT app-launch verification. discover lists configured plus installed desktop apps/windows (Start Menu/Desktop shortcuts and App Paths); launch requires exactly one of app_id, name or absolute local .exe/.lnk path, optional url for configured browsers. Names resolve exactly then by substring; ambiguity returns diagnostics.candidates, choose app_id. prefer_existing defaults true for argument-free launches: reuse a unique identity-matched window, never silently choose among multiple windows. URL/shortcut arguments still dispatch their intended launch. UWP-only links and launcher-to-different-executable window binding are not guaranteed; unavailable is not launch failure proof. select focuses handle/process_id; maximize/capture use selected target; read_text={max_chars:10000} captures the selected window NOW and returns OCR text/line boxes plus exact image evidence (1..20000 chars). Read-only, no VISTA or learning; only captured visible pixels, NOT full page/DOM or guaranteed exact text. Overlays/browser chrome may be included; inspect instant_image for the same request ID; close_launched_window={handle,process_id} explicitly requests graceful close ONLY for a new window launched in this session. window_close_pending is not closed: inspect before disconnecting, never force or auto-confirm unsaved prompts. prepare_models/release_models manage residency. step operations: execute_recognition_plan request={goal,click_kind:'single'|'double'|'right'} (default single; opted-in single/double clicks can learn or reuse a fixed control); type_text={text,x,y,click_before_typing:true,clear_existing:false} (explicit click_before_typing:false keeps CURRENT FOCUS/selection; coordinates do not set focus in that mode; clear_existing:true replaces the whole field; never implicitly submits); press_key={key,x,y}, supported keys: Enter, Tab, Shift+Tab, Escape, Backspace, Delete, Left, Right, Up, Down, Home, End, Ctrl+A, Ctrl+Z, Ctrl+Y, Shift+Left, Shift+Right, Shift+Up, Shift+Down, Shift+Home, Shift+End, Ctrl+Home, Ctrl+End. Keys go to CURRENT FOCUS; x/y is an observed window point, not a click or focus instruction. scroll={direction:'down'|'up',wheel_clicks:3,x,y}. Coordinates are current original window screenshot pixels, NOT desktop or resized image coordinates. No arbitrary hotkeys or shell commands. Submission is NOT completion. Poll same ID; inspect image before next input. Avoid payment/send/delete/final submission.",
         "instant_result": "Read original response without executing again. pending means wait; result_unknown means inspect, never retry blindly. For local steps operation_success_scope=input_route_only; check observation_status and agent_review.recovery separately. operation_succeeded is not proof of task outcome.",
         "instant_image": "Return exact original PNG from a recorded response, without new capture or input. view=before returns the pre-input frame; view=after (default) returns the post-input observation. Missing/pending/corrupt evidence returns isError=true with status=image_unavailable, error.code and next guidance; it says nothing about whether the original input happened. Do not replay automatically. Compare both frames against the goal and report success/failure/uncertain yourself. Pixel change or no change alone does not prove task outcome.",
-        "instant_stop": "Request graceful stop after current command. Does not undo or interrupt inflight input. Poll status until cleanup_verified=true. If phase=cleanup_pending, inspect cleanup diagnostics and resolve the blocker before calling stop again: it explicitly retries cleanup only, never input. The owner may remain alive while cleanup is unresolved; do not delete session records. Does not close user apps itself; a Windows MCP client may terminate its launched descendants on disconnect. Explicitly close test-created windows first using close_launched_window and verify window_closed.",
+        "instant_stop": "Request graceful stop after current command. A live task plan requires cancellation by the original owner. If stop_requested=false, read the original pending IDs and task_plan_cancel_request_id with instant_result. Retry instant_stop after settlement. cancel_requested is still pending. Does not undo or interrupt inflight input. Poll status until cleanup_verified=true. If phase=cleanup_pending, inspect cleanup diagnostics and resolve the blocker before calling stop again: it explicitly retries cleanup only, never input. The owner may remain alive while cleanup is unresolved. Do not delete session records. Does not close user apps itself. A Windows MCP client may terminate its launched descendants on disconnect. Explicitly close test-created windows first using close_launched_window and verify window_closed.",
     }
     descriptions["instant_submit"] += " Source v3 plans add goal and completion={step_id:final_step_id,verification:existing_v2_verification}. With external Luna target_description enabled, new v3 actions need no manually prepared identity options. Grounding returns coordinates plus one unverified appearance/container description in the same response. The unchanged original action goal defines the target: input_sequence checks only whether the marker is inside that input field; a click checks the marked graphic/button against the original goal. These are mutually exclusive question routes, not competing identity classes. Each sends one marked image and one fixed Choice question; nonpass gets one ordinary Luna review of the same evidence/question, then returns to the existing Main when unresolved. Explicit legacy target_identity remains diagnostic compatibility; identity_options no longer generates automatic classes. Neither locator hints nor candidate labels redefine the original goal. They default to recovery_policy=intervention_v1 and inject a 60s shared action-review budget. All click/input focus actions use one combined candidate Decision; allowlist and profile caps remain explicit. Optional scene_precheck=parallel remains off by default. start accepts recovery_policy=legacy|intervention_v1. A proven zero-input wait offers recover (packet bindings, recovery_request_id and a fresh gated step command) or resume_pre_dispatch (same bindings plus reason); the old failed attempt is retained and a new execution ID is created. Partial/unknown input never uses zero-input resume. A final different completion condition returns to the existing Main for read-only review, without another action. Standalone step/input_sequence may carry action_review={schema:action_review_context.v1,plan,step_id,run_id,attempt_id,budget_ms}; only input_sequence accepts field_evidence_mode=visual. Visual field proof can add focus/value and one selection assessment; it does not make every keyboard verification a model call."
     descriptions["instant_memory"] += (
@@ -818,18 +978,18 @@ def build_server(session):
         descriptions[name] += " Experimental function_recording request={action:'start',recording_id,goal?,click_kind?:'auto'|'single'|'double'}|{action:'resume',click_kind?}|{action:'pause'|'stop'|'status'} records demonstrations in the selected window with the existing input owner and permission. Use auto for one mixed demonstration. Physical clicks, drags, scrolls, typing activity, keys and window boundaries go into an ordered timeline. Text is a parameter placeholder. Observed input has dispatch_attempted=false and action_executed=null. Inspect available frames and gaps; a recorded action is not proof of a successful trial. The legacy default is single; double requires two complete system-valid physical pairs. Resume retains the current mode when omitted. Inspect instant_status.function_recording and require verified hook cleanup before another input owner."
     descriptions["instant_memory"] += " propose_demonstration_step takes recording_id,event_id,goal,target_bbox and optional anchor_bbox and after_bbox, using a completed original manual demonstration in this session. The goal is an authoring annotation; this does not turn a manual click into a recognition-model receipt."
     for name in ("instant_submit", "instant_run"):
-        descriptions[name] += " Target wording contract: action.goal and field_goal describe only the current visible target, with every required qualifier preserved. State filtering and ordering explicitly: first matching result with domain X means filter by X then take the first; first result overall is a different requirement. Keep task-wide objectives in plan.goal, expected outcomes in verification, and retry/recovery policy out of the target description. Use one concise target description for both visual grounding and candidate Decision; never replace it with the model candidate label or silently drop a required constraint."
+        descriptions[name] += " Target wording contract: action.goal and field_goal describe only the current visible target, with every required qualifier preserved. State filtering and ordering explicitly: first matching result with domain X means filter by X then take the first; first result overall is a different requirement. Use plan.title for v2 and plan.goal for v3. Keep expected outcomes in verification and retry/recovery policy out of the target description. Use one concise target description for both visual grounding and candidate Decision; never replace it with the model candidate label or silently drop a required constraint."
     descriptions["instant_submit"] += " Also supports kind=input_sequence, request={field_goal,text,clear_existing:true,submit_search:true|false}; observation_wait_ms applies to the final Enter observation. Use instant_run for bounded waiting and inline final image without separate polling/image calls."
     for name in ("instant_submit", "instant_run"):
         descriptions[name] += " Visible drag uses step operation='drag', request={start:{x,y},end:{x,y},source_request_id,source_capture_id,source_sha256,duration_ms?:400}. First capture the selected window with kind='capture' and read that original PNG. Copy its original request/capture/hash bindings; endpoints are original window pixels. Only same-session capture/select evidence, under 180 seconds old, is accepted. The host rechecks window identity, geometry, visibility and both endpoint regions before input, then reserves that capture once. Direct MCP requires the existing server --enable-local-input gate and original input owner, like other manual-coordinate steps; it does not invoke recognition or infer visual capability. The CurrentAgentClient JSONL adapter additionally requires --allow-actions, --client-image-transport supported and --client-current-vision supported. Submit this drag through agent_prepare; it returns the original direct receipt for agent_verify without grounding_resolve/continue. Inspect the original result and after image; partial or unknown input cannot be replayed or recovered by changing request IDs. A fresh capture is required for any intentional later drag."
     for name in ("instant_submit", "instant_run"):
         descriptions[name] += " For the configured combined visual/Decision route use task_plan.v3 with explicit goal and completion; v1/v2 retain their original semantics and remain the no-Decision compatibility route. It retains v1 action limits and permits agent_judgment allowed_states and review_policy='always_main' (tightening only). V2 semantic adoption requires decision_profile.v2; new v2 profiles default to auto with proactive_review=true and adaptive review. Exact conditions or template identities still need approval. With no configured profile or explicit off, complete local proof continues without Decision; otherwise return the original wait to the existing Main. Preserve explicit shadow/always_main, v1 profiles and frozen sessions. Success with review_required cannot advance the suffix. With decision_condition, optional wait_policy={loading_condition:explicit_visible_loading_condition,completion_excludes_loading:boolean} allows bounded read-only follow-up in auto mode when the authenticated judgment says observe. Poll task_plan_run while observation_pending=true; do not review, resend input or create a Main session during this wait. The original after image stays unchanged. At most two extra captures and two total assessments per step use a 12-second scheduling/adoption budget, not hard interruption of synchronous calls. At review waits, read the current review_packet.v1 or v2 from task_plan_run; review additionally requires its current review_packet_sha256=packet_sha256, evidence_set_sha256 and assessment_round (copy it, do not assume zero). Review returns to the existing caller; continue remains explicit with the original wait_id. To replan, close the parent and prove terminal/quiescent input, then start a new v2 plan with request.successor={successor_request_id,successor_of,parent_plan_sha256,prefix_sha256,lineage_generation,reason}. Copy hashes/generation from parent status. Keep this logical successor ID across transport retries; matching retries only read the original successor, never switch another active run. Partial/unknown input and identical completed-parent commands block admission, including intentional repeated navigation. Same host/target only. At an existing v2 review wait, action='observe' takes run_id, step_id, execution_request_id, wait_id, observation_request_id and the current review_packet_sha256/evidence_set_sha256/assessment_round. Keep the logical observation_request_id across transport retries. Observe captures read-only evidence, never input, inference, settlement or continuation. It shares the two-capture attempt cap with automatic observation, has a separate 12-second adoption deadline after Main intervention, and never resets the original automatic deadline. Unknown capture is not retried. New review_packet.v3 preserves original after, adds latest_observation and packet revision/ancestry; prior model advice still belongs to assessment_basis. Review must bind the new packet; old reviews are rejected. Use images='after' on the observe receipt to view the explicitly labeled observation. Native_condition may explicitly declare the same v2 semantic options: complete native proof remains local; only a valid maintained native timeout can continue to Decision. Versioned condition_binding templates are connected to execution and learning. Auto adoption requires the exact approved template ID/revision/SHA; edits create a new reviewable revision."
     for name in ("instant_submit", "instant_run"):
-        descriptions[name] += " Linear task_plan control: request={action:'start',plan:{schema_version:'task_plan.v2',title,inputs,steps},vision_capabilities?}. A nonempty linear plan has no fixed step-count cap; existing context-size and API/time budgets still apply. Steps use explicit step_id/action/verification. Actions are click(goal,click_kind?,target?), input_sequence(field_goal,text,clear_existing,submit_search,target?), or read_text(goal); target={name,control_type,container?:{name,control_type}} is a current semantic selector, not stored coordinates. Ordinary caller plans reject learned target_memory, branches and dynamic output references. Experimental function-memory plans must come from instant_memory.compile and are revalidated against the host catalog before input. Verification is native_condition(condition:{text,control_type}) for click/search transitions, or agent_judgment(decision_condition?). The host queues the original gated commands and advances only on verified success. Read instant_status.task_plan_run while execution is pending; status polling must not compete with input or resubmit start. Wait reason grounding_required still needs the existing client grounding protocol on active_command_id. Decision is optional and auto requires the frozen exact allowlist. For verification_required, review requires run_id/execution_request_id/step_id/verdict/reason/evidence_sha256 of the original after image, followed by explicit continue with the original wait_id. cancel preserves partial/unknown input; cancel_requested is not completion. No automatic cross-host resume. Plan status is not task success. See docs/development/TASK_PLAN.md and docs/verification/CONTINUOUS_EXECUTION_ACCEPTANCE.md for the tested scope and remaining limits."
+        descriptions[name] += " Linear task_plan control: request={action:'start',plan:{schema_version:'task_plan.v2',title,inputs,steps}}. For ordinary agent_current/agent_delegate clicks or field inputs also set request.vision_capabilities. A nonempty linear plan has no fixed step-count cap; existing context-size and API/time budgets still apply. Steps use explicit step_id/action/verification. Actions are click(goal,click_kind?,target?), input_sequence(field_goal,text,clear_existing,submit_search,target?), or read_text(goal); target={name,control_type,container?:{name,control_type}} is a current semantic selector, not stored coordinates. Ordinary caller plans reject learned target_memory, branches and dynamic output references. Submit a discovered function's prepare.start_call unchanged. Only manual compilation uses compile.start_command. The host revalidates both before input. For learnable v2 clicks use verification={kind:'agent_judgment',review_policy:'always_main',decision_condition:stable_visible_effect}. Ordinary execution also accepts bare agent_judgment or native_condition(condition:{text,control_type}) for click/search transitions. The host queues the original gated commands and advances only on verified success. Read instant_status.task_plan_run while execution is pending; status polling must not compete with input or resubmit start. Wait reason grounding_required still needs the existing client grounding protocol on active_command_id. Decision is optional and auto requires the frozen exact allowlist. For verification_required, review requires run_id/execution_request_id/step_id/verdict/reason/evidence_sha256 of the original after image, followed by explicit continue with the original wait_id. cancel preserves partial/unknown input; cancel_requested is not completion. No automatic cross-host resume. Plan status is not task success. See docs/development/TASK_PLAN.md and docs/verification/CONTINUOUS_EXECUTION_ACCEPTANCE.md for the tested scope and remaining limits."
     for name in ("instant_submit", "instant_run"):
         descriptions[name] += " Experimental target_memory={recipe_id,interface_key,state_key} is accepted on recognition clicks and input_sequence field focus. Only the configured host library resolves it against current window/context evidence before visual model work. A valid current match reuses the original action API; expected misses retain their reason and use the selected source. Corrupt assets or conflicting identities fail explicitly. Standalone HTTP target_memory use requires the host. No stored coordinate replay or silent provider switching. Dynamic row recipes still require trusted run-binding integration; internal scheduling is not yet a public run/continue action."
     for name in ("instant_submit", "instant_run"):
-        descriptions[name] += " With an agent_current/agent_delegate session, step recognition, desktop_click, input_sequence and form_fill require top-level vision_capabilities (same fields as grounding capabilities). They return agent_command.v1 rather than blocking for vision. Poll agent_command_status request={command_id} using a NEW outer request_id. At awaiting_grounding read the returned original image and pending_grounding.output_schema; submit grounding_resolve for pending_grounding.request_id, then agent_command_continue request={command_id,grounding_request_id} with another new outer request_id. Never resubmit the original batch or use grounding_execute for a suspended batch. It resumes the original worker and may request further grounding. agent_command_cancel request={command_id} requests cooperative cancellation; wait for terminal status, since input may already have occurred. Active jobs reject competing input or target changes. Read_text on Agent sources returns agent_read_required plus original PNG, text=null, with no local OCR; the agent must read it. Agent routes do not automatically invoke another model or assume image capability."
+        descriptions[name] += " With an agent_current/agent_delegate session, standalone step recognition, desktop_click, input_sequence and form_fill require top-level vision_capabilities (same fields as grounding capabilities). They return agent_command.v1 rather than blocking for vision. Poll agent_command_status request={command_id} using a NEW outer request_id. At awaiting_grounding read the returned original image and pending_grounding.output_schema; submit grounding_resolve for pending_grounding.request_id, then agent_command_continue request={command_id,grounding_request_id} with another new outer request_id. Never resubmit the original batch or use grounding_execute for a suspended batch. It resumes the original worker and may request further grounding. agent_command_cancel request={command_id} requests cooperative cancellation; wait for terminal status, since input may already have occurred. Active jobs reject competing input or target changes. Read_text on Agent sources returns agent_read_required plus original PNG, text=null, with no local OCR; the agent must read it. Agent routes do not automatically invoke another model or assume image capability."
         descriptions[name] += " Experimental grounding handoff: grounding_prepare request={goal,configuration:{source:'agent_current'|'agent_delegate',delegate_profile?:name},capabilities:{image_transport:'supported'|'unsupported'|'unknown',current_vision?:state,delegation?:state,model_selection?:state,delegate_vision?:state}} captures selected window and returns awaiting_grounding plus immutable image. grounding_resolve request={grounding_request_id:original_prepare_id,result:grounding.v1_object}; grounding_status/grounding_cancel request={grounding_request_id}. These four commands never click. Explicit grounding_execute request={grounding_request_id} dispatches one click through the existing action route only when the candidate is ready and live identity, viewport and target-region consistency checks pass. It does not load a local vision model or prove semantic hit. Execution is claimed durably before input and cannot be replayed: poll the original execution request ID and inspect its before/after images. Never turn coordinates into unchecked input."
         descriptions[name] += " form_fill accepts request={fields:[...],text_navigation:'recognize_each'|'tab_sequence'|'tab_groups'}, 1..32 declared fields: text {kind,field_goal,text,clear_existing,label?,tab_group?}, date {kind,field_goal,value,format}, dropdown {kind,label,option}, checkbox {kind,label,checked}, radio {kind,label}. Prefer one grouped call for all currently known fields, not one tool call per field; missing facts need not block independent known fields. Optional tab_sequence requires ONLY consecutive text fields with distinct exact accessible labels. tab_groups accepts mixed fields: assign identical tab_group strings only to adjacent text fields whose actual Tab order is known; labels must be exact and distinct within each run. New group, non-text or omitted tab_group always starts fresh recognition; tab_group is invalid outside tab_groups mode. Recognize each group head, then Tab, verify focused field label/identity, fill and read back locally; return one batch receipt and final image. Wrong focus interrupts BEFORE typing; never guesses/skips fields or auto-replays. Default recognize_each preserves mixed control handling. Compact fields include aggregate timings; full diagnostics remain available by ID. Date value must be a real ISO YYYY-MM-DD date; format is explicitly YYYY-MM-DD, DD/MM/YYYY or MM/DD/YYYY. Date fills an editable text field and checks exact displayed text; it does NOT navigate calendars, guess locale or verify server acceptance. Exact current accessible labels are required for choices; read current screenshots first. It never submits a form; already-satisfied choices are not toggled. Unknown/ambiguous/unreadable states interrupt with partial receipts. Dropdown options must belong to the opened control. Inspect original images; completion is not task success."
     for name in ("instant_submit", "instant_run", "instant_status", "instant_result"):
@@ -841,7 +1001,92 @@ def build_server(session):
         descriptions[name] += " Optional step.decision_check={phase:'after_action'|'before_action',condition:explicit_observable_condition} uses the host's configured Decision service. Absent/off remains inactive; configured default shadow only records advice. Automatic adoption requires auto mode and an exact allowlisted condition. After-action checks reuse original evidence and preserve input status; uncertainty never retries input. Before-action is supported only by step/execute_recognition_plan at the fresh candidate boundary, never by input_sequence/form_fill/grounding_execute. API judgment cannot authorize input. Poll the original execution result; asynchronous status uses its command_id. Learning agent_judgment verification may include a reviewed decision_condition alongside image_check; local image success remains zero API in adaptive mode, dynamic output extraction still requires the existing reader/Agent. Explicit decision_profile.v2 separates verdict from disposition: a successful outcome with review_required still needs the existing Main Agent and cannot advance input. proactive_review adds an independent needs_agent_review question; always_main skips the paid pre-check and preserves review. In v2 auto mode an unallowlisted explicit pre-action condition also stops for Main; it cannot silently bypass the check. Always use the active host's reported contract; v1 snapshots retain their semantics."
     for name in ("instant_submit", "instant_run"):
         descriptions[name] += " Optional command.observation_condition={text:exact_accessible_name,control_type:Text|Hyperlink|Button|Document} enables read-only early observation for step or submit_search sequences. Requires a positive observation_wait_ms budget (navigation defaults to 2000). Only a newly appearing unique visible match, repeated and rechecked after capture, ends early. Accessible names can differ from screenshot captions. Missing/ambiguous/old matches time out and still return an image; inspect observation.condition, not operation_succeeded, for this outcome. This is not full-page readiness or task verification. Synchronous UIA and capture I/O are outside a hard timeout; no input replay. Omit the condition when no reliable marker is known."
-    for fn in (instant_start, instant_status, instant_submit, instant_result, instant_image, instant_stop, instant_run,
-               instant_recovery_preview, instant_recover_session, instant_memory):
+    discovery_hint = (
+        "Ordinary Agent tasks: read instant_start/instant_status.automation_enabled. When true, or when"
+        " unavailable on a server that advertises discovery, call instant_memory with action:'discover' once"
+        " for the observed application. Match the next fixed part by its controls and effects, even across languages."
+        " Prefer an equivalent enabled revision over a trial when both cover the same steps."
+        " If separate cards cover successive actions, use them in the order required by the live screen,"
+        " checking each result before the next. Use action:'prepare' only for one unambiguous equivalent fixed function at a time."
+        " Use ordinary execution for a different function. Resolve ambiguous intent before acting. Keep read-only tasks read-only."
+        " If no card fits, see discover.when_no_match. Without Decision, group known consecutive clicks"
+        " in one window using command={kind:'task_plan',request:{action:'start',plan:{schema_version:'task_plan.v2',title,inputs:{},steps}}}."
+        " For each click, including the last, save only a reusable control and its visible effect in"
+        " step_template. Compare to the before image. Keep document names, observed values and counts"
+        " out of decision_condition and check them separately in your review. For ordinary clicks on Agent routes"
+        " supply vision_capabilities inside command.request for task_plan, at command level for step."
+        " Successful window selection/launch receipts provide function_discovery.arguments for that observed app."
+        " Prepare current data and verify current_task.business_checks against original receipts."
+        " Users can paraphrase; do not ask the user to repeat their opt-in or name a revision."
+    )
+    discovery_contract = (
+        " Filter cards by application {executable_name,window_class?}; startup application_required means"
+        " observe the application first, not that no functions exist. Compare their steps, preconditions and"
+        " effects with the current task. Supply current input values explicitly."
+        " Use instant_memory request={action:'prepare',start_request_id:'memory-intent-<unique-id>',memory_id,revision_sha256,application,inputs,"
+        "mode:'trial'|'reuse',current_task:{goal:original_current_task,business_checks:[current_checks]},prepared_context?}."
+        " For prepare and compile, omit prepared_context on v1 (preconditions_recorded=false). On v2 supply"
+        " every required preparation field with its declared type. When none are required, omit prepared_context"
+        " or provide {}. A validation_rejected response reports error.code and any missing fields without input."
+        " Use only the discovered exact revision with eligibility.automatic_prepare=true: every input action"
+        " must have a reviewed stored template. Mixed plans remain reference material for ordinary execution."
+        " Use the card's recommended_mode (trial until enabled, then reuse); it never replaces current business checks."
+        " Reviewed functions need a real trial;"
+        " after the original trial and the current task's business checks pass, enable that exact revision"
+        " with validation_run_id before reuse. A completed prepared trial returns function_activation with"
+        " original evidence, current business_checks and an exact enable_call. Check every business check"
+        " yourself, then call enable_call unchanged in the same session without asking for another opt-in."
+        " The learning session must already be started. Submit prepare.start_call unchanged with instant_run"
+        " in that same live session, preserving its request_id and command. Keep images='after' on start and"
+        " explicit continue to receive the next original after image and plan_review in one call."
+        " start_request_id is 15..80 lowercase"
+        " ASCII letters/digits/dashes/underscores with prefix memory-intent-. Repeating prepare with the same ID"
+        " requires identical task, application, mode, revision and current values; another invocation needs a new ID."
+        " This route checks the opt-in again before admission and input; turning learning off cannot silently"
+        " use the manually compiled compatibility path."
+        " Both automatically learned standalone clicks and v3 plans may be discovered; the existing exact-word"
+        " route remains available. Preparation is not input authorization or live state proof: existing input,"
+        " selected-application, current template/context and revision gates remain mandatory."
+        " Stop/review on a missing or ambiguous match and inspect original receipts; never replay unknown input."
+        " The compiled plan completes the fixed UI subfunction only. Keep prepare.current_task and its current"
+        " business_checks, inspect current results against them yourself, and never report business success"
+        " from fixed_ui_sequence_completed. An off learning switch returns no discovery cards."
+    )
+    discovery_contract += (
+        " Without a Decision profile, ordinary v2 plans can also teach fixed clicks after their original"
+        " Main result reviews have passed. Inspect automatic_learning.coverage for the original step IDs"
+        " actually saved. A partial sequence covers only those steps."
+    )
+    descriptions["instant_run"] = (
+        "For prepared functions, keep the default images='after' on start and each explicit continue. "
+        "Within wait_ms, plan_review.status='review' includes the current step's original image and review "
+        "controls. Inspect them directly, then review and explicitly continue each successful wait. "
+        "result remains the original control receipt. Otherwise inspect status and original evidence. "
+        "Do not replay completed clicks. " + descriptions["instant_run"])
+    for name in ("instant_memory", "instant_run", "instant_submit"):
+        prefix = discovery_hint + (discovery_contract if name == "instant_memory" else " See instant_memory for the invocation fields.")
+        descriptions[name] = prefix + " " + descriptions[name]
+    descriptions["instant_status"] += (
+        " On a verified pre-input miss, task_plan_run.memory_handoff may propose the remaining ordinary "
+        "clicks. Inspect the original evidence and current target before following its settlement instructions. "
+        "This proposal never authorizes input or revision activation.")
+    for name in ("instant_start", "instant_status"):
+        descriptions[name] += (" automation_enabled reads the shared function-learning opt-in now; missing settings"
+            " remain false. When true, function_discovery directs the caller to read-only instant_memory/discover"
+            " with an observed executable_name/window_class filter. application_required means observe the app"
+            " first; start/status never enumerate the library. If this flag is unavailable"
+            " on an older server that advertises discovery, discover once for the current application;"
+            " do not ask the user to repeat opt-in.")
+    descriptions["instant_start"] = (
+        "For a new task, if the response has session_evidence.for_new_task, use that start call first. "
+        "A stopped session's screenshots and completed plans are historical only. "
+        "When finishing the task, follow before_disconnect in this tool's response before your final answer, "
+        "including for read-only tasks. Keep the same connection throughout the task. "
+        + descriptions["instant_start"])
+    for name in ("instant_start", "instant_status", "instant_stop"):
+        descriptions[name] += (" Compact plan status omits preparation and verification journals. "
+            "Use instant_status(detail='full') for the current full status without repeating start or stop.")
+    for fn in (instant_start, instant_status, instant_memory, instant_run, instant_submit, instant_result, instant_image,
+               instant_stop, instant_recovery_preview, instant_recover_session):
         server.add_tool(fn, name=fn.__name__, description=descriptions[fn.__name__])
     return server

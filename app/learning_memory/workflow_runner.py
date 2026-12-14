@@ -26,6 +26,10 @@ _TERMINAL = frozenset({"completed", "failed", "cancelled"})
 _RESULT_STATUSES = frozenset({"pending", "running", "awaiting_grounding", "awaiting_field_review", "awaiting_pre_action_review", "completed", "failed", "cancelled", "result_unknown", "not_found"})
 
 
+class SubmissionRejected(ValueError):
+    """Admission failed before the command queue was touched."""
+
+
 def _digest(value):
     raw = json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode("utf-8")
     return sha256(raw).hexdigest()
@@ -266,8 +270,12 @@ class WorkflowRunner:
             result = self.read_result(command_id)
         except Exception as error:
             ticket["callback_error"] = _callback_error(error)
-            self._wait(state, "result_unknown")
+            # A read did not dispatch anything. Retry only the actual queue
+            # lock exception; subclasses may represent cancellation/admission.
+            self._wait(state, "queue_busy" if type(error) is CommandQueueBusy else "result_unknown")
             return False
+        if ticket.get("callback_error") == {"error_type": "CommandQueueBusy", "message": "command_queue_busy"}:
+            ticket.pop("callback_error")
         if (not isinstance(result, dict) or result.get("status") not in _RESULT_STATUSES
                 or result.get("command_id") != command_id):
             self._wait(state, "result_unknown")
@@ -291,7 +299,9 @@ class WorkflowRunner:
             verified = callback(state["run_id"], ticket["verify_request_id"], command_id)
         except Exception as error:
             ticket["callback_error"] = _callback_error(error)
-            self._wait(state, "verification_required")
+            # Keep the submitted ticket and deterministic verify ID. Marking
+            # it deferred here would replay an already executed original.
+            self._wait(state, "queue_busy" if type(error) is CommandQueueBusy else "verification_required")
             return False
         if not isinstance(verified, dict) or verified.get("status") == "verification_required":
             self._wait(state, "verification_required")
@@ -313,6 +323,12 @@ class WorkflowRunner:
     def _settle_reviewed(self, state, trial):
         verdict = trial["history"][-1].get("verdict")
         self._finish_verification_wait(state, {"success": "success", "failure": "failure"}.get(verdict, "waiting"))
+        ticket = state["ticket"]
+        if (self.source_kind == "caller_plan" and state.get("cancel_request_id")
+                and ticket["dispatch_state"] in {"deferred", "rejected"}):
+            # Preserve the pre-queue state for the read-only settlement check.
+            state["cancelled_submission"] = {key: ticket[key] for key in
+                ("execution_request_id", "command_sha256", "dispatch_state")}
         state["ticket"] = None
         state["wait"] = None
         state["steps_completed"] += 1
@@ -358,6 +374,9 @@ class WorkflowRunner:
             if state["runner_state"] in _TERMINAL or state["runner_state"] == "single_complete" or state["runner_state"] == "cancel_requested" and not state.get("ticket"):
                 return
             if state.get("ticket") is not None:
+                if state["ticket"]["dispatch_state"] == "rejected" and not state.get("cancel_request_id"):
+                    self._wait(state, "submission_rejected")
+                    return
                 if state["ticket"]["dispatch_state"] == "deferred" and not state.get("cancel_request_id"):
                     if not self._submit_ticket(state):
                         return
@@ -418,6 +437,11 @@ class WorkflowRunner:
             ticket["dispatch_state"] = "deferred"
             ticket["callback_error"] = _callback_error(error)
             self._wait(state, "queue_busy")
+            return False
+        except SubmissionRejected as error:
+            ticket["dispatch_state"] = "rejected"
+            ticket["callback_error"] = _callback_error(error, ticket["suggested_command"])
+            self._wait(state, "submission_rejected")
             return False
         except Exception as error:
             ticket["callback_error"] = _callback_error(error, ticket["suggested_command"])

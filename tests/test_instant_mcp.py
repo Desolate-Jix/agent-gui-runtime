@@ -96,6 +96,73 @@ def test_start_success_keeps_status_shape(session):
             session.lock_file.close()
 
 
+@pytest.mark.parametrize("tool", ["instant_start", "instant_status"])
+@pytest.mark.parametrize("enabled", [True, False, None])
+def test_normal_entry_reports_live_shared_opt_in_without_loading_cards(session, monkeypatch, tool, enabled):
+    import asyncio
+    from app.function_memory.automation_settings import set_learning_enabled
+
+    library = session.data_root / "memory-library"
+    if enabled is not None:
+        set_learning_enabled(library, enabled)
+    # The host report may predate a checkbox change; current shared settings
+    # are the same authority used by discovery and input admission.
+    write_json(session.session / "report.json", {"phase": "ready", "function_learning_enabled": enabled is not True})
+    monkeypatch.setattr("app.function_memory.catalog.FunctionMemoryCatalog.list",
+        lambda *_args, **_kwargs: pytest.fail("Start/status must not load function cards"))
+    monkeypatch.setattr("app.function_memory.catalog.FunctionMemoryCatalog.discover",
+        lambda *_args, **_kwargs: pytest.fail("Start/status must not enumerate the library"))
+    before = {path: path.read_bytes() for path in library.rglob("*") if path.is_file()}
+    try:
+        result = asyncio.run(build_server(session).call_tool(tool, {}))
+        assert not result.is_error
+        value = json.loads(result.content[0].text)
+        assert value["automation_enabled"] is (enabled is True)
+        if tool == "instant_start":
+            assert value["before_disconnect"]["tool"] == "instant_stop"
+            assert value["before_disconnect"]["arguments"] == {}
+            assert "cleanup_verified" in value["before_disconnect"]["verify"]
+        assert "cards" not in value
+        if enabled:
+            hint = value["function_discovery"]
+            assert hint["tool"] == "instant_memory" and hint["action"] == "discover"
+            assert hint["status"] == "application_required" and "arguments" not in hint
+            assert "executable_name" in hint["next"]
+        else:
+            assert "function_discovery" not in value
+        assert before == {path: path.read_bytes() for path in library.rglob("*") if path.is_file()}
+        assert not list((session.session / "commands").glob("*.json"))
+    finally:
+        if session.lock_file:
+            session.lock_file.close()
+
+
+def test_status_reflects_checkbox_change_on_the_existing_connection(session):
+    import asyncio
+    from app.function_memory.automation_settings import set_learning_enabled
+
+    server = build_server(session)
+    library = session.data_root / "memory-library"
+    for enabled in (True, False, True):
+        set_learning_enabled(library, enabled)
+        result = asyncio.run(server.call_tool("instant_status", {}))
+        value = json.loads(result.content[0].text)
+        assert value["automation_enabled"] is enabled
+        assert ("function_discovery" in value) is enabled
+
+
+def test_normal_tool_guidance_discovers_unknown_opt_in_without_asking_the_user(session):
+    import asyncio
+
+    tools = asyncio.run(build_server(session).list_tools())
+    assert [tool.name for tool in tools[:3]] == ["instant_start", "instant_status", "instant_memory"]
+    for name in ("instant_start", "instant_status", "instant_memory", "instant_run", "instant_submit"):
+        description = next(tool.description for tool in tools if tool.name == name)
+        assert "automation_enabled" in description
+        assert "unavailable" in description and "once" in description
+        assert "do not ask the user to repeat" in description
+
+
 def test_unexpected_start_failure_is_not_misreported_as_preflight(session, monkeypatch):
     import asyncio
     from mcp.server.mcpserver.exceptions import UnexpectedToolError

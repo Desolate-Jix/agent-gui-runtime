@@ -11,6 +11,7 @@ from types import SimpleNamespace
 from app.core.receipt_action import _receipt_action
 from app.execution.decision_check import decision_frame
 from app.learning_memory.image_verification import load_reference_image, match_image_check
+from .binding import validate_function_memory_binding
 from .grounding import FunctionMemoryGrounding
 from .verification import local_image_checks
 
@@ -21,19 +22,69 @@ class MemoryObservationError(ValueError):
         self.reason_code = reason
 
 
+def _returned_click(report):
+    return (isinstance(report, dict) and report.get("contract_version") == "local_direct_step_v1"
+            and report.get("operation") == "execute_recognition_plan" and report.get("phase") == "returned"
+            and report.get("status") in (None, "completed", "returned", "success")
+            and report.get("action_executed", True) is True and (report.get("response") or {}).get("success") is True
+            and _receipt_action(report, "execute_recognition_plan") is True)
+
+
+def memory_transition_matches(command, report):
+    """Check the same click evidence at capture time and on receipt readback.
+
+    A stable change can shorten the time to a Main review, never settle it.
+    Compare the actual dispatch scene with the original before-frame so that
+    an unrelated transition before dispatch cannot start the early path.
+    """
+    if (not _returned_click(report) or report.get("effect_verified") is not False
+            or command.get("kind") != "step" or command.get("operation") != report["operation"]
+            or command.get("observation_wait_ms") is not None or command.get("observation_condition") is not None):
+        return False
+    review = command.get("action_review") or {}
+    plan = review.get("plan") or {}
+    if review.get("schema") != "action_review_context.v1" or plan.get("schema_version") != "task_plan.v3":
+        return False
+    try:
+        validate_function_memory_binding(plan.get("function_memory"))
+    except ValueError:
+        return False
+    steps = [row for row in plan.get("steps", ()) if row.get("step_id") == review.get("step_id")]
+    if len(steps) != 1:
+        return False
+    action, rule = steps[0]["action"], steps[0]["verification"]
+    reference = action.get("target_memory")
+    if not reference or action.get("kind") != "click" or action.get("click_kind", "single") != "single":
+        return False
+    rules = [rule]
+    completion = plan.get("completion") or {}
+    if completion.get("step_id") == review["step_id"]:
+        rules.append(completion.get("verification") or {})
+    if any(item.get("kind") != "agent_judgment" or item.get("review_policy") != "always_main"
+           or {"image_check", "render_grace_ms", "wait_policy"}.intersection(item) for item in rules):
+        return False
+    for request in (command.get("request") or {}, report.get("request") or {}):
+        if (request.get("target_memory") != reference or request.get("goal") != action["goal"]
+                or request.get("click_kind", "single") != "single" or request.get("selection_intent") is not None
+                or request.get("capture_roi") is not None):
+            return False
+    resolution = report.get("memory_resolution") or {}
+    data = report["response"].get("data") or {}
+    scene = data.get("result", data).get("memory_grounding_dispatch_scene") or {}
+    before = report.get("capture") or {}
+    return (resolution.get("status") == "matched" and resolution.get("context_verified") is True
+            and scene.get("context_verified") is True and resolution.get("reference") == reference == scene.get("reference")
+            and before.get("frame_id") == "before_input" and before.get("sha256") is not None
+            and before["sha256"] == scene.get("sha256") and before.get("roi") is None)
+
+
 def memory_result_observation_context(capability, report):
     """Only the host capability and a confirmed returned click enable polling.
 
 An input_sequence's focus click is not its completed text/submit action; it
 retains the existing observation path until a final-action contract exists.
 """
-    if (type(capability) is not FunctionMemoryGrounding or not isinstance(report, dict)
-            or report.get("contract_version") != "local_direct_step_v1"
-            or report.get("operation") != "execute_recognition_plan" or report.get("phase") != "returned"
-            or report.get("status") not in (None, "completed", "returned", "success")
-            or "action_executed" in report and report["action_executed"] is not True
-            or (report.get("response") or {}).get("success") is not True
-            or _receipt_action(report, "execute_recognition_plan") is not True):
+    if type(capability) is not FunctionMemoryGrounding or not _returned_click(report):
         return None
     context = capability._context
     capability.validate(report.get("request"), context)

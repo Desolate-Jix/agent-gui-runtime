@@ -9,6 +9,7 @@ from time import monotonic
 
 from PIL import Image, UnidentifiedImageError
 
+from app.core.instant_command_queue import CommandQueueBusy
 from app.learning_memory.memory_observation import capture_memory_observation
 from .task_plan_contract import validate_task_plan_target
 
@@ -106,12 +107,13 @@ def _destination(root, observation_id, *, must_be_new=True):
 
 
 def capture_followup(coordinator, *, session_dir, target_identity, original_frame,
-                     observation_id, cancelled, remaining_seconds, wait_budget_exhausted=False):
+                     observation_id, cancelled, remaining_seconds, wait_budget_exhausted=False, before_capture=None):
     """预算只能拒绝同步调用的晚返回，不能硬中断底层截图或 COM。"""
     if (not isinstance(observation_id, str) or not _IDENTIFIER.fullmatch(observation_id)
             or observation_id.upper() in _RESERVED):
         raise FollowupObservationError("id_invalid")
     if (not callable(cancelled) or not callable(remaining_seconds)
+            or before_capture is not None and not callable(before_capture)
             or type(wait_budget_exhausted) is not bool):
         raise FollowupObservationError("callbacks_invalid")
     started = monotonic()
@@ -121,6 +123,8 @@ def capture_followup(coordinator, *, session_dir, target_identity, original_fram
         nonlocal deadline
         try:
             stopped = cancelled()
+        except CommandQueueBusy:
+            raise
         except Exception as error:
             raise FollowupObservationError("cancellation_check_failed", error_type=type(error).__name__) from None
         if type(stopped) is not bool:
@@ -170,6 +174,10 @@ def capture_followup(coordinator, *, session_dir, target_identity, original_fram
     def capture():
         check()
         _destination(root, observation_id)
+        if before_capture is not None:
+            # The durable claim is the boundary between a retryable guard
+            # and an observation that may already have reached the owner.
+            before_capture()
         result = capture_memory_observation(coordinator, identity["handle"], identity["process_id"], recipe=None)
         check()
         return result
@@ -178,7 +186,7 @@ def capture_followup(coordinator, *, session_dir, target_identity, original_fram
     capture_started = monotonic()
     try:
         result = owner.call(capture)
-    except FollowupObservationError:
+    except (FollowupObservationError, CommandQueueBusy):
         raise
     except Exception as error:
         raise FollowupObservationError("capture_failed", error_type=type(error).__name__) from None

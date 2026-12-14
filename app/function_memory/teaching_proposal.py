@@ -6,20 +6,18 @@ resolver before accepting them. No capture, input, OCR or model call is made.
 """
 from copy import deepcopy
 from io import BytesIO
-from pathlib import Path, PureWindowsPath
+from pathlib import Path
 
 import cv2
 import numpy as np
 from PIL import Image
 
-from app.agent.native_identity import validate_native_identity_fact
 from app.core.json_snapshot import read_json_snapshot
 from app.learning_memory.button_contexts import _grid_at, extract_button_contexts
 from app.learning_memory.image_verification import match_image_check
 from app.operation.visual_asset_matching import match_visual_asset
 from .authoring import _box, _image
-from .demonstration import read_demonstration, validate_demonstration_action, validate_observed_click
-from .recording import _identity
+from .demonstration import demonstration_binding, read_demonstration, validate_demonstration_action, validate_observed_click
 
 
 def _review(reason):
@@ -34,20 +32,11 @@ def _source(session, recording_id, event_id, *, observed=False):
             or receipt.get("observation_settled") is not True or receipt.get("gaps") != []
             or receipt.get("error") is not None):
         raise ValueError("incomplete_demonstration")
-    identity = _identity(receipt.get("window_identity"))
-    fact = validate_native_identity_fact(receipt.get("native_identity"),
-        target_window_handle=identity["handle"], expected_process_id=identity["process_id"])
-    if fact is None or fact["process_create_time"] != identity["process_create_time"]:
-        raise ValueError("native_identity_invalid")
-    application = {"executable_name": PureWindowsPath(fact["executable_path"]).name.casefold()}
+    demonstration_binding(receipt)
     physical = validate_observed_click(receipt) if observed else validate_demonstration_action(receipt)
     frames, raws, pixels = {}, {}, {}
     for view in ("before", "after"):
         frame = deepcopy(receipt.get(view))
-        if (type(frame) is not dict or frame.get("window_identity") != identity
-                or frame.get("window_rect") != receipt.get("window_rect")
-                or frame.get("application") != application):
-            raise ValueError("frame_identity_changed")
         # _image verifies the original PNG digest and its session containment.
         frame["status"] = "referenced"
         raw, size = _image(session, frame)

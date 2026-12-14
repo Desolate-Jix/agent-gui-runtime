@@ -52,13 +52,15 @@ class WorkflowRuntime:
     def _cancel_unsubmitted(self, run_id):
         state = self.runner._load(run_id)
         ticket = state.get("ticket") if state else None
-        if not state or not state.get("cancel_request_id") or not ticket or ticket["dispatch_state"] != "deferred":
+        if (not state or not state.get("cancel_request_id") or not ticket
+                or ticket["dispatch_state"] not in {"deferred", "rejected"}):
             return
         execution_id = ticket["execution_request_id"]
         command_path = self.session / "commands" / (execution_id + ".json")
         response_path = self.session / "responses" / command_path.name
         with command_queue_lock(self.session):
-            if command_path.exists():
+            if any((self.session / folder / command_path.name).exists()
+                    for folder in ("commands", "agent-commands", "sequence-progress")):
                 # 已入队则只能回读原结果；不能从 deferred 标签猜测尚未执行。
                 return
             receipt = {"command": deepcopy(ticket["suggested_command"]), "status": "returned",

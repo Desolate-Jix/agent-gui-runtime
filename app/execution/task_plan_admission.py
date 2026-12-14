@@ -7,7 +7,7 @@ import re
 from app.core.instant_command_queue import CommandQueueBusy, command_queue_lock
 from app.core.json_snapshot import read_json_snapshot
 from app.learning_memory.workflow_program import _id
-from app.learning_memory.workflow_runner import WorkflowRunner, _run_id, _exclusive
+from app.learning_memory.workflow_runner import SubmissionRejected, WorkflowRunner, _run_id, _exclusive
 from app.learning_memory.workflow_runtime import WorkflowRuntime, _INPUT_KINDS, _TERMINAL
 from .task_plan_backend import TaskPlanBackend, _digest
 from .task_plan_contract import validate_task_plan, validate_task_plan_target
@@ -21,7 +21,7 @@ def validate_task_plan_request(value):
         raise ValueError("task_plan_request_invalid")
     action = value.get("action")
     fields = {
-        "start": ({"action", "plan"}, {"vision_capabilities", "successor", "recovery_policy"}),
+        "start": ({"action", "plan"}, {"vision_capabilities", "successor", "recovery_policy", "function_invocation_sha256"}),
         "recover": ({"action", "run_id", "wait_id", "step_id", "execution_request_id",
             "review_packet_sha256", "evidence_set_sha256", "assessment_round", "recovery_request_id", "command"}, set()),
         "resume_pre_dispatch": ({"action", "run_id", "wait_id", "step_id", "execution_request_id",
@@ -49,6 +49,11 @@ def validate_task_plan_request(value):
         raise error
     if action == "start":
         validate_task_plan(value["plan"])
+        if "function_invocation_sha256" in value and (
+                "function_memory" not in value["plan"] or "successor" in value
+                or type(value["function_invocation_sha256"]) is not str
+                or not re.fullmatch(r"[0-9a-f]{64}", value["function_invocation_sha256"])):
+            raise ValueError("function_memory_invocation_binding_invalid")
         if value.get("recovery_policy", "legacy") not in {"legacy", "intervention_v1"}:
             raise ValueError("task_plan_recovery_policy_invalid")
         if "successor" in value:
@@ -193,6 +198,8 @@ class TaskPlanRuntime(WorkflowRuntime):
             self.backend.validate_resume(state["run_id"], None)
             source = self.backend._source(state)
             self.backend.validate_function_memory_plan(source['plan'])
+            from app.function_memory.automatic_plan import validate_automatic_plan_application
+            validate_automatic_plan_application(self.backend, state["run_id"], source["plan"], state["target_identity"])
             original = read_json_snapshot(self.session / "commands" / (execution_id + ".json"))
             assert_no_queued_plan_cancel(self.session, state["run_id"])
             if source['plan'] != action_review.get('plan'):
@@ -228,18 +235,35 @@ class TaskPlanRuntime(WorkflowRuntime):
             "action": deepcopy(step["action"]), "inputs": deepcopy(plan["inputs"]), "outputs": {}}
 
     def _enqueue(self, execution_id, command):
+        try:
+            self._validate_submission(execution_id, command)
+        except CommandQueueBusy:
+            raise
+        except ValueError as error:
+            # These checks cannot write the command. Once enqueue starts, any
+            # ambiguous failure must still be reconciled against the original ID.
+            raise SubmissionRejected(str(error)) from error
+        super()._enqueue(execution_id, command)
+
+    def _validate_submission(self, execution_id, command):
         run_id = self.runner._active_run()
         if run_id is None:
             raise ValueError("task_plan_active_run_missing")
         state = self.backend.status(run_id)
-        self.backend.validate_function_memory_plan(self.backend._source(state)["plan"])
+        plan = self.backend._source(state)["plan"]
+        self.backend.validate_function_memory_plan(plan)
+        if "function_memory" in plan and state["start_request_id"].startswith("memory-intent-"):
+            from app.function_memory.invocation_admission import validate_prepared_start
+            validate_prepared_start(self.backend, state["start_request_id"], {
+                "plan": plan, "function_invocation_sha256": state.get("function_invocation_sha256")}, self._target_identity)
         assert_no_queued_plan_cancel(self.session, run_id,
             ignore_request_ids=(self._control_id,) if self._control_id else ())
         if validate_task_plan_target(self._target_identity()) != state["target_identity"]:
             raise ValueError("task_plan_target_changed_before_dispatch")
+        from app.function_memory.automatic_plan import validate_automatic_plan_application
+        validate_automatic_plan_application(self.backend, run_id, plan, state["target_identity"])
         self.reviewed_runtime._admit_input(execution_id, command)
         self._before_input_capability()
-        super()._enqueue(execution_id, command)
 
     def _verify(self, run_id, request_id, execution_id):
         if self.backend.status(run_id)["status"] == "cancel_requested":
@@ -252,6 +276,10 @@ class TaskPlanRuntime(WorkflowRuntime):
                 api_grounder=getattr(self.agent_jobs, "api_grounder", None),
                 grounding_prefetch=getattr(self.agent_jobs, "task_grounding_prefetch", None))
         except Exception as error:
+            if type(error) is CommandQueueBusy:
+                # A short read/admission lock conflict does not interrupt the
+                # original observation or its existing request/budget.
+                raise
             prefetch = getattr(self.agent_jobs, "task_grounding_prefetch", None)
             if prefetch is not None:
                 prefetch.discard("verification_interrupted", run_id=run_id)
@@ -277,7 +305,7 @@ class TaskPlanRuntime(WorkflowRuntime):
             self._enabled_run = snapshot["run_id"]
             return snapshot
         if (snapshot.get("status") == "cancel_requested"
-                and snapshot.get("wait_reason") == "verification_required"
+                and snapshot.get("wait_reason") in {"verification_required", "result_unknown"}
                 and snapshot.get("runner_state") != "cancel_requested"):
             error = (snapshot.get("wait") or {}).get("error") or {}
             # 原审核等待上的取消先结算原票据；结算后仍未知才停止自动轮询。
@@ -289,6 +317,7 @@ class TaskPlanRuntime(WorkflowRuntime):
     def _review_snapshot(self, snapshot):
         value = deepcopy(snapshot)
         value.pop("memory_diagnostic", None)
+        value.pop("memory_handoff", None)
         value["prefix_sha256"] = self.backend.prefix_sha256(value["run_id"])
         from .task_plan_pre_action_review import project_pre_action_review
         pre_action = project_pre_action_review(self, value)
@@ -319,6 +348,10 @@ class TaskPlanRuntime(WorkflowRuntime):
             diagnostic = memory_diagnostic(packet, value, artifacts)
             if diagnostic is not None:
                 value["memory_diagnostic"] = diagnostic
+                from .task_plan_review import ordinary_click_handoff
+                handoff = ordinary_click_handoff(self.backend, value, packet)
+                if handoff is not None:
+                    value["memory_handoff"] = handoff
         handoffs = [row["main_handoff"] for row in value.get("verification_results", {}).values()
             if row.get("main_handoff")]
         if handoffs:
@@ -338,6 +371,8 @@ class TaskPlanRuntime(WorkflowRuntime):
 
     def _successor(self, request):
         plan, successor = request["plan"], request["successor"]
+        if successor["successor_request_id"].startswith("memory-intent-"):
+            raise ValueError("task_plan_successor_request_id_reserved")
         target = self.backend.status(successor["successor_of"])["target_identity"]
         prior = self.backend.successor_lookup(plan, target, successor, vision_capabilities=request.get("vision_capabilities"),
             recovery_policy=request.get("recovery_policy", "intervention_v1" if request["plan"]["schema_version"] == "task_plan.v3" else "legacy"))
@@ -368,8 +403,9 @@ class TaskPlanRuntime(WorkflowRuntime):
                         receipt_path = self.session / "responses" / path.name
                         receipt = read_json_snapshot(receipt_path)
                         succeeded, terminal, _ = _receipt_state(receipt, receipt_path, path.stem, command)
-                        effective, _ = resolve_execution_receipt(receipt, receipt_path, path.stem)
-                        if not succeeded and _actual_action_executed(effective.get("result"), terminal) is not False:
+                        effective, resolved = resolve_execution_receipt(receipt, receipt_path, path.stem)
+                        if terminal != resolved or (not succeeded and
+                                _actual_action_executed(effective.get("result"), terminal) is not False):
                             raise ValueError("task_plan_successor_original_input_not_quiescent")
             for path in (self.session / "agent-commands").glob("*.json"):
                 if read_json_snapshot(path).get("status") not in _TERMINAL:
@@ -407,6 +443,8 @@ class TaskPlanRuntime(WorkflowRuntime):
             self.backend.validate_function_memory_plan(self.backend._source(trial)["plan"])
             if validate_task_plan_target(self._target_identity()) != trial["target_identity"]:
                 raise ValueError("task_plan_target_changed_before_execution")
+            if ticket.get("dispatch_state") in {"deferred", "rejected"}:
+                raise ValueError("task_plan_command_not_submitted")
             return
         trial = self.backend.status(run_id)
         permit = trial.get("intervention_recovery")
@@ -526,10 +564,14 @@ class TaskPlanRuntime(WorkflowRuntime):
         self._control_id = request_id
         try:
             if action == "start":
+                from app.function_memory.invocation_admission import validate_prepared_start
+                prepared_target = validate_prepared_start(self.backend, request_id, request, self._target_identity)
+                pending_journal = {}
                 if "successor" not in request and "function_memory" not in request["plan"]:
                     from app.function_memory.automatic_plan import select_plan
                     run_id = "trial-" + _digest([str(self.session), request_id])
-                    request["plan"] = select_plan(self.backend, run_id, request["plan"], self._target_identity)
+                    request["plan"] = select_plan(self.backend, run_id, request["plan"], self._target_identity,
+                        pending_journal=pending_journal)
                 if (self.requires_client_vision and "vision_capabilities" not in request
                         and any(step["action"]["kind"] in {"click", "input_sequence"}
                                 and not ("function_memory" in request["plan"] and "target_memory" in step["action"])
@@ -544,7 +586,12 @@ class TaskPlanRuntime(WorkflowRuntime):
                     self.backend.validate_function_memory_plan(request["plan"])
                 self.reviewed_runtime._admit_input(request_id, {"kind": "task_plan", "request": request})
                 def prepare_trial():
-                    self.backend.start(request["plan"], validate_task_plan_target(self._target_identity()), request_id,
+                    target = prepared_target or validate_task_plan_target(self._target_identity())
+                    if pending_journal:
+                        from app.function_memory.automatic_plan import _journal, _record
+                        _record(_journal(self.backend, run_id), pending_journal)
+                    self.backend.start(request["plan"], target, request_id,
+                        function_invocation_sha256=request.get("function_invocation_sha256"),
                         recovery_policy=request.get("recovery_policy", "intervention_v1" if request["plan"]["schema_version"] == "task_plan.v3" else "legacy"))
                 kwargs = {"vision_capabilities": request["vision_capabilities"]} if "vision_capabilities" in request else {}
                 return self._remember_active(self.runner.start(run_id, request_id, "until_wait",

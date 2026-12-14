@@ -2,6 +2,8 @@
 
 日期：2026-11-12。工作分支：`codex/function-memory-capabilities`。
 
+2026-12-05 更新：勾选一次自动学习后，主 Agent 可以按本次任务的意图寻找已学功能。换选区和换数据时，业务结果仍由主 Agent 核验。见[自然语言复用方案与验收](FUNCTION_MEMORY_INTENT.md)。
+
 2026-12-02 实机进度：英文 Excel 的筛选、带标记折线图、降序排序已从执行记录生成三个功能修订，全部通过跨表试运行，并在新的 Dispatch 副本复用。见[实测数据与保存结果核验](../verification/ENGLISH_EXCEL_FUNCTION_MEMORY_20261202.md)和[执行及学习模式流程图](runtime-workflows/README.md)。
 
 ## 目标

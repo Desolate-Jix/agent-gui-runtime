@@ -188,12 +188,16 @@ def test_target_change_stops_before_queue_or_execution(tmp_path, monkeypatch):
     complete_original(s)
     s.target["process_create_time"] += 1
     result = s.runtime.tick(force=True)
-    assert result["wait_reason"] == "result_unknown"
+    assert result["wait_reason"] == "submission_rejected"
     assert "target_changed_before_dispatch" in result["wait"]["error"]["message"]
     assert len(list(tmp_path.glob("commands/*.json"))) == 1
     pending = result["pending"]
     with pytest.raises(ValueError, match="target_changed_before_execution"):
         s.runtime.admit(pending["execution_request_id"], pending["suggested_command"])
+    s.runtime.control({"action": "cancel", "run_id": s.run_id}, "cancel-changed-target")
+    final = s.runtime.tick(force=True)
+    assert final["status"] == final["runner_state"] == "cancelled"
+    assert [row["action_executed"] for row in final["history"]] == [True, False]
 
 
 @pytest.mark.parametrize("kind", ["step", "select", "launch", "input_sequence", "learning_workflow"])

@@ -5,40 +5,100 @@
 <h1>
   <picture>
     <source media="(max-width: 600px)" srcset="docs/assets/readme-hero.zh-CN.mobile.svg">
-    <img src="docs/assets/readme-hero.zh-CN.svg" width="1120" alt="Agent Review Instant — 计划、定位、核验、执行、确认">
+    <img src="docs/assets/readme-hero.zh-CN.svg" width="1120" alt="Agent Review Instant — 学习并复用 Windows 菜单操作">
   </picture>
 </h1>
 
-**Runtime 0.1.12 · 在 Windows 应用中边执行边学习**
+**Runtime 0.1.13 · Windows 操作学习模式**
 
-支持图像的 Agent 读取目标与结果。<br>
-Runtime 保留原始证据、输入门禁和动作回执。
+让 Agent 记住常用的菜单操作。<br>
+下次换个说法、换份数据，照常交代任务就行。
 
-**[下载 Windows 安装器](https://github.com/Desolate-Jix/agent-gui-runtime/releases/download/instant-v0.1.12/AgentGUIRuntimeExecution-Setup.exe)** · [使用学习模式](#function-learning) · [实录演示](#demos) · [快速开始](#quick-start) · [实测表现](#evaluation)
-
-**保留的 API 路线恢复：** 点击前两层模型均未接受目标时，Main 可查看绑定截图、明确审核，再单独继续同一任务；已结算文字输入的审核续行也继续保留，不重复输入。[验收与限制 →](docs/verification/MAIN_PRE_ACTION_REVIEW_20261023.md)
+**[下载 Windows x64 安装器](https://github.com/Desolate-Jix/agent-gui-runtime/releases/download/instant-v0.1.13/AgentGUIRuntimeExecution-Setup.exe)** · [试试学习模式](#function-learning) · [快速开始](#quick-start) · [演示](#demos) · [实测结果](#evaluation)
 
 </div>
 
-Agent Review Instant 是面向 MCP Agent 的 Windows 桌面执行运行时。Agent 给出一份明确的线性计划，它就可以在应用中导航、点击目标、替换文字、按键和滚动。受支持的步骤在同一会话中执行并核验结果，减少每次成功操作后都返回主 Agent 的等待。
-
-选择 **使用当前 Agent**，由已连接且支持图像的主 Agent 定位、核验；或选择 **使用外部模型 API**，由 Runtime 调用服务完成视觉核验。两者均不需要本地模型权重或 GPU。本地模型与委派识图保留为高级选项。
+Agent Review Instant 让能看图、支持 MCP 的 Agent 在 Windows 桌面上点按钮、输入文字、检查结果。开启**学习模式**后，Runtime 可以把成功执行的固定点击步骤存入本地功能库。另开一段对话，换个说法，Agent 也能找回这些操作。
 
 <a id="function-learning"></a>
 
-## 让 Agent 记住常用操作
+## 用记事本试一试
 
-将 Agent 连接到本机 Runtime，打开启动时显示的工作台链接，勾选 **自动学习并复用已完成的固定操作**，然后让 Agent 完成一次任务。平时查看或编辑功能，也可以从开始菜单打开工作台。Runtime 从成功点击和原始截图中识别可复用的控件，将它们保存在本机。下次在同一应用执行相同任务时，它用新截图定位并试运行，核验通过后启用该修订。你可以在工作台查看步骤和前后原图。
+[配置完成](#quick-start)后，打开一份笔记，让 Agent 通过菜单操作。
 
-例如给另一张表打开筛选，Agent 会先选择本次的数据，再复用菜单操作，最后检查新表的列标题。如果两个按钮长得很像，或看不清操作结果，Agent 可以查看原始证据。此前的 Excel 演示使用了预览版。[安装与使用](docs/releases/FUNCTION_LEARNING_0112.md#中文) · [Excel 实测记录](docs/verification/FUNCTION_LEARNING_PREVIEW_EXCEL_20261203.zh-CN.md)
+> 用记事本的“查看”菜单把这份笔记放大一档。不要改正文，告诉我操作前后的显示比例。
 
-Windows 虚拟机测试记录了计算器里的一次操作如何从首次点击成功，到新会话试运行，再到启用后复用。测试也核对了从 0.1.11 升级和回滚后，原有用户数据是否保留。[0.1.12 Windows 实测结果](https://github.com/Desolate-Jix/agent-gui-runtime/blob/instant-v0.1.12/docs/verification/FUNCTION_LEARNING_0112_WINDOWS_VM.md)
+换一份笔记，新开一段对话。这次只说想要的结果。
+
+> 这份字有点小，帮我放大一档，别改内容。
+
+![记事本实测，在三份文档中学习、试运行并复用放大操作](docs/assets/demos/function-learning-0.1.13.zh-CN.gif)
+
+由真实回执截图剪辑，已裁去标签栏和空白，播放速度经过调整。 三次独立对话使用同一份记忆。三步本地执行合计从首次的 **9.70 秒** 到复用时的 **4.35 秒**。两轮完整对话分别为 **92.06 秒** 和 **72.72 秒**。 [本轮逐步计时与中断测试](docs/verification/FUNCTION_LEARNING_0113_WINDOWS.md)
+
+| 什么时候 | 会发生什么 |
+| --- | --- |
+| **第一次成功执行** | Agent 依次点击**查看 → 缩放 → 放大**。Runtime 可以保存这三次点击、识别到的控件以及操作前后的截图。 |
+| **第一次遇到相似任务** | Agent 审核已保存的步骤，在当前笔记上试运行。检查缩放比例正确、正文没变后，才启用这个版本。 |
+| **之后再用** | Agent 可以直接复用已启用的步骤。Runtime 在当前画面重新找按钮，Agent 按本次要求检查每步结果。 |
+
+勾选一次后就可以关掉工作台，保持本机服务运行。你不用亲自录制、记功能名，也不用特意提醒 Agent 调用旧步骤。
+
+**哪些部分可以变？** 在早期 Excel 测试中，Agent 在 500 条库存明细上学会了筛选菜单操作。换到另一张表后，它重新选取 600 条调度明细，复用同一组菜单操作，并检查新表头上有没有筛选箭头。[早期 Excel 实测](docs/verification/ENGLISH_EXCEL_FUNCTION_MEMORY_20261202.md) · [复用原理](docs/development/FUNCTION_MEMORY_INTENT.md)
+
+<a id="quick-start"></a>
+
+## 快速开始
+
+准备好 **Windows x64**、[uv](https://docs.astral.sh/uv/getting-started/installation/) 和支持看图、能通过 Streamable HTTP 连接 MCP 的客户端。记事本示例使用你现有的 Agent，消耗它原本的额度，不需要额外的视觉 API 密钥、本地模型权重或独立显卡。
+
+1. **[安装 Runtime 0.1.13](https://github.com/Desolate-Jix/agent-gui-runtime/releases/tag/instant-v0.1.13)**。首次配置会下载 Python 环境和依赖，包括用 CPU 识别按钮文字的组件。从 0.1.12 升级请使用 EXE 安装器，并按[安装指南](FRIEND_SETUP.md#中文)更新运行环境，补齐新增依赖。
+2. **连接 Agent**。按[配置说明](FRIEND_SETUP.md#中文)生成专用的随机密钥。使用默认安装目录时，在 PowerShell 运行以下命令，并在隐藏输入提示中填入密钥。最后一条命令允许接入的 Agent 在这次会话中操作鼠标和键盘。
+
+   ```powershell
+   Set-Location -LiteralPath (Join-Path $env:LOCALAPPDATA 'Programs\AgentGUIRuntimeExecutionPreview')
+   .\scripts\setup_function_learning.ps1 -NoLaunch
+   $env:AGENT_GUI_MCP_TOKEN = [System.Net.NetworkCredential]::new('', (Read-Host 'Local MCP token' -AsSecureString)).Password
+   .\scripts\start_function_learning.ps1 -Mode agent -AllowLocalInput
+   ```
+
+3. **让工作台和 Agent 共用一个服务**。将一个 MCP 客户端连接到 `http://127.0.0.1:17675/mcp`，用同一密钥做 Bearer 认证。保持 PowerShell 窗口开启，打开它打印的 **Learning Studio** 工作台链接，勾选**自动学习并复用已完成的固定操作**。本地功能库会记住这个设置。桌面操作权限单独授予。
+4. **试试[记事本示例](#function-learning)**。Agent 操作时，请先不要移动鼠标。随时可以重新打开工作台，查看保存的步骤和操作前后的截图。
+
+[安装与排查](FRIEND_SETUP.md#中文) · [0.1.13 更新说明](docs/releases/FUNCTION_LEARNING_0113.md#中文) · [升级与回滚](docs/RUNTIME_UPDATES.zh-CN.md)
+
+<a id="evaluation"></a>
+
+## 实测结果
+
+三轮独立对话在英文记事本中操作不同的文件，使用的是 **同一份修订**。每轮核对当前比例和全部原文。
+
+| 文档 | 实际执行 | 缩放比例 | 三步本地用时 | 完整对话 |
+| --- | --- | --- | ---: | ---: |
+| Inventory | 学习 | 120% → 130% | 9.70 秒 | 92.06 秒 |
+| Dispatch | 试运行并启用 | 130% → 140% | 4.37 秒 | 67.97 秒 |
+| Returns | 换说法复用 | 140% → 150% | 4.35 秒 | 72.72 秒 |
+
+同一候选版还测试了中途切换菜单。第二次点击在执行前停住，系统将余下两步交回主 Agent。数据取自 0.1.13 候选版 r11，每种情况各一次。[逐步计时、干扰测试与限制](docs/verification/FUNCTION_LEARNING_0113_WINDOWS.md)
+
+### 多功能与只读任务
+
+在 Windows 虚拟机中只勾选一次学习选项，随后关闭工作台。**9 次独立的 Codex CLI 对话**共用同一个本地功能库，交替使用英文和中文下达任务，全程没有提供保存的功能名或编号。
+
+| 桌面任务 | 观察到的结果 |
+| --- | --- |
+| 分别放大三份笔记 | 第一次学习 160% → 170%，第二次试运行 170% → 180%，第三次复用 180% → 190%。 |
+| 用中文换个说法，不提菜单 | 显示比例从 190% 变为 200%，正文没变。 |
+| 在放大和恢复默认大小之间选择 | Agent 为各次请求选对了操作。两个功能都通过试运行。 |
+| 只读笔记或查看计算器 | 两次都没有提交点击。切到计算器后，没有返回记事本的功能。 |
+
+这些数据来自英文 Windows 上的 **0.1.13 候选版 r9**，只覆盖特定菜单流程。中文放大任务的三次本地调用合计 **9.06 秒**，不含 Agent 审核和调用间隔。从启动 CLI 到退出，整段对话耗时 **96.02 秒**。这组数据还不能证明普遍提速。[原始计时、客户端退出与限制](docs/verification/FUNCTION_MEMORY_ORDINARY_CHAT_20261215.md)
 
 <a id="demos"></a>
 
-## 看 Runtime 操作 Excel
+## Excel 执行模式演示
 
-用 3,000 条合成订单演示数据清洗、毛利计算，以及按月、门店和品类汇总。这个中文视频展示真实桌面操作与已完成的阶段成果，包含主 Agent 的规划、核验和纠错。
+这段早期视频展示 Runtime 如何在 Excel 中处理 3,000 条模拟订单。中文片展示数据清洗、毛利计算和销售汇总。英文片还展示月度透视表、门店排名和图表。主 Agent 负责规划、核对和纠错。
 
 <p align="center">
   <a href="https://github.com/Desolate-Jix/agent-gui-runtime/releases/download/instant-v0.1.11/AgentReviewInstant-Excel-zh-CN-20261108-1080p.mp4">
@@ -48,11 +108,10 @@ Windows 虚拟机测试记录了计算器里的一次操作如何从首次点击
 
 **[观看中文版 · 2:59](https://github.com/Desolate-Jix/agent-gui-runtime/releases/download/instant-v0.1.11/AgentReviewInstant-Excel-zh-CN-20261108-1080p.mp4)** · [4K 视频](https://github.com/Desolate-Jix/agent-gui-runtime/releases/download/instant-v0.1.11/AgentReviewInstant-Excel-zh-CN-20261108-4k.mp4) · [English walkthrough](README.md#demos)
 
-动图选取原速片段，完整视频经过剪辑，片长不代表端到端执行耗时。中文片主要展示数据处理与汇总；英文片另含完成的透视表和图表演示。
+动图选用原速片段。完整版经过剪辑，英文片保留了一段连续 20 秒的原速透视表操作。片长不代表任务总耗时。
 
-**当前 Agent 模式（0.1.7 引入）：** `--current-agent` 提供持久的基础点击闭环，无需另配 Runtime 视觉或 Decision API，仍依赖承载 Agent 的服务并消耗其额度。文字输入、按键、滚动、任务计划和管理员模式不在该适配层支持范围。[配置与能力矩阵](docs/development/CURRENT_AGENT_MODE.zh-CN.md)。
-
-## 更多桌面演示（0.1.4）
+<details>
+<summary>更多执行模式实录 · 浏览器、记事本和 7-Zip（0.1.4）</summary>
 
 以下为 **0.1.4** 已发布视频的压缩预览，降低尺寸与帧率，**不加速播放**。浏览器与记事本片剪去了开头等待，GIF 长度不代表性能。[完整视频与真实计划耗时 →](#evaluation)
 
@@ -80,40 +139,68 @@ Google URL → 搜索 java → 打开首个普通结果。[完整 MP4](https://g
 
 导航 A → nested → Up → root → B → bundle.zip。[完整 MP4](https://github.com/Desolate-Jix/agent-gui-runtime/releases/download/instant-v0.1.4/AgentGUIRuntime-0.1.4-7Zip.mp4)
 
-## 能做什么
+</details>
 
-| 能力 | 实际作用 |
+<a id="architecture"></a>
+
+## 会保存什么
+
+Runtime 在本地保存固定步骤、用于识别目标的图像，以及操作前后的截图。下次可以据此在新画面上认出菜单。用哪份数据、最终结果是否符合要求，仍由 Agent 判断。
+
+- **适合的任务** — 在同一应用里反复点击文字或图标清晰的按钮。Agent 需要支持 Runtime 的学习工具。布局变化或要求不明确时，可能找不到匹配项。
+- **遇到变化** — 目标不明确时，Runtime 可以暂停，让 Agent 查看原始截图和操作结果。上次操作是否生效还不清楚时，应先查清原操作，再决定是否继续输入。
+- **隐私** — 截图可能含有私人信息。Agent 审核的图片可能会发送给它的模型服务商。建议先用模拟数据和可信应用试用。
+- **使用范围** — 学习默认关闭。打开后也不会自动录下桌面上的所有操作。上面的例子里，输入文字、选择范围和核验最终结果仍交给 Agent。安装器尚未签名。
+
+[Agent 如何复用](docs/development/FUNCTION_MEMORY_INTENT.md) · [MCP 工具与存储内容](docs/development/FUNCTION_MEMORY_API.md)
+
+<details>
+<summary>其他桌面操作方式 · 模型 API 与 Amadeus</summary>
+
+不开学习模式也能执行桌面任务。使用外部 Luna 和 Decision 服务时，请按[执行模式安装说明](docs/EXECUTION_GUIDE.zh-CN.md#安装与配置)复制[视觉配置](configs/vision-api-openai-luna.example.json)和 [Decision 配置](configs/decision-profile.visual-execution.example.json)，并让 MCP 进程能读取 `OPENAI_API_KEY`。服务商可能收费。[本地模型](FRIEND_SETUP.md)需要另装依赖和权重。[委派识图](AGENT_GUIDE.md)使用持续复用的视觉 Agent 会话。
+
+0.1.7 引入的独立 `--current-agent` 适配器仅支持[基础点击](docs/development/CURRENT_AGENT_MODE.zh-CN.md)。按本文配置共享工作台和 Agent 时请使用 `-Mode agent`。
+
+**Amadeus 和 Pi** 可通过 [Windows 桌面操作扩展 0.0.9](https://github.com/Desolate-Jix/agent-gui-runtime/releases/download/amadeus-extension-v0.0.9/amadeus_agent_gui_runtime-0.0.9-py3-none-any.whl) 连接已安装并启动的 Runtime。[连接器指南](integrations/amadeus/agent-review-instant/README.zh-CN.md)为该扩展推荐的版本是 Runtime 0.1.11。上面的记事本学习测试使用 Codex CLI，未验证 Pi 的学习能力。卸载扩展不会停止或卸载单独运行的 Runtime。
+
+[早期连接器测试](docs/verification/AMADEUS_CONNECTOR_005_20261026.md) · [旧版 0.0.2 stdio 指南](integrations/amadeus/agent-review-instant/README.stdio-0.0.2.zh-CN.md) · [执行模式历史与限制](docs/EXECUTION_GUIDE.zh-CN.md#发布边界与历史记录)
+
+使用模型 API 时，Decision 无法确认的目标或结果会交给普通 Luna 复核。两次检查都没通过，原 Agent 可查看截图，明确继续受支持的操作，避免重复已完成的输入。[点击前审核](docs/verification/MAIN_PRE_ACTION_REVIEW_20261023.md) · [输入后审核](docs/development/MAIN_FIELD_REVIEW_RESUME.md) · [实测范围](docs/verification/AMADEUS_PI_MAIN_REVIEW_20261015.md) · [服务配置](docs/development/DECISION_PROVIDERS.zh-CN.md)
+
+模型仍可能认错目标。第一层通过后会跳过二次复核。线性计划[没有固定步数上限](docs/verification/UNBOUNDED_TASK_PLANS_20261015.md)，仍受时间、上下文和 API 额度限制。
+
+[详细执行流程 →](docs/EXECUTION_GUIDE.zh-CN.md#decision-和视觉模型如何配合) · [任务计划协议 →](docs/development/TASK_PLAN.md) · [Choice 协议 →](docs/development/DECISION_CHOICE.md)
+
+</details>
+
+## 下载统计
+
+<!-- DOWNLOAD-STATS:START -->
+![按版本发布日期累计下载量](docs/assets/downloads/download-trend.zh-CN.svg)
+
+截至 2026-12-14，将各版本当前下载量按版本发布日期累加，每日更新。包含安装包、更新包、扩展及重复下载。[各版本数据](docs/data/downloads-by-release.json)。
+<!-- DOWNLOAD-STATS:END -->
+
+## 文档导航
+
+| 开始使用 | 理解架构与接入 |
 | --- | --- |
-| **连续完成一个任务** | 在同一会话中连续执行多步任务，例如打开搜索引擎、输入关键词、进入搜索结果。 |
-| **只核验当前步骤** | 从截图定位目标，用裁剪和标注后的证据，让 Decision 检查目标位置或本步是否达到要求。 |
-| **交回原 Agent 处理异常** | Decision 未通过时，普通 Luna 对同一证据复核一次。仍未解决则携带证据交回原主 Agent；审核后可明确续行，避免重复已完成动作。 |
+| [0.1.13 发布说明](docs/releases/FUNCTION_LEARNING_0113.md#中文) | [Excel 预览版实测](docs/verification/FUNCTION_LEARNING_PREVIEW_EXCEL_20261203.zh-CN.md) |
+| [安装指南](FRIEND_SETUP.md#中文) | [执行详细指南与完整流程图](docs/EXECUTION_GUIDE.zh-CN.md) |
+| [Agent / MCP 指南](AGENT_GUIDE.md) | [Decision API 配置](docs/development/DECISION_API.md) |
+| [外部视觉 API](docs/development/EXTERNAL_VISION_API.md) | [视觉文字输入](docs/development/VISUAL_EXECUTION_INPUT.md) |
+| [0.1.11 发布记录与校验文件](docs/releases/EXECUTION_0111_20261028.md) | [0.1.4 历史多应用证据](docs/verification/MULTI_APP_EXECUTION_20261015.md) |
 
-<a id="quick-start"></a>
-## 快速开始
+---
 
-需要 **Windows x64、[uv](https://docs.astral.sh/uv/getting-started/installation/)** 和支持 MCP 的 Agent。**API／Agent 路线推荐 Python 3.12**，可继续使用已有的 3.11 环境；**本地模型路线仍使用 Python 3.11**。安装器提供源码及配置脚本，首次配置时安装依赖，不附带密钥或模型权重。
+[ISC 许可证](LICENSE)。依赖和模型权重遵循各自许可证。横幅为工作流程示意，不是实机录屏。
 
-1. **[下载并安装 Runtime 0.1.12](https://github.com/Desolate-Jix/agent-gui-runtime/releases/tag/instant-v0.1.12)。** 初次使用学习模式请查看[安装与配置](docs/releases/FUNCTION_LEARNING_0112.md#中文)。0.1.7 及更早版本需手动安装；受影响的 0.1.8／0.1.9 会话需先按[结算流程](docs/RUNTIME_018_SETTLEMENT_RECOVERY.md)处理。旧证据可能仍不充分，不保证所有会话均可恢复。
-2. **选择下方运行方式。** 使用外部 Luna + Decision 时，复制[视觉配置](configs/vision-api-openai-luna.example.json)和 [Decision 配置](configs/decision-profile.visual-execution.example.json)，让 MCP 进程能够读取 `OPENAI_API_KEY`。当前 Agent 点击流程使用 0.1.7 入口，并声明客户端真实图像／视觉能力。
-3. **运行配置脚本，接入 Agent。** 按[安装命令](docs/EXECUTION_GUIDE.zh-CN.md#安装与配置)操作，将生成的 `agent-review-instant` MCP 条目合并到客户端后重新连接，保留其他服务器条目。
+## 可选 benchmark 数据
 
-| 主要方式 | 谁负责定位与核验？ | 配置入口 |
-| --- | --- | --- |
-| **使用当前 Agent** | 已连接的主 Agent；不另配 Runtime 视觉／Decision API，消耗承载 Agent 的服务额度。 | [0.1.7 入口与支持的点击闭环](docs/development/CURRENT_AGENT_MODE.zh-CN.md) |
-| **使用外部模型 API** | Runtime 调用已配置的视觉与 Decision 服务，按服务商实际用量收费。 | [API 配置与凭证](docs/development/EXTERNAL_VISION_API.md) |
+[Benchmark 备份](https://github.com/Desolate-Jix/agent-gui-runtime-benchmarks) 保存在独立的**公开仓库**，可按需下载。冻结套件包含 **39 张原图、30 个界面族、254 个标注案例**。数据集图片、标注和原始评测记录不随执行安装器分发，安装时也不会自动下载；需要时单独克隆。
 
-高级选项：[本地 VISTA-4B](FRIEND_SETUP.md) 需要权重和本地依赖；[委派识图](AGENT_GUIDE.md) 使用选定且持续复用的视觉 Agent 会话。
-
-默认视觉组合输入需要 Decision 的 auto 模式可用。不配置 Decision 时，仍可使用基础动作和显式 legacy／原生路线，由主 Agent 核验；运行时不会静默切换路线。所有路线都需要本机 Windows 运行时，API 服务商按实际用量收费。
-
-**0.1.6 的服务配置：** Decision 与普通模型复核均可独立配置接口、模型和密钥环境变量，默认仍为 OpenAI Decisions + 普通 Luna；替换服务须兼容 Decisions／Responses 协议。这些设置首次包含于 2026-10-15 重打包的 0.1.3 安装器。[配置方法与兼容范围 →](docs/development/DECISION_PROVIDERS.zh-CN.md)
-
-**Amadeus／Pi：** 使用 [Windows 桌面操作扩展 0.0.9](https://github.com/Desolate-Jix/agent-gui-runtime/releases/download/amadeus-extension-v0.0.9/amadeus_agent_gui_runtime-0.0.9-py3-none-any.whl)，让 Amadeus 帮你处理重复的 Windows 桌面任务。先看[功能介绍与安装指南](integrations/amadeus/agent-review-instant/README.zh-CN.md)。Runtime 需另外安装、启动，推荐使用 0.1.11。0.0.8 已进入官方商店；0.0.9 需独立目录审核，期间可从发布页下载并手动导入。[旧 0.0.2 stdio 指南](integrations/amadeus/agent-review-instant/README.stdio-0.0.2.zh-CN.md)继续封存。
-
-<a id="evaluation"></a>
-旧 wheel 与下载地址保持原字节。0.0.9 扩展更新展示文案和说明，连接键、权限及推荐 Runtime 不变，不代表已验证 Amadeus 当前 Agent 模式。见[当前发布范围](docs/releases/EXECUTION_0111_20261028.md)、[0.0.5 历史验证](docs/verification/AMADEUS_CONNECTOR_005_20261026.md)及 [Runtime 更新说明](docs/RUNTIME_UPDATES.zh-CN.md)。停用或卸载连接器不会停止或卸载外部 Runtime。
-
-## 工程验证与实测
+<details>
+<summary>历史执行模式测试 · 0.1.3 至 0.1.7</summary>
 
 **0.1.7 当前 Agent 源码实测：** 同连接 7-Zip 20 步及独立负控通过，详见[原图、回执与取消记录](docs/verification/CURRENT_AGENT_LIVE_20261024.md)。独立安装态计算器五次点击、取消负控与清理也已通过，见[发布记录](docs/releases/EXECUTION_017_20261024.md)；本轮不形成性能、成本节省比例或通用成功率结论。
 
@@ -153,90 +240,48 @@ Google URL → 搜索 java → 打开首个普通结果。[完整 MP4](https://g
 
 0.1.3 历史提示词评测包含 **39 张真实界面截图、30 个场景族**。保留集三分类标签一致率由 **92.5% 提升至 95.0%**，Decision 输入 token 减少 **1.64%**。通过／不通过准确率仍为 95%；两级最终结果仍为 149/160，当前提示词下包含 7 次误放和 1 次误拒。标签由 AI 复核，**这些数据不等于通用 GUI 任务成功率**。[查看方法、数据划分与失败案例 →](docs/verification/DECISION_PROMPT_BENCHMARK_20261015.md)
 
-
-<a id="architecture"></a>
-## 如何运行
-
-**用户下达任务 → 主 Agent 给出计划 → 定位 → 核验 → 执行 → 确认结果 → 继续**
-
-当前 Agent 模式由已连接的 Agent 读原图、定位并判断后图。已配置的 API 路线由视觉模型提供坐标，OpenAI Decisions API 通过 Choice 核验目标或本步结果。有效通过则继续；未通过时由普通 Luna 复核一次，仍未解决再交回原主 Agent。Decision 不替代主 Agent 规划任务。
-
-运行时将证据绑定到请求、窗口和截图，校验坐标与截图新鲜度。默认执行走视觉路线，UIA 保留为显式原生路线。持续复用同一会话，同一时间仅保留一个桌面输入执行者。
-
-**0.1.3 的改进：** 复用观察结果、预装计划、保留 HTTP 连接，减少重复准备；安装版两轮任务减少了 10 次外层重复截图。主 Agent 可基于绑定证据审核已完成步骤并续行，无需重复该动作。
-
-**历史 0.1.5 — 文字输入 Main 审核：** 已结算文字输入后的双模型非通过判断通过认证后，读取绑定原图，明确继续同一命令，不重复输入。余下提交动作仍保留 fresh-target 与结果核验门禁。旧 live04 在未发布载荷上使用显式 TEST 注入，不是自然误拒或性能结果。[合同 →](docs/development/MAIN_FIELD_REVIEW_RESUME.md) · [验收与限制 →](docs/verification/AMADEUS_PI_MAIN_REVIEW_20261015.md)
-
-[详细执行流程 →](docs/EXECUTION_GUIDE.zh-CN.md#decision-和视觉模型如何配合) · [任务计划协议 →](docs/development/TASK_PLAN.md) · [Choice 协议 →](docs/development/DECISION_CHOICE.md)
-
-## 当前限制
-
-- **当前 Agent 适配层仅支持基础点击。** 不支持文字输入、按键、滚动、任务计划、自动跨窗、重启续跑或管理员／UAC；既有 API／legacy 功能保留各自合同。
-
-- **自 0.1.4 起的线性计划：** 非空计划不设固定步数上限；唯一步骤 ID、逐步核验、内容大小限制、证据检查、取消和 API／时间预算继续有效。已有 0.1.3 安装在升级前保留构建时协议。[源码验证](docs/verification/UNBOUNDED_TASK_PLANS_20261015.md)
-
-- 模型可能误拒，也可能误放。第一层误放会跳过二次复核，这是已知限制；不承诺任意任务都能无人干预完成。
-- 安装器未签名。API 依赖已在隔离 Python 3.12 环境检查；未新增全新机器配置及正常注册表／快捷方式集成验收。Pi 完整回执仍较冗长，本版不宣称节省 token。[发布范围与历史记录](docs/EXECUTION_GUIDE.zh-CN.md#发布边界与历史记录)
-
-## 下载统计
-
-<!-- DOWNLOAD-STATS:START -->
-![按版本发布日期累计下载量](docs/assets/downloads/download-trend.zh-CN.svg)
-
-截至 2026-12-14，将各版本当前下载量按版本发布日期累加，每日更新。包含安装包、更新包、扩展及重复下载。[各版本数据](docs/data/downloads-by-release.json)。
-<!-- DOWNLOAD-STATS:END -->
-
-## 文档导航
-
-| 开始使用 | 理解架构与接入 |
-| --- | --- |
-| [安装指南](FRIEND_SETUP.md) | [执行详细指南与完整流程图](docs/EXECUTION_GUIDE.zh-CN.md) |
-| [Agent / MCP 指南](AGENT_GUIDE.md) | [Decision API 配置](docs/development/DECISION_API.md) |
-| [外部视觉 API](docs/development/EXTERNAL_VISION_API.md) | [视觉文字输入](docs/development/VISUAL_EXECUTION_INPUT.md) |
-| [0.1.11 发布记录与校验文件](docs/releases/EXECUTION_0111_20261028.md) | [0.1.4 历史多应用证据](docs/verification/MULTI_APP_EXECUTION_20261015.md) |
-
----
-
-[ISC 许可证](LICENSE)。依赖和模型权重遵循各自许可证。横幅为工作流程示意，不是实机录屏。
-
-## 可选 benchmark 数据
-
-[Benchmark 备份](https://github.com/Desolate-Jix/agent-gui-runtime-benchmarks) 保存在独立的**公开仓库**，可按需下载。冻结套件包含 **39 张原图、30 个界面族、254 个标注案例**。数据集图片、标注和原始评测记录不随执行安装器分发，安装时也不会自动下载；需要时单独克隆。
+</details>
 
 <details>
 <summary>历史版本更新</summary>
 
-## 上一版：0.1.11
+### 0.1.12
+
+Windows 虚拟机测试记录了计算器里的一次操作如何从首次点击成功，到新会话试运行，再到启用后复用。测试也核对了从 0.1.11 升级和回滚后，原有用户数据是否保留。[0.1.12 Windows 实测结果](https://github.com/Desolate-Jix/agent-gui-runtime/blob/instant-v0.1.12/docs/verification/FUNCTION_LEARNING_0112_WINDOWS_VM.md)
+
+[0.1.12 下载](https://github.com/Desolate-Jix/agent-gui-runtime/releases/tag/instant-v0.1.12)。旧版配置请查看[安装与配置](docs/releases/FUNCTION_LEARNING_0112.md#中文)。0.1.7 及更早版本需手动安装；受影响的 0.1.8／0.1.9 会话需先按[结算流程](docs/RUNTIME_018_SETTLEMENT_RECOVERY.md)处理。旧证据可能仍不充分，不保证所有会话均可恢复。
+
+### 0.1.11
 
 - **释放有证明的未启动 HTTP 所有者：** 仅当生命周期证据证明从未尝试 start、未附着资源、没有待处理工作时，已初始化的所有者才可在 `cleanup_verified=false` 时删除；仅有看似初始的状态不足以放行。
 - **保留原清理门禁：** `cleanup_verified=true` 的释放路线继续保留；任何启动尝试、活动或未知工作、附着资源及未核验清理仍须走原清理路线。
 - **连接器 0.0.8：** 推荐 Runtime 0.1.11，连接设置、权限、模型策略和仅限操作员恢复的边界不变。具体回归、包体及安装态结果见[发行验证记录](docs/releases/EXECUTION_0111_20261028.md)，不新增速度或准确率成绩。
 
-## 上一版：0.1.10
+### 0.1.10
 
 - **结算有证明的派发前拒绝：** 用原始持久处理记录区分被拒控制和未知输入，不凭错误文字或记录缺失放行维护。
 - **观察不重放：** 只读观察绑定原截图和更新后的审核 packet，再结算完成的原任务；未知、中断或篡改证据仍拒绝。
 - **连接器 0.0.7：** 更新推荐已测 Runtime 组合，设置和权限不变；高级 `recover`／`resume_pre_dispatch` 结算仍未认证。见[范围与验证](docs/releases/EXECUTION_0110_20261027.md)。
 
-## 上一版：0.1.9
+### 0.1.9
 
 - **按原计划证据结算：** 对已完成、已证明取消的任务计划，维护入口核对冻结计划、runner 和输入回执；活动／未知输入及证据不完整仍阻止安装。
 - **处理受影响的 0.1.8 安装：** 从独立核验的新发行目录运行维护脚本检查旧安装，再正常确认升级，不删除任务登记。见[恢复流程](docs/RUNTIME_018_SETTLEMENT_RECOVERY.md)。
 - **Amadeus 连接器 0.0.6：** 推荐 Runtime 0.1.9，连接设置、权限和同会话 Main 审核续行不变。见[发布范围与验证](docs/releases/EXECUTION_019_20261027.md)。不新增速度、准确率或 token 节省结论。
 
-## 上一版：0.1.8
+### 0.1.8
 
 - **自动检查，确认后安装：** 启动时在后台检查稳定版，每天最多一次，可关闭。通过 `update_runtime.ps1 -Action stage` 下载核验，再用 `-Action apply` 明确确认确切目标后安装。
 - **保留运行中的任务：** 安装级锁和原会话清理证据阻止客户端、宿主、模型 worker 或未结算输入尚存时进行维护，更新器不会为了安装而关闭任务。
 - **恢复已验证版本：** 保留备份与持久事务日志，进行无输入安装健康检查，失败时回滚；中断更新提供外部恢复入口，未知状态保留备份并阻止继续。兼容补丁不要求更换 Amadeus wheel。[命令与边界](docs/RUNTIME_UPDATES.zh-CN.md) · [发布记录](docs/releases/EXECUTION_018_20261024.md)。
 
-## 上一版本：0.1.7
+### 0.1.7
 
 - **原图与原任务闭环：** prepare → 读取原图 → resolve → continue → 读取后图 → verify；同一连接、单输入所有者，pending 只读原 ID，不重放未知输入。
 - **源码实测：** 7-Zip 同连接 20 步通过；错 hash、不确定判断、完成后输入均被阻止，定位等待中的取消到达真实 cancelled、未输入且清理通过。未使用独立视觉／Decision 配置或服务密钥。[实机证据](docs/verification/CURRENT_AGENT_LIVE_20261024.md)。安装版 0.1.7 另测计算器 C → 1 → + → 2 → = 显示 3，逐帧由 Agent 读取核验；动作后取消、定位等待取消及清理均通过。[安装证据与发布记录](docs/releases/EXECUTION_017_20261024.md)。
 - **更新边界：** 兼容的 HTTP 合同不要求每个 Runtime 补丁重装未变化的 wheel。Runtime 与 Amadeus 扩展分别发布和管理版本。
 
-## 上一版本：0.1.6
+### 0.1.6
 
 - **通过 HTTP MCP 接入 Amadeus：** 保留 stdio，新增仅绑定本机、带鉴权的服务入口。可选的 0.0.4 扩展为 Pi 提供连接声明和执行 Skill；Runtime 仍需单独安装、启动。[扩展安装说明](integrations/amadeus/agent-review-instant/README.zh-CN.md)。
 - **点击前也可由 Main 兜底：** Decision 与普通 Luna 均未通过时，返回原候选和绑定的操作前截图，供 Main 明确审核、单独继续同一任务。已完成输入不会重放，输入授权、截图新鲜度和取消检查继续保留。

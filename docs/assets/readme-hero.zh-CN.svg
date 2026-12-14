@@ -1,49 +1,67 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="1120" height="432" viewBox="0 0 1120 432" role="img" aria-labelledby="title desc">
-<title id="title">Agent Review Instant</title>
-<desc id="desc">视觉定位 · Decision 核验 · 连续执行. Plan, Ground, Check, Act, Verify. Workflow illustration.</desc>
-<defs><linearGradient id="bg" x1="0" y1="0" x2="1" y2="1"><stop stop-color="#101b30"/><stop offset="1" stop-color="#0b1220"/></linearGradient><linearGradient id="accent" x1="0" y1="0" x2="1" y2="1"><stop stop-color="#285bea"/><stop offset="1" stop-color="#2043b8"/></linearGradient></defs>
-<rect width="1120" height="432" rx="24" fill="url(#bg)"/>
-<rect x=".5" y=".5" width="1119" height="431" rx="23.5" fill="none" stroke="#26364f"/>
-<g font-family="Segoe UI, Inter, Noto Sans, Microsoft YaHei, Arial, sans-serif">
-<text x="560" y="42" text-anchor="middle" font-size="14" font-weight="600" letter-spacing="2.8" fill="#85cfff">WINDOWS COMPUTER USE</text>
-<text x="560" y="108" text-anchor="middle" font-size="52" font-weight="700" letter-spacing="-1.5" fill="#f8fafc">Agent Review Instant</text>
-<text x="560" y="151" text-anchor="middle" font-size="23" fill="#b6c9e5">视觉定位 · Decision 核验 · 连续执行</text>
-<rect x="365.5" y="177" width="116" height="27" rx="7" fill="#1d2d45" stroke="#31445f"/>
-<text x="423.5" y="195" text-anchor="middle" font-size="13" font-weight="600" fill="#dbeafe">Windows x64</text>
-<rect x="489.5" y="177" width="112" height="27" rx="7" fill="#1d2d45" stroke="#31445f"/>
-<text x="545.5" y="195" text-anchor="middle" font-size="13" font-weight="600" fill="#dbeafe">Python 3.11</text>
-<rect x="609.5" y="177" width="61" height="27" rx="7" fill="#1d2d45" stroke="#31445f"/>
-<text x="640" y="195" text-anchor="middle" font-size="13" font-weight="600" fill="#dbeafe">MCP</text>
-<rect x="678.5" y="177" width="76" height="27" rx="7" fill="#1d2d45" stroke="#31445f"/>
-<text x="716.5" y="195" text-anchor="middle" font-size="13" font-weight="600" fill="#dbeafe">v0.1.11</text>
-<rect x="48" y="236" width="192" height="124" rx="14" fill="#18263b" stroke="#30415c"/>
-<text x="62" y="259" font-size="12" fill="#9cb4d5">01</text>
-<g transform="translate(128 256)" fill="none" stroke="#90d1ff" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="m2 7 3 3 5-6M14 7h12M2 19l3 3 5-6M14 19h12"/></g>
-<text x="144" y="316" text-anchor="middle" font-size="23" font-weight="600" fill="#f1f5f9">计划</text>
-<text x="144" y="340" text-anchor="middle" font-size="15" fill="#a9bdd8">主 Agent</text>
-<path d="M244 298h8m-4-4 4 4-4 4" fill="none" stroke="#6d91c0" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>
-<rect x="256" y="236" width="192" height="124" rx="14" fill="#18263b" stroke="#30415c"/>
-<text x="270" y="259" font-size="12" fill="#9cb4d5">02</text>
-<g transform="translate(336 256)" fill="none" stroke="#90d1ff" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M3 10V3h7m12 0h7v7M3 22v7h7m12 0h7v-7"/><circle cx="16" cy="16" r="6"/><circle cx="16" cy="16" r="1"/></g>
-<text x="352" y="316" text-anchor="middle" font-size="23" font-weight="600" fill="#f1f5f9">定位</text>
-<text x="352" y="340" text-anchor="middle" font-size="15" fill="#a9bdd8">视觉模型</text>
-<path d="M452 298h8m-4-4 4 4-4 4" fill="none" stroke="#6d91c0" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>
-<rect x="464" y="236" width="192" height="124" rx="14" fill="url(#accent)" stroke="#638aff"/>
-<text x="478" y="259" font-size="12" fill="#dce7ff">03</text>
-<g transform="translate(544 256)" fill="none" stroke="#ffffff" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M16 2 28 7v9c0 7-6 12-12 15C10 28 4 23 4 16V7Z"/><path d="m10 16 4 4 8-9"/></g>
-<text x="560" y="316" text-anchor="middle" font-size="23" font-weight="600" fill="#f1f5f9">核验</text>
-<text x="560" y="340" text-anchor="middle" font-size="15" fill="#e4edff">Decision</text>
-<path d="M660 298h8m-4-4 4 4-4 4" fill="none" stroke="#6d91c0" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>
-<rect x="672" y="236" width="192" height="124" rx="14" fill="#18263b" stroke="#30415c"/>
-<text x="686" y="259" font-size="12" fill="#9cb4d5">04</text>
-<g transform="translate(752 256)" fill="none" stroke="#90d1ff" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="m7 3 20 14-10 2-5 9Z"/><path d="m17 19 6 10"/></g>
-<text x="768" y="316" text-anchor="middle" font-size="23" font-weight="600" fill="#f1f5f9">执行</text>
-<text x="768" y="340" text-anchor="middle" font-size="15" fill="#a9bdd8">Runtime</text>
-<path d="M868 298h8m-4-4 4 4-4 4" fill="none" stroke="#6d91c0" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>
-<rect x="880" y="236" width="192" height="124" rx="14" fill="#18263b" stroke="#30415c"/>
-<text x="894" y="259" font-size="12" fill="#9cb4d5">05</text>
-<g transform="translate(960 256)" fill="none" stroke="#90d1ff" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><circle cx="16" cy="16" r="13"/><path d="m9 16 5 5 9-10"/></g>
-<text x="976" y="316" text-anchor="middle" font-size="23" font-weight="600" fill="#f1f5f9">确认</text>
-<text x="976" y="340" text-anchor="middle" font-size="15" fill="#a9bdd8">当前结果</text>
-<text x="560" y="399" text-anchor="middle" font-size="17" fill="#a9bdd8">核验通过后继续；未解决的问题交回原主 Agent。</text>
-</g></svg>
+  <title id="title">Agent Review Instant · 学习模式 · v0.1.13</title>
+  <desc id="desc">以记事本为例。Agent 学习放大菜单的操作，在另一份笔记上试运行，之后可跨对话复用。主 Agent 核验缩放比例和正文。</desc>
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="0.95" y2="1">
+      <stop offset="0" stop-color="#142845"/>
+      <stop offset="0.52" stop-color="#0e1b31"/>
+      <stop offset="1" stop-color="#0a1223"/>
+    </linearGradient>
+    <linearGradient id="panel" x1="0" y1="0" x2="0.85" y2="1">
+      <stop offset="0" stop-color="#1c3251"/>
+      <stop offset="1" stop-color="#13253e"/>
+    </linearGradient>
+    <linearGradient id="active" x1="0" y1="0" x2="0.92" y2="1">
+      <stop offset="0" stop-color="#235bdf"/>
+      <stop offset="1" stop-color="#163ca4"/>
+    </linearGradient>
+  </defs>
+  <rect x="1" y="1" width="1118" height="430" rx="24" fill="url(#bg)" stroke="#294565" stroke-width="2"/>
+  <g transform="translate(1 0)">
+    <path d="M0 54H83L117 88H172M0 88H43L79 124H114M0 122H26L62 158H156L188 126H220" fill="none" stroke="#285078" stroke-width="1.5"/>
+    <g fill="#4578ac"><circle cx="172" cy="88" r="3"/><circle cx="114" cy="124" r="3"/><circle cx="220" cy="126" r="3"/></g>
+    <circle cx="79" cy="124" r="4" fill="#62b6fa"/>
+  </g>
+  <g transform="translate(1119 0) scale(-1 1)">
+    <path d="M0 54H83L117 88H172M0 88H43L79 124H114M0 122H26L62 158H156L188 126H220" fill="none" stroke="#285078" stroke-width="1.5"/>
+    <g fill="#4578ac"><circle cx="172" cy="88" r="3"/><circle cx="114" cy="124" r="3"/><circle cx="220" cy="126" r="3"/></g>
+    <circle cx="79" cy="124" r="4" fill="#62b6fa"/>
+  </g>
+  <g font-family="Segoe UI, Arial, Microsoft YaHei, PingFang SC, Noto Sans CJK SC, sans-serif" text-anchor="middle">
+  <g transform="translate(439 42)">
+    <rect x="0" y="-11" width="40" height="22" rx="11" fill="#58e1ca"/><circle cx="29" cy="0" r="7.25" fill="#0b2941"/>
+    <text x="103" y="7" fill="#86e6ff" font-size="21" font-weight="700">学习模式</text>
+    <path d="M166 -9v18" stroke="#487298" stroke-width="1.5"/>
+    <text x="211" y="6" fill="#bdcff0" font-size="18" font-weight="600">v0.1.13</text>
+  </g>
+    <text x="560" y="119" fill="#f5f9ff" font-size="56" font-weight="700">Agent Review Instant</text>
+    <rect x="318" y="146" width="484" height="50" rx="25" fill="#0a172a" stroke="#315276" stroke-width="1.5"/>
+    <g transform="translate(348 153)" fill="none" stroke="#89cafc" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M9 5h18a5 5 0 0 1 5 5v12a5 5 0 0 1-5 5H16l-8 5v-5a5 5 0 0 1-4-5V10a5 5 0 0 1 5-5Z"/><path d="M12 13h12m-12 6h7"/></g>
+    <text x="584" y="178" fill="#e1efff" font-size="22" font-weight="500">“把这份笔记放大一档，别改正文。”</text>
+  <g transform="translate(216 224)">
+    <rect x="-150" y="0" width="300" height="138" rx="17" fill="url(#panel)" stroke="#345379" stroke-width="1.5"/>
+    <text x="-122" y="29" fill="#80a9d5" font-size="15" font-weight="600">01</text>
+    <g transform="translate(-18 15)" fill="none" stroke="#90d5ff" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12V7a2 2 0 0 1 2-2h5m12 0h5a2 2 0 0 1 2 2v5M5 24v5a2 2 0 0 0 2 2h5"/><path d="M12 11l19 9-8 3-3 8Z"/><path d="M23 23l8 8"/></g>
+    <text x="0" y="82" fill="#f3f8ff" font-size="26" font-weight="700">学习</text>
+    <text x="0" y="112" fill="#bed4f0" font-size="18" font-weight="400">记住放大文字的菜单操作</text>
+    <path d="M163 69h18m-6-6 6 6-6 6" fill="none" stroke="#82b6ee" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"/>
+  </g>
+  <g transform="translate(560 224)">
+    <rect x="-150" y="0" width="300" height="138" rx="17" fill="url(#panel)" stroke="#345379" stroke-width="1.5"/>
+    <text x="-122" y="29" fill="#80a9d5" font-size="15" font-weight="600">02</text>
+    <g transform="translate(-18 15)" fill="none" stroke="#90d5ff" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="4" width="32" height="28" rx="5"/><path d="M2 12h32M8 8h1m4 0h1m-1 14 4 4 7-8"/></g>
+    <text x="0" y="82" fill="#f3f8ff" font-size="26" font-weight="700">试运行</text>
+    <text x="0" y="112" fill="#bed4f0" font-size="18" font-weight="400">换一份笔记试一次</text>
+    <path d="M163 69h18m-6-6 6 6-6 6" fill="none" stroke="#82b6ee" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"/>
+  </g>
+  <g transform="translate(904 224)">
+    <rect x="-150" y="0" width="300" height="138" rx="17" fill="url(#active)" stroke="#669bff" stroke-width="1.5"/>
+    <text x="-122" y="29" fill="#b4d6ff" font-size="15" font-weight="600">03</text>
+    <g transform="translate(-18 15)" fill="none" stroke="#ffffff" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M4 15a14 14 0 0 1 24-7l3 4M32 21a14 14 0 0 1-24 7l-3-4"/><path d="M31 4v8h-8M5 32v-8h8"/><path d="M15 13l8 5-8 5Z" fill="#fff" stroke="none"/></g>
+    <text x="0" y="82" fill="#f3f8ff" font-size="26" font-weight="700">复用</text>
+    <text x="0" y="112" fill="#e4efff" font-size="18" font-weight="400">新对话里也能找回步骤</text>
+  </g>
+    <g transform="translate(319 379)" fill="none" stroke="#64e2c6" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M18 3l12 5v9c0 7-6 13-12 16C12 30 6 24 6 17V8Z"/><path d="m12 18 4 4 8-9"/></g>
+    <text x="581" y="404" fill="#cce0f7" font-size="20" font-weight="500">主 Agent 核对缩放比例，确认正文没有改动。</text>
+  </g>
+</svg>

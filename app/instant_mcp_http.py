@@ -2,8 +2,9 @@
 
 One negotiated MCP session owns this daemon's InstantSession. HTTP disconnects
 do not release that owner. DELETE requires verified cleanup or explicit proof
-that this Runtime instance never attempted startup or attached resources. It
-never cancels or replays Runtime input. The SDK
+that this Runtime instance never attempted startup or attached resources.
+On the shared Studio endpoint only, an explicit owner DELETE may first close
+its fully observed, input-free host. It never cancels or replays input. The SDK
 owns JSON-RPC, protocol negotiation, tool dispatch and its session lifecycle.
 """
 
@@ -24,7 +25,7 @@ from mcp_types.version import HANDSHAKE_PROTOCOL_VERSIONS
 from starlette.responses import JSONResponse
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
-from app.instant_mcp import build_server
+from app.instant_mcp import InstantSession, build_server
 
 
 DEFAULT_TOKEN_ENV = "AGENT_GUI_MCP_TOKEN"
@@ -75,9 +76,10 @@ class InstantHttpMcpApp:
     SDK's separate sessionless protocol cannot silently bypass that boundary.
     """
 
-    def __init__(self, native_app: ASGIApp, session: Any, token_digest: bytes) -> None:
+    def __init__(self, native_app: ASGIApp, session: Any, token_digest: bytes, *, observations=None) -> None:
         self._native_app = native_app
         self._session = session
+        self._observations = observations
         self._token_digest = token_digest
         self._admission = anyio.Lock()
         self._owner: str | None = None
@@ -321,6 +323,9 @@ class InstantHttpMcpApp:
                         "schema": "instant_http_owner_release.v1", "state": "never_started_instance"})
                 cleaned = (status.get("host_alive") is False and status.get("pending_ids") == []
                            and (status.get("cleanup_verified") is True or cold_instance))
+                if self._observations is not None and (self._observations.close_request is not None
+                        or status.get("phase") == "ready" and status.get("host_alive") is True and status.get("pending_ids") == []):
+                    cleaned = await anyio.to_thread.run_sync(self._observations.finish_readonly)
             except Exception:
                 cleaned = False
             if not cleaned:
@@ -332,6 +337,8 @@ class InstantHttpMcpApp:
                     async with self._admission:
                         self._owner = None
                         self._protocol_version = None
+                        if self._observations is not None:
+                            self._observations.reset()
                 await send(message)
 
             await self._native_app(scope, receive, released_send)
@@ -344,7 +351,11 @@ class InstantHttpMcpApp:
 def create_instant_http_app(session: Any, *, token_env: str = DEFAULT_TOKEN_ENV, learning_studio=None) -> InstantHttpMcpApp:
     """Build native HTTP MCP with environment-only authentication and one owner."""
     digest = load_token_digest(token_env)
-    server = build_server(session)
+    observations = None
+    if learning_studio is not None and type(session) is InstantSession:
+        from app.core.instant_readonly_cleanup import SharedObservationSession
+        observations = SharedObservationSession(session)
+    server = build_server(observations or session)
     if learning_studio is not None:
         from app.function_memory.teaching_mcp import register_teaching_tool
         register_teaching_tool(server, learning_studio)
@@ -355,5 +366,5 @@ def create_instant_http_app(session: Any, *, token_env: str = DEFAULT_TOKEN_ENV,
             enable_dns_rebinding_protection=True,
             allowed_hosts=["127.0.0.1", "127.0.0.1:*"], allowed_origins=[]),
     )
-    return InstantHttpMcpApp(native_app, session, digest)
+    return InstantHttpMcpApp(native_app, session, digest, observations=observations)
 

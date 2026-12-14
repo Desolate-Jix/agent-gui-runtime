@@ -38,13 +38,71 @@ def test_installed_entry_reuses_shared_service_and_does_not_authorize_input(tmp_
     from scripts import start_learning_preview
     monkeypatch.setattr(launcher, "default_data_root", lambda: tmp_path / "persistent")
     calls = []
-    monkeypatch.setattr(start_learning_preview, "main", lambda args: calls.append(args))
+    monkeypatch.setattr(start_learning_preview, "main",
+                        lambda args, **options: calls.append((args, options)))
     launcher.main(arguments)
     expected = list(arguments)
     if not any(a.startswith("--data-root") for a in arguments):
         expected += ["--data-root", str(tmp_path / "persistent")]
-    assert calls == [expected]
-    assert "--allow-local-input" not in calls[0]
+    assert calls == [(expected, {"require_button_ocr": True})]
+    assert "--allow-local-input" not in calls[0][0]
+
+
+@pytest.mark.parametrize("config", [".component-install.json", "mcp-config.local.toml", "mcp-config.local.json"])
+def test_launch_warns_about_separate_roots_without_following_or_reading_other_configuration(
+        tmp_path, monkeypatch, capsys, config):
+    from scripts import start_learning_preview
+
+    monkeypatch.setattr(launcher, "ROOT", tmp_path)
+    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path))
+    preview = tmp_path / "AgentGuiRuntime/FunctionLearningPreview/data"
+    (preview / "memory-library").mkdir(parents=True)
+    current = tmp_path / "AgentGUIRuntime/data"
+    path = tmp_path / config
+    path.write_bytes(b'operator-edited contents')
+    calls = []
+    monkeypatch.setattr(start_learning_preview, "main", lambda args, **options: calls.append(args))
+    original = Path.open
+
+    def no_config_read(file, *args, **kwargs):
+        assert file != path
+        return original(file, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "open", no_config_read)
+    launcher.main([])
+    notice = capsys.readouterr().out
+    assert calls[-1] == ["--data-root", str(preview.resolve())]
+    assert "--data-dir" in notice and "-DataRoot" in notice
+    if config == ".component-install.json":
+        assert str(current) in notice
+    for args in (["--check"], ["--show-paths"], ["--data-root", str(current)]):
+        launcher.main(args)
+        assert not capsys.readouterr().out
+    assert calls[-1] == ["--data-root", str(current)]
+    assert not current.exists() and not list((preview / "memory-library").iterdir())
+
+
+@pytest.mark.parametrize("missing", ["onnxruntime", "rapidocr_onnxruntime"])
+def test_installed_check_requires_button_ocr_without_changing_preview(tmp_path, monkeypatch, capsys, missing):
+    from types import SimpleNamespace
+    from scripts import start_learning_preview
+
+    def load(name):
+        if name == missing:
+            raise ImportError(name)
+        return SimpleNamespace(InferenceSession=object(), RapidOCR=object())
+
+    monkeypatch.setattr(start_learning_preview.importlib, "import_module", load)
+    monkeypatch.setenv("AGENT_GUI_PYTHON", sys.executable)
+    arguments = ["--data-root", str(tmp_path / "data"), "--check"]
+    start_learning_preview.main(arguments)
+    assert json.loads(capsys.readouterr().out)["dependencies_available"]
+    with pytest.raises(SystemExit) as error:
+        launcher.main(arguments)
+    assert error.value.code == 3
+    output = capsys.readouterr()
+    assert not output.out and missing in output.err and "AGENT_GUI_PYTHON" in output.err
+    assert not (tmp_path / "data").exists()
 
 
 @pytest.mark.skipif(os.name != "nt", reason="Windows PowerShell launch contract")

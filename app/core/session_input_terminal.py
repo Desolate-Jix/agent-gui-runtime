@@ -233,6 +233,48 @@ def _continued_grounding_action(worker, command, receipt):
     return matched[0][0], matched[0][1]["action_executed"]
 
 
+def _verify_rejected_continue(values, command, response, original):
+    """A late resume can fail before claim_execution after a non-target result."""
+    from app.vision.agent_command_contract import AgentCommandContinue
+    from app.vision.grounding_contract import validate_grounding_result
+
+    reference = AgentCommandContinue.model_validate(command["request"])
+    eid, gid = reference.command_id, reference.grounding_request_id
+    accepted = values["responses/" + eid + ".json"]
+    worker = values.get("agent-commands/" + eid + ".json")
+    grounding = values.get("grounding/" + gid + ".json")
+    _require(set(command) == {"kind", "request"} and response.get("status") == "failed"
+             and response.get("error_type") == "AgentCommandError"
+             and response.get("automatic_retry_allowed") is False
+             and all(response.get(key) is None for key in ("result", "observation", "action_executed", "input_attempted"))
+             and original["terminal_status"] == "failed" and original["action_executed"] is False
+             and accepted.get("status") == "returned" and accepted["result"]["status"] == "running"
+             and isinstance(worker, dict), "control_binding")
+    # input_result has already validated the original worker and its acceptance.
+    for snapshot in (accepted["result"], worker):
+        _require(snapshot.get("action_executed") is False and snapshot.get("dispatch_in_progress") is False
+                 and snapshot.get("dispatch_attempts") == [] and snapshot["last_execution"] is None
+                 and snapshot["result"] is None and snapshot["progress"] is None
+                 and snapshot.get("automatic_retry_allowed") is False, "control_binding")
+    handoffs = worker.get("recognition_handoffs")
+    _require(isinstance(handoffs, list) and len(handoffs) == 1 and isinstance(handoffs[0], dict)
+             and handoffs[0].get("request_id") == gid and worker.get("pending_grounding") is None
+             and isinstance(grounding, dict) and grounding.get("contract_version") == "grounding_handoff.v1"
+             and grounding.get("request_id") == gid and grounding.get("phase") == "cancelled"
+             and grounding.get("input_dispatched") is False and isinstance(grounding.get("result"), dict)
+             and not {"execution_id", "execution_result", "input_attempted"}.intersection(grounding), "control_binding")
+    capture = grounding["capture"]
+    _require(worker.get("observation") == {"status": "captured", "capture": capture}
+             and handoffs[0]["capture_id"] == capture["capture_id"]
+             and handoffs[0]["source"] == grounding["configuration"]["source"]
+             and handoffs[0]["wait"]["status"] == "failure", "control_binding")
+    size = capture["image_size"]
+    result = validate_grounding_result(grounding["result"], request_id=gid,
+        capture_id=capture["capture_id"], image_size=(size["width"], size["height"]))
+    _require(result.status in {"absent", "ambiguous", "unsupported", "error"} and worker.get("error") == {
+        "code": "request_" + result.status, "type": "_Cancelled"}, "control_binding")
+
+
 def inspect_session_input_terminal(session_dir, library_root, *, admission_record_path=None, current_workflow_control=None):
     root = Path(session_dir).resolve()
     _require(Path(library_root).resolve() == root.parent / "memory-library", "library_binding")
@@ -281,6 +323,11 @@ def inspect_session_input_terminal(session_dir, library_root, *, admission_recor
             if kind == "task_plan":
                 # 控制响应可早于原输入终态；统一在冻结来源和运行器闭合后结算。
                 return None
+            if result.get("reason") == "cancelled_before_submission":
+                from .task_plan_input_terminal import verify_unsubmitted_cancel
+                verify_unsubmitted_cancel(values, eid, command, response)
+                results[eid] = {"kind": kind, "terminal_status": "not_dispatched", "action_executed": False}
+                return results[eid]
             if kind == "function_recording":
                 from app.function_memory.recording_runtime import validate_recording_request
                 _require(set(command) == {"kind", "request"}, "recording_control_invalid")
@@ -372,6 +419,14 @@ def inspect_session_input_terminal(session_dir, library_root, *, admission_recor
                                  "control_binding")
                     results[eid] = {"kind": kind, "terminal_status": "unknown_command_readonly",
                                     "action_executed": None, "referenced_command_id": reference.command_id}
+                    return results[eid]
+                if kind == "agent_command_continue" and response.get("error") == "command_not_awaiting_grounding":
+                    _require(isinstance(original, str) and original != eid and original in commands
+                             and commands[original].get("kind") == "step"
+                             and commands[original].get("operation") == "execute_recognition_plan", "control_binding")
+                    _verify_rejected_continue(values, command, response, input_result(original))
+                    results[eid] = {"kind": kind, "terminal_status": "not_dispatched",
+                                    "action_executed": False, "referenced_command_id": original}
                     return results[eid]
                 _require(isinstance(original, str) and original != eid and original in commands
                          and commands[original].get("kind") not in _CONTROLS

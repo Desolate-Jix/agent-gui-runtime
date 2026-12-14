@@ -161,7 +161,8 @@ def test_agent_proxy_prepares_target_through_real_common_entry(timed_scene, memo
     co, state, _, _ = timed_scene
     monkeypatch.setattr(direct, "_local_operator_step_scope", _local_operator_step_scope)
     manager = SimpleNamespace(coordinator=co, _condition=Condition(), _update=lambda *args, **kwargs: None)
-    job = SimpleNamespace(manager=manager, learning_context=None, cancelled=False, workflow_bindings=None)
+    job = SimpleNamespace(manager=manager, command_id="memory-prepare-test", learning_context=None,
+                          cancelled=False, workflow_bindings=None)
     # 真实解析器拒绝缺失库；在此之前仍须完成单次身份绑定准备，且不能死锁。
     with pytest.raises(ValueError, match="memory_library_unavailable"):
         _CoordinatorProxy(job).execute_local_step(target_window_handle=321, target_process_id=12,

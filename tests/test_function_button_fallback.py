@@ -89,6 +89,24 @@ def button_scene(tmp_path, request, monkeypatch):
         "target_box": target_box, "anchor_box": anchor_box}
 
 
+def test_same_size_hover_keeps_ocr_failure_and_image_score_without_click(button_scene, monkeypatch):
+    scene = button_scene
+    hover = scene["target"] + 7
+    pixels = scene["pixels"](target_patch=hover)
+    def unavailable(*args):
+        raise ImportError("backend not installed")
+    monkeypatch.setattr("app.learning_memory.button_text._read_rows", unavailable)
+    result, _ = scene["resolve"](pixels)
+    assert result["status"] == "miss" and result["candidate"] is None
+    detail, = result["evidence"]["matcher_diagnostics"]
+    assert detail["text_reason"] == "local_ocr_failed"
+    assert detail["role"] == "context_anchor" and detail["image_match_score"] > .99
+    assert "backend not installed" not in str(detail)
+    # The normal path still accepts these exact unchanged source pixels without OCR.
+    exact, _ = scene["resolve"](scene["pixels"]())
+    assert exact["status"] == "matched" and exact["context_verified"]
+
+
 @pytest.mark.parametrize("offset", [170, 300])
 def test_receipt_authored_same_row_buttons_relocate_beyond_original_radius(button_scene, offset, monkeypatch):
     reads = []

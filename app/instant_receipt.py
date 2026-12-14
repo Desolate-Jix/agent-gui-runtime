@@ -2,6 +2,28 @@
 from copy import deepcopy
 
 
+def _compact_plan(plan):
+    # These replay indexes grow with every step. The current wait, review
+    # packet, caller_controls, evidence references and history remain intact.
+    if (not isinstance(plan, dict) or plan.get("schema") != "task_plan_trial.v1"
+            or plan.get("source_kind") != "caller_plan"):
+        return plan
+    journals = ("prepare_requests", "verification_requests", "verification_results")
+    if not any(key in plan for key in journals):
+        return plan
+    return {key: value for key, value in plan.items() if key not in journals}
+
+
+def compact_session_status(status):
+    """Project only at the MCP boundary. Keep the durable report and internal status intact."""
+    original = status.get("task_plan_run")
+    plan = _compact_plan(original)
+    if plan is original:
+        return status
+    return {**status, "task_plan_run": plan,
+            "full_status": {"tool": "instant_status", "arguments": {"detail": "full"}}}
+
+
 def _pre_action_packet(packet):
     if not isinstance(packet, dict) or packet.get('schema') != 'pre_action_review_packet.v1':
         return None
@@ -64,7 +86,7 @@ def compact_receipt(receipt, *, full_receipt_path=None):
         "observation_status", "started_at", "finished_at", "command_wall_ms", "error", "error_type",
         "diagnostics", "desktop_context", "agent_review", "decision_judgment", "decision_validation", "next", "accepted", "action_executed",
         "wait_expired", "command_cancelled", "partial_execution", "next_action", "learning_recording", "learning_recording_error", "learning_binding", "learning_control",
-        "function_learning_enabled", "automatic_learning")
+        "function_learning_enabled", "automatic_learning", "function_discovery")
     value = {key: deepcopy(receipt[key]) for key in keys if key in receipt}
     pre_action = _pre_action_packet(result.get('review_packet') or result.get('pending_pre_action_review')
         or (result.get('pre_action_review') or {}).get('packet'))
@@ -132,9 +154,10 @@ def compact_receipt(receipt, *, full_receipt_path=None):
         if pre_action is not None:
             value['result'] = {key: deepcopy(result[key]) for key in ('run_id', 'status', 'runner_state',
                 'wait_reason', 'wait', 'pending', 'allowed_controls', 'review_required', 'review_scope',
-                'invocation_contract', 'function_outcome', 'automatic_learning') if key in result}
+                'invocation_contract', 'function_outcome', 'automatic_learning',
+                'function_invocation', 'function_activation', 'current_task', 'business_verification') if key in result}
         elif result:
-            value["result"] = deepcopy(result)
+            value["result"] = deepcopy(_compact_plan(result))
     assessment = result.get("action_assessment", action.get("action_assessment"))
     if isinstance(assessment, dict):
         value["action_assessment"] = {key: deepcopy(assessment[key]) for key in

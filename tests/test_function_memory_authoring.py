@@ -7,6 +7,7 @@ import numpy as np
 from PIL import Image
 import pytest
 
+from app.core.artifact_paths import artifact_io_path, read_artifact_bytes
 from app.core.json_snapshot import read_json_snapshot, write_json_snapshot
 from app.function_memory.authoring import propose_step
 from app.function_memory.catalog import FunctionMemoryCatalog
@@ -85,7 +86,9 @@ def test_input_sequence_keeps_literal_private_input_in_original_receipt_only(ori
     assert candidate["parameters"] == {"text": {"type": "string", "required": True}}
     assert candidate["step"]["action"]["text"] == {"source": "input", "name": "text"}
     assert "PRIVATE-123" not in json.dumps(candidate)
-    assert all("PRIVATE-123" not in path.read_text(encoding="utf-8") for path in root.rglob("*.json"))
+    revisions = list(artifact_io_path(root).rglob("*.json"))
+    assert revisions
+    assert all(b"PRIVATE-123" not in read_artifact_bytes(path) for path in revisions)
 
 
 def test_async_original_terminal_is_imported_without_replaying_input(original):

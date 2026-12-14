@@ -1,4 +1,4 @@
-# 依赖和下载缓存留在解压目录所在磁盘，模型不随程序复制。
+# Keep dependencies and caches on the installation drive. Model files stay separate.
 [CmdletBinding(SupportsShouldProcess = $true)]
 param(
     [string]$ModelDirectory,
@@ -53,7 +53,7 @@ try {
                 if ($LASTEXITCODE -ne 0) { throw 'Python installation failed.' }
             }
             if ($agentSource) {
-                # 使用独立环境，不改写用户已有的本地模型环境。
+                # Leave the existing local model environment untouched.
                 if (-not (Test-Path -LiteralPath $environmentPath)) {
                     & uv venv --python $selectedPythonVersion $environmentPath
                     if ($LASTEXITCODE -ne 0) { throw 'Agent environment creation failed.' }
@@ -77,6 +77,17 @@ try {
         if (-not (Test-Path -LiteralPath $hf -PathType Leaf)) { throw 'hf.exe not found; complete dependency installation first.' }
         & $hf download inclusionAI/VISTA-4B --local-dir $ModelDirectory --include '*.json' --include '*.safetensors' --include '*.jinja'
         if ($LASTEXITCODE -ne 0) { throw 'Model download incomplete; configuration was not generated.' }
+    }
+    # The installed execution shortcut repeats setup with a fixed default
+    # directory, even when the operator already configured a different one.
+    if (-not $SkipConfiguration -and $RecognitionSource -eq 'agent_current' -and $env:LOCALAPPDATA -and
+        (Test-Path -LiteralPath (Join-Path $root '.component-install.json') -PathType Leaf) -and
+        (Test-Path -LiteralPath (Join-Path $PSScriptRoot 'start_function_learning.py') -PathType Leaf) -and
+        $DataDirectory -eq (Join-Path $env:LOCALAPPDATA 'AgentGUIRuntime\data') -and
+        ((Test-Path -LiteralPath (Join-Path $root 'mcp-config.local.json')) -or
+         (Test-Path -LiteralPath (Join-Path $root 'mcp-config.local.toml')))) {
+        Write-Host 'Kept existing MCP configuration. Use .\scripts\setup_function_learning.ps1 -DataRoot "<Agent --data-dir>" for the same library. Run .\scripts\configure_instant.ps1 explicitly to regenerate the connection.'
+        $SkipConfiguration = $true
     }
     if (-not $SkipConfiguration) {
         $configuration = @{RecognitionSource = $RecognitionSource; DataDirectory = $DataDirectory; Python = $python}

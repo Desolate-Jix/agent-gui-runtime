@@ -18,6 +18,7 @@ IMPORT_DISTRIBUTIONS = {
     "win32gui": "pywin32", "win32con": "pywin32",
     "win32clipboard": "pywin32", "win32process": "pywin32",
     "cv2": "opencv-python", "numpy": "numpy",
+    "rapidocr_onnxruntime": "rapidocr-onnxruntime",
 }
 RUNTIME_PATHS = (
     "scripts/start_instant_mcp.py", "scripts/run_local_step_session.py",
@@ -29,8 +30,9 @@ RUNTIME_PATHS = (
     "app/core/window_manager.py", "app/core/input_controller.py",
     "app/core/process_sampler.py", "app/agent_link/host.py",
     "app/learning_memory/image_verification.py",
+    "app/core/ocr_service.py",
 )
-OPTIONAL = {"rapidocr", "rapidocr-onnxruntime", "paddlepaddle", "torch",
+OPTIONAL = {"rapidocr", "paddlepaddle", "torch",
             "torchvision", "transformers", "accelerate", "safetensors",
             "omegaconf", "pyyaml", "pyside6"}
 
@@ -54,9 +56,34 @@ def test_runtime_external_imports_have_declared_distributions():
             elif isinstance(node, ast.ImportFrom) and node.level == 0 and node.module:
                 imported.add(node.module.partition(".")[0])
     required = {IMPORT_DISTRIBUTIONS[name] for name in imported & IMPORT_DISTRIBUTIONS.keys()}
-    assert required == set(declared)
+    # The native dependency supplies DLLs for ONNX Runtime on fresh Windows.
+    assert required | {"msvc-runtime"} == set(declared)
+    assert str(declared["msvc-runtime"].marker) == 'sys_platform == "win32"'
     assert not set(declared) & OPTIONAL
     assert all(str(value.specifier).startswith("==") for value in declared.values())
+
+
+def test_button_ocr_dependencies_are_pinned_for_both_windows_installers():
+    import re
+    from packaging.markers import default_environment
+    lock = MANIFEST.with_name("agent-runtime-api-win.lock.txt").read_text(encoding="utf-8")
+    rows = [line for line in lock.replace("\\\n", " ").splitlines() if line and not line.startswith("#")]
+    for version in ("3.11", "3.12"):
+        env = {**default_environment(), "python_version": version, "sys_platform": "win32"}
+        pins = {}
+        for line in rows:
+            req = Requirement(line.partition("--hash=")[0].strip())
+            if req.marker and not req.marker.evaluate(env):
+                continue
+            assert req.name not in pins and str(req.specifier).startswith("==")
+            assert re.search(r"--hash=sha256:[0-9a-f]{64}\b", line)
+            pins[req.name] = req.specifier
+        assert pins["rapidocr-onnxruntime"] == _requirements()["rapidocr-onnxruntime"].specifier
+        assert pins["msvc-runtime"] == _requirements()["msvc-runtime"].specifier
+        assert {"numpy", "pillow", "opencv-python", "pyclipper", "shapely", "pyyaml", "tqdm", "six",
+                "onnxruntime", "flatbuffers", "packaging", "protobuf", "colorama"} <= pins.keys()
+        if version == "3.11":
+            assert {"sympy", "mpmath"} <= pins.keys()
 
 
 def test_agent_import_boundary_without_local_models_or_qt():

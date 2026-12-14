@@ -234,6 +234,76 @@ def test_inline_input_values_are_parameterized_and_the_next_normal_start_uses_fr
     assert final["automatic_learning"]["status"] == "trial_passed_enabled"
 
 
+@pytest.mark.parametrize("inline", [False, True])
+@pytest.mark.parametrize("field", ["goal", "decision_condition"])
+def test_automatic_learning_does_not_persist_current_values_inside_fixed_semantics(
+        tmp_path, monkeypatch, inline, field):
+    from app.function_memory import automatic
+    decision = OfflineAssessment(disposition="continue")
+    scene = _scene(tmp_path, monkeypatch, decision=decision)
+    plan = _plan(with_input=True, semantic=field == "decision_condition")
+    private = "PRIVATE-CURRENT-RECORD-731"
+    if inline:
+        plan["inputs"] = {}
+        plan["steps"][0]["action"]["text"] = private
+    else:
+        plan["inputs"]["query"] = private
+    if field == "goal":
+        plan["goal"] = "The requested record " + private + " is visible."
+    else:
+        rule = {"kind": "agent_judgment", "decision_condition": "The detail belongs to " + private + "."}
+        for step in plan["steps"]:
+            step["verification"] = deepcopy(rule)
+        plan["completion"]["verification"] = deepcopy(rule)
+    suggestions = []
+    original_suggest = automatic.suggest_runtime_click
+    def tracked_suggest(*args, **kwargs):
+        suggestions.append(args)
+        return original_suggest(*args, **kwargs)
+    monkeypatch.setattr(automatic, "suggest_runtime_click", tracked_suggest)
+    _start(scene, plan, "private-semantics-start")
+    final, originals = _finish(scene, native=field != "decision_condition")
+    assert final["status"] == final["runner_state"] == "completed"
+    assert final["automatic_learning"]["status"] == "learning_incomplete"
+    assert final["automatic_learning"]["reason"] == "automatic_learning_task_values_in_fixed_semantics"
+    assert suggestions == []
+    assert FunctionMemoryCatalog(scene.root / "function-memory").list() == []
+    immutable = {path: path.read_bytes() for original in originals for path in (
+        original.before, original.after, scene.session / "responses" / (original.command_id + ".json"))}
+    assert _start(scene, plan, "private-semantics-start")["status"] == "completed"
+    assert len(list(scene.session.glob("commands/*.json"))) == len(plan["steps"])
+    assert all(path.read_bytes() == raw for path, raw in immutable.items())
+
+
+def test_automatic_learning_keeps_input_bound_condition_placeholders_for_fresh_task_values(tmp_path, monkeypatch):
+    from app.judgment.condition_templates import make_record_id_template
+    decision = OfflineAssessment(disposition="continue")
+    scene = _scene(tmp_path, monkeypatch, decision=decision)
+    plan = _plan(with_input=True, semantic=True)
+    # This equals template syntax and parameter metadata, never literal prose.
+    plan["inputs"]["query"] = "record_id"
+    rule = {"kind": "agent_judgment", "condition_binding": {"schema": "condition_binding.v1",
+        "template": make_record_id_template(), "typed_parameters": {
+            "record_id": {"source": "input", "name": "query"}}}}
+    for step in plan["steps"]:
+        step["verification"] = deepcopy(rule)
+    plan["completion"]["verification"] = deepcopy(rule)
+    _start(scene, plan, "template-learning-start")
+    final, _ = _finish(scene, native=False)
+    assert final["automatic_learning"]["status"] == "saved_for_trial"
+    entry = FunctionMemoryCatalog(scene.root / "function-memory").get(final["automatic_learning"]["memory_id"])
+    assert entry["definition"]["parameters"] == {"query": {"type": "string", "required": True}}
+    assert entry["definition"]["plan"]["steps"][-1]["verification"] == rule
+    scene.reopen()
+    plan["inputs"]["query"] = "CURRENT-SECOND-RECORD"
+    started = _start(scene, plan, "template-fresh-trial")
+    assert started["automatic_learning"]["mode"] == "trial"
+    final, _ = _finish(scene, native=False)
+    assert final["automatic_learning"]["status"] == "trial_passed_enabled"
+    assert "CURRENT-SECOND-RECORD" in decision.calls[-1]["condition"]
+    assert '"record_id"' not in decision.calls[-1]["condition"]
+
+
 def test_restart_with_original_pending_start_id_consumes_the_same_receipt_once(tmp_path, monkeypatch):
     scene = _scene(tmp_path, monkeypatch)
     plan = _plan()

@@ -60,18 +60,28 @@ def validate_prepared_context(value):
 
 def bind_prepared_context(contract, prepared_context):
     """Bind explicit, current declarations without inferred/default readiness."""
-    if prepared_context is None:
-        raise ValueError("function_memory_prepared_context_required")
-    context = validate_prepared_context(prepared_context)
     preparation = contract["preparation"]
+    required = {name for name, spec in preparation.items() if spec["required"]}
+    if prepared_context is None:
+        if required:
+            error = ValueError("function_memory_prepared_context_required")
+            error.missing_fields = sorted(required)
+            raise error
+        prepared_context = {}
+    context = validate_prepared_context(prepared_context)
     if set(context) - set(preparation):
-        raise ValueError("function_memory_prepared_context_unknown")
-    for name, spec in preparation.items():
-        if name not in context:
-            if spec["required"]:
-                raise ValueError("function_memory_prepared_context_missing")
-        elif type(context[name]) is not _TYPES[spec["type"]]:
-            raise ValueError("function_memory_prepared_context_type_invalid")
+        error = ValueError("function_memory_prepared_context_unknown")
+        error.unknown_fields = sorted(set(context) - set(preparation))
+        raise error
+    if required - set(context):
+        error = ValueError("function_memory_prepared_context_missing")
+        error.missing_fields = sorted(required - set(context))
+        raise error
+    invalid = [name for name in context if type(context[name]) is not _TYPES[preparation[name]["type"]]]
+    if invalid:
+        error = ValueError("function_memory_prepared_context_type_invalid")
+        error.invalid_fields = sorted(invalid)
+        raise error
     return context
 
 
@@ -102,7 +112,11 @@ def validate_invocation_contract(value, *, require_prepared=False):
         raise ValueError("function_memory_invocation_contract_invalid")
     contract = validate_function_contract({key: value[key] for key in _CONTRACT_FIELDS})
     context = value["prepared_context"]
-    if context is not None or require_prepared:
+    # Omission is normalized during compilation only. The stored invocation
+    # must have the explicit object that was bound to its original plan.
+    if context is None and require_prepared:
+        raise ValueError("function_memory_prepared_context_required")
+    if context is not None:
         context = bind_prepared_context(contract, context)
     return {"schema_version": value["schema_version"], **contract,
             "prepared_context": context, "preparation_verified": False}

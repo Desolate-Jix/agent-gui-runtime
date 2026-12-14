@@ -53,7 +53,7 @@ def validate_native_identity_fact(
     expected_process_id: int | None = None,
     expected_executable_path: str | None = None,
 ) -> dict[str, object] | None:
-    if not isinstance(fact, Mapping) or set(fact) != {
+    if not isinstance(fact, Mapping) or set(fact) - {"packaged_application"} != {
         "contract_version",
         "provider",
         "status",
@@ -86,6 +86,14 @@ def validate_native_identity_fact(
         return None
     if expected_executable_path is not None and executable_path != expected_executable_path:
         return None
+    packaged = None
+    if "packaged_application" in fact:
+        from .packaged_application_identity import shared_application_host, validate_package_fact
+        if not shared_application_host(executable_path):
+            return None
+        packaged = validate_package_fact(fact["packaged_application"])
+        if packaged is None:
+            return None
     return {
         "contract_version": NATIVE_IDENTITY_CONTRACT_VERSION,
         "provider": NATIVE_IDENTITY_PROVIDER,
@@ -94,6 +102,7 @@ def validate_native_identity_fact(
         "process_id": int(fact["process_id"]),
         "process_create_time": float(fact["process_create_time"]),
         "executable_path": executable_path,
+        **({"packaged_application": packaged} if packaged is not None else {}),
     }
 
 
@@ -133,6 +142,8 @@ class WindowsNativeIdentityReader:
                 raise ValueError("native process executable path is not absolute")
             if not isinstance(created, (int, float)) or isinstance(created, bool) or not math.isfinite(float(created)) or float(created) <= 0:
                 raise ValueError("native process create time is invalid")
+            from .packaged_application_identity import read_window_package, shared_application_host
+            packaged = read_window_package(handle, process_id) if shared_application_host(executable_path) else None
             stage = "binding_recheck"
             after = self._window_manager.get_bound_window()
             if _bound_process_id(after, handle) != process_id:
@@ -157,6 +168,7 @@ class WindowsNativeIdentityReader:
             "process_id": process_id,
             "process_create_time": float(created),
             "executable_path": executable_path,
+            **({"packaged_application": packaged} if packaged is not None else {}),
         }
 
 

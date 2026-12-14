@@ -105,7 +105,9 @@ def _frame(observation, event):
     if sha256(raw).hexdigest() != digest or actual_size != size:
         raise ValueError("target_proposal_image_digest_mismatch")
     app = frame.get("application")
-    if (not isinstance(app, dict) or set(app) not in ({"executable_name"}, {"executable_name", "window_class"})
+    from app.agent.packaged_application_identity import APPLICATION_FIELDS, PACKAGE_FIELDS, package_scope
+    if (not isinstance(app, dict) or "executable_name" not in app or set(app) - APPLICATION_FIELDS
+            or PACKAGE_FIELDS.intersection(app) and package_scope(app) is None
             or not isinstance(app.get("executable_name"), str) or not app["executable_name"].strip()):
         raise ValueError("target_proposal_application_invalid")
     return frame
