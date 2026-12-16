@@ -127,11 +127,11 @@
     {
       "tag": "amadeus-extension-v0.0.8",
       "published_at": "2026-10-28T01:17:32Z",
-      "downloads": 26,
+      "downloads": 27,
       "components": {
         "installer": 0,
         "update": 0,
-        "extension": 26
+        "extension": 27
       }
     },
     {
