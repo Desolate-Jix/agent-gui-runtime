@@ -35,7 +35,7 @@ def verify_release_identity(target, expected_version):
 
 def run(*arguments, env=None):
     result = subprocess.run([str(value) for value in arguments], capture_output=True, text=True,
-        encoding="utf-8", errors="replace", timeout=180, env=env,
+        encoding="utf-8", errors="replace", timeout=600 if "--check-uninstall" in arguments else 180, env=env,
         creationflags=subprocess.CREATE_NO_WINDOW)
     if result.returncode:
         raise RuntimeError("Validation child failed: "+str(arguments[0])+"\n"+result.stderr[-4000:]+result.stdout[-1000:])

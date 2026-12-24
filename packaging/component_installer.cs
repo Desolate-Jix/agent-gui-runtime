@@ -20,6 +20,10 @@ using Microsoft.Win32;
 internal static class ComponentInstaller {
     const string Marker = ".component-install.json";
     const string TestMarker = ".component-installer-test.json";
+    // Check mode runs the full uninstall in a child. Software-emulated Windows
+    // may take minutes to verify the installed files before the worker exits.
+    const int CheckUninstallWorkerMs = 300000;
+    const int CheckCleanupHelperMs = 60000;
     static readonly JavaScriptSerializer Json = new JavaScriptSerializer { MaxJsonLength = int.MaxValue };
     static readonly string Sid = WindowsIdentity.GetCurrent().User.Value;
     static string Self { get { return Assembly.GetExecutingAssembly().Location; } }
@@ -574,7 +578,7 @@ internal static class ComponentInstaller {
     static void WaitCleanup(CleanupInfo info) {
         ValidateWorkerPath(info.worker_path);NoReparse(info.error_path);
         if(!Same(info.helper_path,PowerShellPath) || info.error_path!=info.worker_path+".cleanup-error.txt") Fail("Cleanup helper evidence changed");
-        int? code=WaitOriginalProcess(info.helper_pid,info.helper_start_ticks,info.helper_path,15000);
+        int? code=WaitOriginalProcess(info.helper_pid,info.helper_start_ticks,info.helper_path,CheckCleanupHelperMs);
         if(code.HasValue && code.Value!=0) Fail("Cleanup helper failed; inspect "+info.error_path);
         if(File.Exists(info.error_path)) Fail("Cleanup failed; inspect preserved evidence: "+info.error_path);
         if(File.Exists(info.worker_path)) Fail("Cleanup incomplete; temporary worker remains: "+info.worker_path);
@@ -585,7 +589,7 @@ internal static class ComponentInstaller {
             var start=new ProcessStartInfo(temp,"--check-uninstall-worker \""+supplied+"\"") {UseShellExecute=false,CreateNoWindow=true,WindowStyle=ProcessWindowStyle.Hidden,RedirectStandardOutput=true,RedirectStandardError=true,StandardOutputEncoding=new UTF8Encoding(false),StandardErrorEncoding=new UTF8Encoding(false)};
             using(var worker=Process.Start(start)) {
                 var outputTask=worker.StandardOutput.ReadToEndAsync();var errorsTask=worker.StandardError.ReadToEndAsync();
-                if(!worker.WaitForExit(15000)) Fail("Check uninstall worker timed out; preserved path: "+temp);
+                if(!worker.WaitForExit(CheckUninstallWorkerMs)) Fail("Check uninstall worker timed out; preserved path: "+temp);
                 string output=outputTask.GetAwaiter().GetResult(),errors=errorsTask.GetAwaiter().GetResult();
                 if(string.IsNullOrWhiteSpace(output)) Fail("Check uninstall worker produced no cleanup evidence: "+errors+"; preserved path: "+temp);
                 var info=Json.Deserialize<CleanupInfo>(output);WaitCleanup(info);
