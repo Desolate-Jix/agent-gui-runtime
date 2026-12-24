@@ -197,7 +197,7 @@ Models can occasionally accept a wrong target. A first check that passes skips s
 <!-- DOWNLOAD-STATS:START -->
 ![Cumulative downloads by release date](docs/assets/downloads/download-trend.en.svg)
 
-Each release's current downloads, accumulated by release date as of 2026-12-23; refreshed daily. Includes installers, updates, extensions and repeat downloads. [Per-release data](docs/data/downloads-by-release.json).
+Each release's current downloads, accumulated by release date as of 2026-12-24; refreshed daily. Includes installers, updates, extensions and repeat downloads. [Per-release data](docs/data/downloads-by-release.json).
 <!-- DOWNLOAD-STATS:END -->
 
 ## Documentation
