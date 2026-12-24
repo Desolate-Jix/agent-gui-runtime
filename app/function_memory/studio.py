@@ -18,7 +18,8 @@ from .image_editor import read_step_edit_context, propose_step_edit
 from .result_review import apply_result_instruction
 from .service import FunctionMemoryService
 from .studio_shortcuts import RecordingShortcut
-from .automation_settings import learning_enabled, set_learning_enabled
+from .automation_settings import (learning_enabled, learning_preferences, live_assistance_enabled,
+                                  set_learning_enabled, set_live_assistance_enabled)
 
 
 def _same_application(left, right):
@@ -71,6 +72,8 @@ class FunctionStudio:
         self._saved_state = None
         self._working_titles = {}
         self._editor_id = uuid4().hex
+        self._auto_recording = None
+        self._learning_result = None
         self._recording_shortcut = RecordingShortcut(self)
         self._ui_language = "zh-CN"
         self._restore()
@@ -98,6 +101,13 @@ class FunctionStudio:
         with self.lock:
             set_learning_enabled(self.library_root, enabled)
             return {"automation": {"learning_enabled": learning_enabled(self.library_root)}}
+
+    def set_live_assistance_enabled(self, enabled):
+        """Only store the preference. No recording, model calls or input permissions."""
+        with self.lock:
+            set_live_assistance_enabled(self.library_root, enabled)
+            learning, live = learning_preferences(self.library_root)
+            return {"automation": {"learning_enabled": learning}, "live_assistance_enabled": live}
 
     def _recording_language_fields(self):
         # An attached older executor must keep receiving its original protocol.
@@ -654,15 +664,66 @@ class FunctionStudio:
                 row["boxes"] = boxes
         return bool(updates)
 
+    def _try_learn_recording(self, session, recording):
+        """Promote only this editor's untouched, newly opted-in passive timeline."""
+        draft = self.draft
+        rid = recording["recording_id"]
+        if self._auto_recording != (draft["draft_id"], session, rid):
+            return False
+        self._auto_recording = None
+        if (not self.session or not self.session.session or Path(self.session.session).resolve() != session
+                or self.recording.get("state") != "stopped" or self.recording.get("recording_id") != rid
+                or recording.get("click_kind") != "auto" or not recording["events"]
+                or not learning_enabled(self.library_root) or draft.get("revision_sha256")
+                or draft.get("recording_id") != rid or draft.get("teaching_decisions")
+                or "replace_completion" in draft or not draft.get("generated_title")
+                or set(_generated_fields(draft)) != set(_DEFAULT_COPY)
+                or len(draft["agent_prepares"]) != 1 or len(draft["business_checklist"]) != 1):
+            return False
+        history = {rid: sorted(row["event_id"] for row in recording["events"])}
+        # A removed/reordered step, renamed label, corrected box or imported row
+        # belongs to the user. Never replace those edits with the original menu.
+        if (draft.get("adopted_recording_events") != history
+                or draft["steps"] != [self._observed_step(row, rid, session_dir=session)
+                                      for row in recording["events"]]):
+            return False
+        try:
+            result = FunctionMemoryService(self.session, library_root=self.library_root).handle(
+                {"action": "learn_recording", "recording_id": rid})
+        except Exception:
+            # Local vision backends can raise their own native exception types.
+            # Keep the original timeline available for ordinary teaching.
+            return False
+        if (result.get("status") == "live_assistance_required" and result.get("recording_id") == rid
+                and live_assistance_enabled(self.library_root)):
+            self._learning_result = {"status": "live_assistance_required", "recording_id": rid}
+            return False
+        if result.get("status") not in {"saved_for_trial", "enabled"}:
+            return False
+        try:
+            functions = [{"memory_id": row["memory_id"], "revision_sha256": row["revision_sha256"]}
+                         for row in result.get("functions", [])]
+            self._open(result["memory_id"], result["revision_sha256"], draft_id=draft["draft_id"],
+                       history={"adopted_recording_events": history})
+            if len(functions) > 1:
+                self._learning_result = {"status": "saved", "recording_id": rid, "functions": functions}
+        except (OSError, ValueError, KeyError, TypeError, RuntimeError):
+            return False
+        return True
+
     def _prepare_pending_teaching(self):
         marker = (self.draft or {}).get("teaching_pending_recording")
         if not marker or not self._idle() or self.draft.get("retake"):
+            return
+        if self._auto_recording and self._status.get("pending_ids"):
             return
         verified_recordings = {}
         draft = deepcopy(self.draft)
         original_images = dict(self.images)
         try:
             session, recording = self._teaching_recording(marker, verified_recordings=verified_recordings)
+            if self._try_learn_recording(session, recording):
+                return
             rows, changed = [], False
             for row in draft["steps"]:
                 source = row.get("source")
@@ -1309,6 +1370,10 @@ class FunctionStudio:
             incomplete = [row for row in recording.get("events", []) if row.get("status") not in {"recorded", "observed"}]
             if incomplete:
                 recording["message"] += " 有 " + str(len(incomplete)) + " 步没有记全，已从可重复执行的步骤中排除。"
+            learning, live = learning_preferences(self.library_root)
+            if ((self._learning_result or {}).get("status") == "live_assistance_required"
+                    and (not live or self._learning_result["recording_id"] != (self.draft or {}).get("recording_id"))):
+                self._learning_result = None
             state = {"session": {"status": self._status.get("phase", "read_only" if self.read_only else "disconnected"),
                 "allow_actions": bool(self.session and self.session.allow_local_input), "window": self._status.get("target"),
                 "shared_session": self._shared_session,
@@ -1320,7 +1385,8 @@ class FunctionStudio:
                 "draft": deepcopy(self.draft), "working_drafts": working_drafts,
                 "recording": recording, "run": deepcopy(self.run), "actions": actions,
                 "activity": self._activity(),
-                "automation": {"learning_enabled": learning_enabled(self.library_root)},
+                "automation": {"learning_enabled": learning}, "live_assistance_enabled": live,
+                "learning_result": deepcopy(self._learning_result),
                 "recording_shortcut": shortcut,
                 "run_fields": self._fields(), "runtime_import": deepcopy(self.runtime_import),
                 "error": self.error or self._pending_error() or ("原示范尚未完成核对。请检查原会话是否已结束录制，并在原始记录完整后继续编辑。" if other_recording else None),
@@ -1558,6 +1624,12 @@ class FunctionStudio:
                     self.draft["recording_session_dir"] = str(Path(self.session.session).resolve())
                     self.draft["recording_editor_id"] = self._editor_id
                     self.draft["recording_host_identity"] = deepcopy(getattr(self.session, "host_identity", None))
+                    self._auto_recording = None
+                    self._learning_result = None
+                    if (mode == "auto" and self.draft.get("generated_title") and not self.draft["steps"]
+                            and not self.draft.get("adopted_recording_events") and learning_enabled(self.library_root)):
+                        self._auto_recording = (self.draft["draft_id"], Path(self.session.session).resolve(),
+                                                self.draft["recording_id"])
                     self._persist()
                     payload["recording_id"] = self.draft["recording_id"]
                 elif verb == "stop" and not self.draft.get("retake"):

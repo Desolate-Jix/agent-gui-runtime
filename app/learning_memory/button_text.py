@@ -20,6 +20,7 @@ _SCALE = 3
 _PADDING = 16
 _TILE_WIDTH = 600
 _TILE_OVERLAP = 96
+_MAX_CACHED_TILE_PIXELS = _TILE_WIDTH * 144
 _EDGE_MARGIN = 16
 _MAX_ROW_SHIFT = 8
 _OCR_LOCK = Lock()
@@ -74,6 +75,21 @@ def _local_service():
 
 
 def _scan_tile(image):
+    # A menu anchor and its target often share the same pixels but have
+    # different label baselines. Only reuse the raw local observations.
+    if image.mode == "RGB" and image.width * image.height <= _MAX_CACHED_TILE_PIXELS:
+        return _cached_tile(image.size, image.tobytes())
+    return _infer_tile(image)
+
+
+@lru_cache(maxsize=16)
+def _cached_tile(size, pixels):
+    # Bound retained pixel data to <4 MiB. Row filtering, translation, seam
+    # coverage and uniqueness are still computed for the calling search.
+    return _infer_tile(Image.frombytes("RGB", size, pixels))
+
+
+def _infer_tile(image):
     import numpy as np
 
     # This installed backend loads the models bundled in rapidocr_onnxruntime.
@@ -231,8 +247,28 @@ def _public_box(row):
     return [left, top, math.ceil(x + width) - left, math.ceil(y + height) - top]
 
 
+def _confirm_identical_control(current, box, match):
+    """Re-read one byte-identical image hit after the whole row proved uniqueness."""
+    x, y, w, h = box
+    if not (0 <= x < x+w <= current.width and 0 <= y < y+h <= current.height):
+        return None
+    raw = BytesIO()
+    current.crop((x, y, x+w, y+h)).save(raw, format="PNG")
+    rows = _read_rows(raw.getvalue())
+    if len(rows) != 1 or not getattr(rows, "coverage_complete", True):
+        return None
+    row = rows[0]
+    if not _complete(row, (w, h)) or _normalize(row[0]) != _normalize(match[0]):
+        return None
+    left, top, width, height = row[2]
+    translated = (row[0], row[1], (left+x, top+y, width, height))
+    if not _covered_by(match, (translated,), current.size):
+        return None
+    return row[1]
+
+
 def match_button_text(recorded_crop_png: bytes, current_band_png: bytes, *,
-        recorded_to_current_y: int | None = None) -> dict:
+        recorded_to_current_y: int | None = None, exact_control_bbox=None) -> dict:
     """Return a unique exact label correspondence in each input's local pixels.
 
     ``matched`` includes ``recorded_label_bbox`` and ``current_label_bbox`` as
@@ -248,6 +284,8 @@ def match_button_text(recorded_crop_png: bytes, current_band_png: bytes, *,
     OCR context and limit label/coverage centres to that physical row, with the
     existing eight-pixel tolerance. Only incomplete coverage gets a cropped-row
     reread, which must explain the original fragments and retain its candidates.
+    A unique visual match with identical control pixels can supply a tighter
+    crop to confirm a low-confidence reading of the same label on that row.
     """
     started = perf_counter()
     local_ocr_used = False
@@ -355,8 +393,16 @@ def match_button_text(recorded_crop_png: bytes, current_band_png: bytes, *,
         return result("ambiguous", "conflicting_current_labels", label=label)
     if not _complete(match, current.size):
         return result("not_matched", "current_label_incomplete", label=label)
-    if match[1] < _MIN_SCORE:
-        return result("not_matched", "current_label_uncertain", label=label)
+    score = match[1]
+    if score < _MIN_SCORE:
+        if recorded_to_current_y is not None and exact_control_bbox is not None:
+            try:
+                score = _confirm_identical_control(current, exact_control_bbox, match)
+            except Exception as exc:
+                return result("unavailable", "local_ocr_failed", error_type=type(exc).__name__)
+        if score is None or score < _MIN_SCORE:
+            return result("not_matched", "current_label_uncertain", label=label)
     return result("matched", "unique_exact_button_label", label=label,
         recorded_label_bbox=_public_box(reference), current_label_bbox=_public_box(match),
-        confidence=min(reference[1], match[1]))
+        confidence=min(reference[1], score),
+        **({"control_reread": True, "band_confidence": match[1]} if score != match[1] else {}))

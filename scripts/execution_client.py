@@ -5,6 +5,7 @@ import argparse
 import asyncio
 import base64
 import binascii
+from contextlib import asynccontextmanager
 from copy import deepcopy
 from hashlib import sha256
 import json
@@ -28,12 +29,51 @@ class ExecutionClient(LearningBenchmarkClient):
             raise ValueError("execution_client_prepare_models_invalid")
         super().__init__(root=root, data_root=data_root, evidence_dir=data_root, **options)
         self._issued_commands = {}
+        self._unread = set()
+        self._late_receipts = []
+        self._settlement = None
+        from app.core.worker_wait import WorkerMarker
+        self._worker_probe = WorkerMarker()
+        # The Windows SDK's stdio transport owns a kill-on-close job. A GUI
+        # launched under it can disappear even after a completely clean stop.
+        # Host the same MCP server locally. Only the desktop runner is a child.
+        self.local_server = (sys.platform == "win32" and not self.administrator
+            and self.root == Path(__file__).resolve().parents[1]
+            and self._transport_factory is None and self._client_factory is None
+            and self._params_factory is None)
+        if self.local_server:
+            self._transport_factory = self._local_transport
         self._image_directory = self.data_root / "caller-images" / uuid4().hex
         self.prepare_models = prepare_models
         if prepare_models and self.recognition_source != "local":
             raise ValueError("execution_client_prepare_models_requires_local")
         self.models_prepared = False
         self.preparation_request_id = None
+
+    @asynccontextmanager
+    async def _local_transport(self, params):
+        from mcp.shared.memory import create_client_server_memory_streams
+        from app.instant_mcp import InstantSession, build_server
+        from app.runtime_update_schedule import schedule_check
+        schedule_check(self.root)
+        # Use the already-filtered client environment (in particular, the
+        # --current-agent adapter removes any ambient Decision profile).
+        profile = self.decision_profile or (params.env or {}).get("AGENT_GUI_DECISION_PROFILE")
+        owner = InstantSession(self.root, self.data_root, self.model_directory,
+            allow_local_input="--allow-local-input" in params.args,
+            recognition_source=self.recognition_source, delegate_profile=self.delegate_profile,
+            api_profile=self.api_profile, decision_profile=profile, inherit_decision_profile=False)
+        try:
+            server = build_server(owner)._lowlevel_server
+            async with create_client_server_memory_streams() as (client_pair, server_pair):
+                task = asyncio.create_task(server.run(*server_pair, server.create_initialization_options()))
+                try:
+                    yield client_pair
+                finally:
+                    await client_pair[1].aclose()
+                    await task
+        finally:
+            self._settlement = await asyncio.to_thread(owner.close)
 
     def _journal(self, *args):
         # 日常入口不生成基准计时、临时脚本或独立证据目录。
@@ -103,25 +143,67 @@ class ExecutionClient(LearningBenchmarkClient):
         value["image_delivery"] = deliveries
         return value
 
-    def _unsubmitted_result(self, request_id, command, status_request_id, command_id):
+    def _unsubmitted_result(self, request_id, command, status_request_id, command_id, *, images='none'):
         if request_id not in self._issued_commands:
-            return super()._unsubmitted_result(request_id, command, status_request_id, command_id)
+            return super()._unsubmitted_result(request_id, command, status_request_id, command_id, images=images)
         self._adopt_command(request_id, self._normalize_command(request_id, command),
             existing_command=self._issued_commands[request_id])
         # 本次没有等待预算，不可覆盖此前已发出请求的未知输入事实。
         return self._result({"request_id": request_id, "status": "result_unknown",
-            "wait_expired": True, "command_cancelled": False}, request_id, status_request_id, command_id, "pending")
+            "wait_expired": True, "command_cancelled": False}, request_id, status_request_id, command_id, "pending", images=images)
 
     async def _invoke(self, tool, args):
         if tool == "instant_start":
             # new_session 成功才拥有宿主；拒绝启动不能关闭既有会话。
             self._start_attempted = False
-        value = await super()._invoke(tool, args)
+        rid = args.get("request_id")
+        if tool in {"instant_run", "instant_submit"}:
+            self._unread.add(rid)
+        try:
+            value = await super()._invoke(tool, args)
+        except BenchmarkCallError as error:
+            rejection = error.response or {}
+            if rejection.get("accepted") is False and rejection.get("action_executed") is False:
+                self._unread.discard(rid)
+            raise
+        if (tool in {"instant_run", "instant_submit", "instant_result"}
+                and value.get("request_id") == rid and value.get("status") in {"returned", "failed"}):
+            self._unread.discard(rid)
         if tool == "instant_start":
             if value.get("status") == "start_rejected":
                 raise BenchmarkCallError(tool, "start_rejected", None, response=value)
             self._start_attempted = True
         return value
+
+    @staticmethod
+    def _late_summary(receipt):
+        # A late terminal response settles transport, not the application task.
+        # Do not copy field values, images, provider output or local paths here.
+        summary = {key: receipt[key] for key in ("request_id", "status",
+            "operation_succeeded", "action_executed") if key in receipt}
+        worker = receipt.get("agent_command") or {}
+        if worker:
+            summary["agent_command"] = {key: worker[key] for key in
+                ("command_id", "status", "action_executed") if key in worker}
+        progress = worker.get("result") or worker.get("progress") or receipt
+        form = progress.get("form")
+        if form:
+            summary["form"] = {key: form[key] for key in ("status", "completed_fields",
+                "interrupted_at", "unattempted_fields", "action_executed") if key in form}
+        return summary
+
+    async def _stop_and_wait(self):
+        await super()._stop_and_wait()
+        # Stop drains inputs already admitted. Read their original receipts
+        # once, without ever dispatching replacement input or assuming success.
+        for rid in sorted(self._unread):
+            try:
+                receipt = await self._invoke("instant_result",
+                    {"request_id": rid, "detail": "compact", "images": "none"})
+                if rid not in self._unread:
+                    self._late_receipts.append(self._late_summary(receipt))
+            except BenchmarkCallError:
+                pass  # Preserve the ID for inspection in the final event.
 
     async def __aenter__(self):
         await super().__aenter__()
@@ -164,6 +246,18 @@ class ExecutionClient(LearningBenchmarkClient):
             raise ValueError("execution_client_session_path_invalid")
         return directory
 
+    def _worker_marker(self, command_id):
+        # Progress checkpoints replace the same file as transitions. Coalesce
+        # still-running publications. A hint can only defer a redundant poll,
+        # never authorize input or provide a result in place of the MCP server.
+        if not self.local_server:
+            return None
+        try:
+            directory = self._session_path()
+        except (OSError, RuntimeError, ValueError):
+            return None
+        return self._worker_probe.read(directory, command_id)
+
     def _adopt_command(self, request_id, command, *, existing_command=None):
         from app.execution.public_input_defaults import (
             adopt_public_input_command, learning_recording_enabled, needs_visual_input_default)
@@ -187,7 +281,7 @@ class ExecutionClient(LearningBenchmarkClient):
                 self._adopt_command(request_id, command, existing_command=self._issued_commands[request_id])
                 # 即使上次传输失败，也只读原票据，不再提交动作。
                 return await super().call("instant_result", {"request_id": request_id,
-                    "detail": "full", "images": "none"})
+                    "detail": "full", "images": arguments.get("images", "none")})
             directory = self._session_path()
             path = directory / "commands" / (request_id + ".json") if directory is not None else None
             if path is not None and path.is_file():
@@ -195,7 +289,7 @@ class ExecutionClient(LearningBenchmarkClient):
                 command = self._adopt_command(request_id, command, existing_command=read_json_snapshot(path))
                 self._issued_commands[request_id] = deepcopy(command)
                 return await super().call("instant_result", {"request_id": request_id,
-                    "detail": "full", "images": "none"})
+                    "detail": "full", "images": arguments.get("images", "none")})
             command = self._adopt_command(request_id, command)
             arguments["command"] = command
             self._check_command(name, arguments)
@@ -213,7 +307,8 @@ class ExecutionClient(LearningBenchmarkClient):
             value["receipt_detail"] = "compact"
         else:
             value = compact_receipt(response)
-        for key in ("original_request_id", "current_status_request_id", "command_id", "client_state", "no_replay", "image_delivery"):
+        for key in ("original_request_id", "current_status_request_id", "command_id", "client_state", "no_replay",
+                    "image_delivery", "client_timing", "server_timing", "text_batch_progress"):
             if key in response:
                 value[key] = deepcopy(response[key])
         original_id = response.get("original_request_id", response.get("request_id"))
@@ -226,8 +321,10 @@ class ExecutionClient(LearningBenchmarkClient):
                 value.setdefault("full_receipt", deepcopy(value["current_receipt"]))
             else:
                 value["full_receipt"] = deepcopy(value.get("current_receipt", value["original_receipt"]))
+            # A worker may request several different images. A status/continue
+            # receipt identifies this frame. The batch ID points to its final frame.
             value.setdefault("images", [{"tool": "instant_image", "arguments": {
-                "request_id": response.get("command_id") or original_id, "view": "after"}}])
+                "request_id": current_id or response.get("command_id") or original_id, "view": "after"}}])
         return value
 
     async def execute(self, message: dict):
@@ -241,13 +338,14 @@ class ExecutionClient(LearningBenchmarkClient):
                 if (not {"request_id", "command"} <= set(arguments)
                         or set(arguments) - {"request_id", "command", "wait_ms", "detail", "images"}
                         or arguments.get("detail", "compact") not in ("compact", "full")
-                        or arguments.get("images", "none") != "none"):
+                        or arguments.get("images", "none") not in ("none", "after", "both")):
                     raise ValueError("execution_client_run_arguments_invalid")
                 wait_ms = arguments.get("wait_ms", 120000)
                 if type(wait_ms) is not int or not 0 <= wait_ms <= 120000:
                     raise ValueError("execution_client_wait_ms_invalid")
                 return await self.execute({"request_id": arguments["request_id"],
                     "command": arguments["command"], "total_timeout": wait_ms / 1000,
+                    "images": arguments.get("images", "none"),
                     "detail": arguments.get("detail", "compact")})
             if tool not in {"instant_status", "instant_result", "instant_image", "instant_submit"}:
                 raise ValueError("execution_client_tool_invalid")
@@ -259,7 +357,7 @@ class ExecutionClient(LearningBenchmarkClient):
             return (self._compact_response(response) if tool == "instant_submit"
                 or tool == "instant_result" and arguments["detail"] == "compact" else response)
         if (not {"request_id", "command"} <= set(message)
-                or set(message) - {"request_id", "command", "total_timeout", "detail"}):
+                or set(message) - {"request_id", "command", "total_timeout", "detail", "images"}):
             raise ValueError("execution_client_command_message_invalid")
         detail = message.get("detail", "compact")
         if detail not in ("compact", "full"):
@@ -268,8 +366,13 @@ class ExecutionClient(LearningBenchmarkClient):
         if type(timeout) not in (int, float) or not math.isfinite(timeout) or timeout < 0:
             raise ValueError("execution_client_total_timeout_invalid")
         command = self._normalize_command(message["request_id"], message["command"])
-        runner = self.run_plan if command["kind"] == "task_plan" else self.run
-        response = await runner(message["request_id"], command, total_timeout=timeout)
+        images = message.get("images", "none")
+        if command["kind"] == "task_plan":
+            if images != "none":
+                raise ValueError("execution_client_plan_images_require_original_receipt")
+            response = await self.run_plan(message["request_id"], command, total_timeout=timeout)
+        else:
+            response = await self.run(message["request_id"], command, total_timeout=timeout, images=images)
         return self._compact_response(response) if detail == "compact" else response
 
 
@@ -323,6 +426,7 @@ def _message_request_id(message):
 async def serve_jsonl(client: ExecutionClient, *, input_stream=None, output_stream=None):
     incoming = input_stream if input_stream is not None else sys.stdin
     outgoing = output_stream if output_stream is not None else sys.stdout
+    reason = "eof"
     try:
         async with client as opened:
             ready = {"event": "ready", "session_directory": opened.session_directory,
@@ -330,7 +434,13 @@ async def serve_jsonl(client: ExecutionClient, *, input_stream=None, output_stre
                 "models_prepared": opened.models_prepared,
                 "model_state": ("prepared" if opened.models_prepared else "cold")
                     if opened.recognition_source == "local" else "not_required",
-                "preparation_request_id": opened.preparation_request_id}
+                "preparation_request_id": opened.preparation_request_id,
+                "before_disconnect": ({"action": "handoff", "verify": "finished.handoff_verified",
+                    "window_lifetime": "independent_of_mcp",
+                    "next": "For human review, keep the page open and hand off. Do not close the review window or submit."}
+                    if opened.local_server else {"action": "finish", "verify": "finished.cleanup_verified",
+                    "window_lifetime": "external_transport",
+                    "next": "Use an independently opened review window. Disconnect may close launched descendants."})}
             current_agent = getattr(opened, "current_agent_state", None)
             if isinstance(current_agent, dict):
                 ready.update(execution_mode="current_agent", current_agent=deepcopy(current_agent))
@@ -344,20 +454,46 @@ async def serve_jsonl(client: ExecutionClient, *, input_stream=None, output_stre
                 message = None
                 try:
                     message = json.loads(line)
-                    if message == {"action": "finish"}:
+                    if message == {"action": "handoff"} and not opened.local_server:
+                        raise ValueError("handoff_requires_managed_local_server")
+                    if message in ({"action": "finish"}, {"action": "handoff"}):
+                        reason = message["action"]
                         break
                     response = await opened.execute(message)
                     _emit(outgoing, {"event": "result", "response": response})
                 except Exception as error:
                     _emit(outgoing, _error(error, request_id=_message_request_id(message)))
-        finished = {"event": "finished", "cleanup_verified": client.status.get("cleanup_verified") is True}
+        status = client.status or {}
+        cleanup = status.get("cleanup_verified") is True and status.get("host_alive") is False
+        unresolved = sorted(client._unread.union(status.get("pending_ids") or []))
+        settled = (client._settlement or {}).get("settled") is True
+        finished = {"event": "finished", "reason": reason, "cleanup_verified": cleanup,
+            "connection_active": False, "actions_enabled": False, "automatic_retry_allowed": False,
+            "unresolved_request_ids": unresolved, "input_settlement_verified": settled,
+            "late_receipts": client._late_receipts, "handoff_scope": "automation_shutdown_only",
+            "receipt_review_required": bool(unresolved or client._late_receipts),
+            "window_close_requested_by_cleanup": False}
+        if reason == "handoff":
+            verified = cleanup and not unresolved and settled and client.local_server
+            finished["handoff_verified"] = verified
+            finished["next"] = ("Leave the page with the user for review. No further input."
+                if verified else "Inspect the original receipts and window state. Do not replay input or claim a verified handoff.")
+        if client._late_receipts:
+            finished["next"] = ("Review late receipts, unresolved IDs and the current page. "
+                "Shutdown does not confirm task success. Do not replay input.")
         current_agent = getattr(client, "current_agent_state", None)
         if isinstance(current_agent, dict):
             finished.update(execution_mode="current_agent", current_agent=deepcopy(current_agent))
         _emit(outgoing, finished)
-        return 0
+        return 0 if cleanup and finished.get("handoff_verified", True) else 1
     except Exception as error:
-        _emit(outgoing, _error(error))
+        failure = _error(error)
+        if client.cleanup_error is not None:
+            failure.update(cleanup_verified=False, handoff_verified=False,
+                late_receipts=client._late_receipts, receipt_review_required=True,
+                unresolved_request_ids=sorted(client._unread.union((client.status or {}).get("pending_ids") or [])),
+                next="Check original session receipts and cleanup diagnostics. Do not replay input.")
+        _emit(outgoing, failure)
         return 1
 
 

@@ -2,6 +2,12 @@
 
 2026-09-21：源码已验证，未发布；test.4 下载不含此接口。 / Verified in source only; not included in the published test.4 download.
 
+## 2026-12-16 本地开发版 / Development build
+
+显式设置 `observation_condition` 后，开发版保留默认 2 秒观察期。只有能确认业务已经完成的唯一新文字（`Text`）允许提前返回。加载中反复出现的文字、导航栏和按钮标题都不适合用作提前结束的标记。对于 `Button`、`Hyperlink` 和 `Document`，Runtime 在观察期末确认两次相同的可用控件，等满观察期后截取结果并复查第三次。禁用、位置变化、重复目标或目标消失都会阻止自动通过。最后一次截图和复查必须在观察期结束后 500 毫秒内完成，超时交回主 Agent，不再派发输入。这个期限只决定证据能否采信，无法中止正在进行的系统调用。
+
+When an explicit `observation_condition` is supplied, the development build retains the default 2-second observation period. Only a unique new `Text` message that reliably signals completion can return early. Avoid transient text, navigation items and button captions. For `Button`, `Hyperlink` and `Document`, Runtime checks the same enabled control twice near the end of the interval, then captures the result and checks again after the full wait. A disabled, moved, ambiguous or missing target blocks automatic acceptance. Capture and the final read must finish within 500 ms of the end of the interval. If they overrun, return the original evidence for main Agent review without repeating input. The limit governs acceptance and cannot interrupt a system call in progress.
+
 ## 接口与边界 / API and boundaries
 
 `instant_run` / `instant_submit` 的 `step` 或 `input_sequence` 命令可增加： / Add to a step or input-sequence command:

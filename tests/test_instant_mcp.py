@@ -43,6 +43,13 @@ def test_result_projects_checked_learning_status_without_rewriting_original_rece
     assert session.status()["function_learning_enabled"] is True
     assert compact_receipt(session.result("first-click"))["automatic_learning"] == {
         "enabled": True, "scope": "standalone_step", **outcome}
+    from app.learning_memory.receipt_adapter import content_hash, runtime_source_id
+    source = runtime_source_id(session.session.name, "first-click", content_hash(receipt))
+    archive = session.session.parent / "memory-library" / "function-memory" / ".menu-sources"
+    (archive / source).mkdir(parents=True)
+    assert session.result("first-click")["automatic_learning"] == {
+        "enabled": True, "scope": "standalone_step", "status": "excluded", "saved": False,
+        "reason": "function_memory_menu_member"}
     write_json(session.session / "report.json", {"automatic_function_memory": []})
     assert session.result("first-click")["automatic_learning"]["status"] == "pending"
     assert path.read_bytes() == original

@@ -133,6 +133,9 @@ def create_studio_app(studio, *, origin, token=None):
                 raise HTTPException(status_code=413, detail="学习设置过大。")
         try:
             value = json.loads(body)
+            if (type(value) is dict and set(value) == {"live_assistance_enabled"}
+                    and type(value["live_assistance_enabled"]) is bool):
+                return await run_in_threadpool(studio.set_live_assistance_enabled, value["live_assistance_enabled"])
             if (type(value) is not dict or set(value) != {"learning_enabled"}
                     or type(value["learning_enabled"]) is not bool):
                 raise ValueError("function_memory_learning_enabled_invalid")

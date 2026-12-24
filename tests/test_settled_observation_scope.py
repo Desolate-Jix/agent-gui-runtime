@@ -29,6 +29,7 @@ def observation_route(timed_scene, monkeypatch, tmp_path):
     bound.rect.right, bound.rect.bottom = 1000, 690
     manager.get_bound_window = lambda: bound
     state.dispatched = False
+    state.render = lambda: Image.new('RGB', (1000, 690), 'black' if state.dispatched else 'white')
     captures = []
 
     def capture(root, **kwargs):
@@ -36,10 +37,10 @@ def observation_route(timed_scene, monkeypatch, tmp_path):
         state.events.append(purpose)
         path = root / (str(len(captures)) + '.png')
         path.parent.mkdir(parents=True, exist_ok=True)
-        Image.new('RGB', (1000, 690), 'black' if state.dispatched else 'white').save(path)
+        state.render().save(path)
         captures.append(path)
         return {'image_path': str(path), 'image_width': 1000, 'image_height': 690,
-            'window_size': {'width': 1000, 'height': 690}, 'roi': None}
+            'window_size': {'width': 1000, 'height': 690}, 'window_rect': [0, 0, 1000, 690], 'roi': None}
 
     class Capture:
         def __init__(self, **kwargs):

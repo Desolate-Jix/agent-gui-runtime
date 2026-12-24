@@ -124,6 +124,17 @@ def _field_target_label(goal):
     return " ".join(unicodedata.normalize("NFC", prefix).split())
 
 
+def field_focus_uses_full_context(goal, control_target=None):
+    """聚焦字段保留整图语境，不把位置描述重新解释为局部裁图中的另一个字段。"""
+    from app.operation.recognition.text_match import explicit_word_target
+    if explicit_word_target(goal) is not None:
+        return False
+    if control_target is not None:
+        return control_target.get("role") == "input"
+    from app.core.local_text_focus import has_local_text_focus
+    return has_local_text_focus() or _field_target_label(goal) is not None
+
+
 def generic_field_target(goal, *, control_target=None, target_text=None):
     """只识别直接指向字段的动作，不把框内单词、按钮或明确标签泛化。"""
     from app.operation.recognition.text_match import explicit_target_marker

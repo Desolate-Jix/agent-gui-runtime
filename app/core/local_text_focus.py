@@ -6,7 +6,7 @@ from hashlib import sha256
 from pathlib import Path
 from threading import get_ident
 
-from app.agent.windows_text_field_reader import probe_local_focus_target
+from app.agent.windows_text_field_reader import measure_focus_queries, probe_local_focus_target
 from app.core.local_input_policy import require_local_operator_input
 
 
@@ -21,6 +21,7 @@ class LocalTextFocusTarget:
         if expected_label is not None and (not isinstance(expected_label, str) or not expected_label.strip()):
             raise ValueError("invalid local text focus label")
         self.expected_label = expected_label
+        self.query_timings = {}
         self.binding = None
         self.composite_binding = None
 
@@ -174,7 +175,8 @@ def local_text_focus_scope(target):
     scope = {"target": target, "owner": get_ident(), "active": True, "claimed": False}
     token = _SCOPE.set(scope)
     try:
-        yield
+        with measure_focus_queries(target.query_timings):
+            yield
     finally:
         scope["active"] = False
         target.composite_binding = None

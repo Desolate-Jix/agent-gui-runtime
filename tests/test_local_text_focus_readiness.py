@@ -89,6 +89,85 @@ def _probe(manager, **kwargs):
     return module.probe_local_focus_target(manager, 10, 20, (40, 45), **kwargs)
 
 
+@pytest.mark.parametrize("change", ["none", "readonly", "identity", "ambiguous"])
+def test_label_scan_keeps_live_identity_and_writability_checks(monkeypatch, change):
+    from app.agent import windows_form_control_reader as forms
+    field = _node()
+    root = _attach_root(field)
+    manager, hits, waits = _scenario(monkeypatch, [field])
+    desktop = NS(window=lambda handle: NS(wrapper_object=lambda: root))
+    monkeypatch.setattr(forms, "_uia_factory", lambda: (desktop, None, None))
+    monkeypatch.setattr(forms, "_same_element", lambda a, b: a is b)
+
+    def scan(window, walker, wrap, label, kind, diagnostics, rect, **kwargs):
+        assert kwargs["include_aliases"] and window is root and kind == "Edit"
+        diagnostics["node_count"] = 42
+        if change == "readonly":
+            field.iface_value.CurrentIsReadOnly = True
+        elif change == "identity":
+            field.element_info.runtime_id = [42, 3]
+        elif change == "ambiguous":
+            return [field, _node(rid=9)]
+        return [field]
+
+    monkeypatch.setattr(forms, "_scan_controls", scan)
+    timings = {}
+    with module.measure_focus_queries(timings):
+        if change == "none":
+            assert _probe(manager, expected_label="Private label")["runtime_id"] == [42, 1]
+        else:
+            with pytest.raises(module.TextFieldReadError) as error:
+                _probe(manager, expected_label="Private label")
+            assert error.value.reason_code == {
+                "readonly": "text_field_target_not_writable",
+                "identity": "text_field_expected_identity_changed",
+                "ambiguous": "text_field_label_ambiguous",
+            }[change]
+    assert module._FOCUS_TIMINGS.get() is None and not waits and len(hits) == 1
+    assert timings["nodes"] == 42 and "Private" not in str(timings)
+    for key in ("desktop", "from_point", "label_root", "label_scan"):
+        assert timings[key + "_count"] == 1 and timings[key + "_ms"] >= 0
+
+
+def test_form_walk_defers_wrapper_but_never_caches_state():
+    from app.agent.windows_form_control_reader import _FormNode
+    constructed = []
+    def build(info):
+        constructed.append(info)
+        return NS(iface_value=info.element)
+    info = NS(visible=True, element=NS(CurrentIsReadOnly=False))
+    node = _FormNode(info, NS(generic_wrapper_class=build))
+    assert node.element_info is info and node.is_visible()
+    info.visible = False
+    assert not node.is_visible() and not constructed
+    assert node.iface_value.CurrentIsReadOnly is False
+    info.element.CurrentIsReadOnly = True
+    assert node.iface_value.CurrentIsReadOnly is True
+    assert constructed == [info]
+
+
+@pytest.mark.parametrize("broken", [False, True])
+def test_native_handle_failure_is_not_a_virtual_parent(broken):
+    class Info:
+        __module__ = "pywinauto.uia_element_info"
+        process_id = 20
+        runtime_id = [1, 2]
+        handle = None  # pywinauto masks both a null HWND and COM errors here.
+        parent = NS(process_id=20, handle=10)
+
+        @property
+        def element(self):
+            return self
+
+        @property
+        def CurrentNativeWindowHandle(self):
+            if broken:
+                raise OSError("provider unavailable")
+            return None
+
+    assert module._top_window_handle(NS(element_info=Info())) == (None if broken else 10)
+
+
 class _NoTextPattern(NS):
     @property
     def iface_text(self):

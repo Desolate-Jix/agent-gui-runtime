@@ -781,11 +781,12 @@ export function mountStudio(doc = document) {
     items.forEach(item => { const option = node("option", label(item)); option.value = key(item); select.append(option); });
     if ([...select.options].some(option => option.value === previous)) select.value = previous;
   }
-  let choicesKey = "";
+  let choicesKey = "", learnedRecording = null;
   function renderChoices() {
     const unavailable = model.state?.unavailable_memories || [];
     const timelines = model.state?.working_drafts || [];
-    const key = JSON.stringify([model.state?.windows, model.state?.memories, unavailable, timelines, model.state?.content_translations, language]);
+    const result = model.state?.learning_result;
+    const key = JSON.stringify([model.state?.windows, model.state?.memories, unavailable, timelines, result, model.state?.content_translations, language]);
     if (key === choicesKey) return;
     choicesKey = key;
     $("saved-timelines").hidden = !timelines.length;
@@ -800,7 +801,23 @@ export function mountStudio(doc = document) {
     replaceOptions($("window-select"), model.state?.windows || [], tr("选择应用窗口", "Choose an application window"), row => `${row.handle}:${row.process_id}`,
       row => `${row.title || tr("无标题窗口", "Untitled window")}${row.process_name ? ` · ${row.process_name}` : ""}`);
     const memories = model.state?.memories || [];
-    replaceOptions($("memory-select"), memories, tr("选择已有功能", "Choose a saved function"), row => row.memory_id, displayTitle);
+    const functions = result?.functions || [];
+    const order = new Map(functions.map((row, index) => [row.memory_id, index]));
+    const count = functions.length;
+    const note = count > 1
+      ? tr(`这次学到 ${count} 个功能。选择标有“本次”的功能即可查看步骤。`, `Learned ${count} functions. Choose a function marked “This recording” to see its steps.`)
+      : result?.status === "live_assistance_required"
+        ? tr("本地无法确定如何拆分。已保留示范，工作台未发送画面。可手动编辑，或用另行授权的 GPT Live 客户端分析。", "Local learning could not split these steps. Your recording is intact. The studio sent no images. Edit manually or use a separately authorized GPT Live client.") : "";
+    setText("learned-functions", note);
+    $("learned-functions").hidden = !note;
+    if (count && learnedRecording !== result.recording_id) {
+      learnedRecording = result.recording_id;
+      for (const row of functions) memoryVersions.set(row.memory_id, row.revision_sha256);
+    }
+    const choices = count ? [...memories].sort((a, b) =>
+      (order.get(a.memory_id) ?? count) - (order.get(b.memory_id) ?? count)) : memories;
+    replaceOptions($("memory-select"), choices, tr("选择已有功能", "Choose a saved function"), row => row.memory_id,
+      row => (order.has(row.memory_id) ? tr("本次 · ", "This recording · ") : "") + displayTitle(row));
     if (!memories.some(row => row.memory_id === $("memory-select").value)) $("memory-select").value = "";
     renderMemoryVersions();
   }
@@ -909,9 +926,12 @@ export function mountStudio(doc = document) {
   function renderAutomation() {
     const supported = typeof model.state?.automation?.learning_enabled === "boolean";
     const saving = model.automationPending !== null;
-    const enabled = saving ? model.automationPending : model.state?.automation?.learning_enabled === true;
+    const enabled = model.automationPending?.learning_enabled ?? (model.state?.automation?.learning_enabled === true);
     $("learning-enabled").checked = enabled;
     $("learning-enabled").disabled = saving || !supported;
+    const live = $("live-assistance-enabled");
+    live.disabled = saving || !enabled || typeof model.state?.live_assistance_enabled !== "boolean";
+    live.checked = enabled && (model.automationPending?.live_assistance_enabled ?? (model.state?.live_assistance_enabled === true));
     setText("learning-status", saving ? tr("正在保存学习设置…", "Saving learning settings…")
       : !supported ? tr("学习设置暂不可用，请刷新。", "Learning settings are unavailable. Refresh to try again.")
         : enabled ? tr("已开启，后续操作将使用此设置。", "Enabled. Subsequent operations will use this setting.")
@@ -1466,22 +1486,34 @@ export function mountStudio(doc = document) {
   $("recording-language").addEventListener("change", () => {
     changeLanguage($("recording-language").value);
   });
-  $("learning-enabled").addEventListener("change", () => {
-    if (model.automationPending !== null || typeof model.state?.automation?.learning_enabled !== "boolean") return;
-    const learning_enabled = $("learning-enabled").checked;
-    model.automationPending = learning_enabled;
+  function saveLearningSetting(checkbox, field) {
+    if (model.automationPending !== null || checkbox.disabled) return;
+    const change = {[field]: checkbox.checked};
+    model.automationPending = change;
     renderAutomation();
     queue(async () => {
       try {
-        const result = await request("/api/automation-settings", {method: "POST", body: JSON.stringify({learning_enabled})});
-        if (typeof result?.automation?.learning_enabled !== "boolean") throw new Error(tr("学习设置未保存，请刷新后重试。", "Learning settings were not saved. Refresh and try again."));
+        const result = await request("/api/automation-settings", {method: "POST", body: JSON.stringify(change)});
+        if (typeof result?.automation?.learning_enabled !== "boolean"
+            || (field === "live_assistance_enabled" && typeof result.live_assistance_enabled !== "boolean")) {
+          throw new Error(tr("学习设置未保存，请刷新后重试。", "Learning settings were not saved. Refresh and try again."));
+        }
         model.state.automation = copy(result.automation);
+        if (typeof model.state.live_assistance_enabled === "boolean") {
+          model.state.live_assistance_enabled = result.automation.learning_enabled && (result.live_assistance_enabled ?? model.state.live_assistance_enabled);
+          if (!model.state.live_assistance_enabled && model.state.learning_result?.status === "live_assistance_required") {
+            model.state.learning_result = null;
+            renderChoices();
+          }
+        }
       } catch {
         setError(tr("未能确认学习设置是否保存，请刷新核对。", "Could not confirm whether the learning setting was saved. Refresh to check it."));
       }
       finally { model.automationPending = null; renderAutomation(); }
     });
-  });
+  }
+  $("learning-enabled").addEventListener("change", () => saveLearningSetting($("learning-enabled"), "learning_enabled"));
+  $("live-assistance-enabled").addEventListener("change", () => saveLearningSetting($("live-assistance-enabled"), "live_assistance_enabled"));
   $("memory-select").addEventListener("change", () => { renderMemoryVersions(); renderPermissions(); });
   $("memory-version").addEventListener("change", () => {
     const revision = selectedMemoryVersion();
@@ -1700,6 +1732,8 @@ export const StudioCopy = (() => {
     "page.tagline": ["示范一次，下次让助手在新数据上重复这些步骤。", "Demonstrate once, then let your assistant repeat the steps with new data."],
     "page.language": ["界面语言", "Interface language"],
     "automation.optIn": ["自动学习并复用已完成的固定操作", "Automatically learn and reuse completed fixed actions"],
+    "automation.liveOptIn": ["本地无法判断时，允许 GPT Live 辅助拆分功能", "Let GPT Live help split recordings when local learning is uncertain"],
+    "automation.liveHelp": ["默认仅在本地学习。勾选不会开始录制或发送画面。使用 GPT Live 需要另行接入并授权客户端，发送操作画面可能产生费用。未接入时仍使用本地学习。", "Learning is local by default. This setting does not start recording or send images. GPT Live requires a separately connected and authorized client. Sharing screenshots may incur charges. Without a client, learning stays local."],
     "automation.help": ["任务成功后保存可重复的按钮步骤，下次遇到相同目标时先查找已学功能。每次的数据、选区和结果仍由助手核对。", "After a successful task, save repeatable button steps and look for a learned function when the same target appears again. The assistant still checks each task’s data, selection and result."],
     "connection.loading": ["正在读取状态", "Loading status"],
     "common.refresh": ["刷新", "Refresh"],

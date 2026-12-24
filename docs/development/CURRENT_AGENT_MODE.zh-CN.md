@@ -63,7 +63,10 @@
 3. 只有阶段为 `awaiting_grounding` 且包含 `current_agent.original_image` 时才 resolve。实际读取其 `image_path` 保存的原始 PNG，按 `grounding.v1` 返回定位结果，精确对应 `current_agent.pending_grounding_request_id`、`capture_id` 和 `image_size`；坐标为截图像素。目标不存在、歧义、能力不支持或错误时，如实使用对应状态。
 4. 使用 `agent_resolve` 校验结果，再用 `agent_continue` 继续同一原命令；resolve 本身不点击。不能改用独立 `grounding_execute`，也不能重交原点击。
 5. 在 `verification_required` 阶段检查动作回执与 `current_agent.verification_image`，再用 `agent_verify` 记录主 Agent 判断（`success`、`failure` 或 `uncertain`）。实际派发输入后，`success`／`failure` 必须将 `evidence.request_id` 绑定到 `current_agent.verification_request_id`，`evidence.sha256` 绑定原结果图摘要；上游提供截图 ID 时，还须以 `evidence.capture_id` 绑定。适配层重验保存的文件与摘要；这只核对证据关联，不证明调用方实际理解了图像，也不授予下一次输入。
-6. 判断后再准备下一次新动作，或用 `agent_complete` 标记任务完成。`agent_cancel` 与 `agent_status` 引用已跟踪的原命令。`agent_complete` 仅为本地完成标记；`{"action":"finish"}` 或 EOF 才关闭 JSONL 会话并执行清理，须检查最终 `finished` 事件和 `cleanup_verified` 结果。
+6. 判断后再准备下一次动作，或用 `agent_complete` 标记任务完成。`agent_cancel` 与 `agent_status` 引用已跟踪的原命令。这些动作都不会关闭会话。普通任务发送 `{"action":"finish"}` 后检查 `finished.cleanup_verified`。EOF 也会触发清理。
+7. Runtime 0.1.14 需要保留页面给用户审核时，先确认 `ready.before_disconnect.window_lifetime=independent_of_mcp`。结束时将 finish 换为 `{"action":"handoff"}`，等待 `finished.handoff_verified=true`。保留页面和未决请求 ID，是否提交由用户决定。详见[适用连接与限制](../verification/FORM_REVIEW_HANDOFF.md)。
+
+Runtime 0.1.14 可在点击的 `agent_prepare.command` 中，与 `request` 同级指定 `"observation_condition":{"control_type":"Button","text":"Review details"}`。按钮、链接和文档默认等满 2 秒，截图后确认同一控件仍可用。只在页面有唯一且可靠的完成文字时，使用 `Text` 条件提前取图。声明条件后，只有 `current_agent.result_condition="condition_met"` 且已绑定原始后图才能确认成功。超时或证据缺失时报告不确定，检查原回执，禁止重复输入。无法预判目标时省略条件，保留常规的两秒等待。
 
 回复包括顶层 `status` 与 `current_agent` 会话快照，后者含 `phase`、`connection_active`、`capability_status`（`eligible` 或 `unavailable`）、原命令／当前／pending 请求 ID、截图信息、`verification_image`／`verification_request_id`、客户端能力、输入权限、核验和完成状态。`eligible` 只代表声明满足条件，不证明实际识图；返回的 `receipt` 保留原 Runtime 精简回执。应使用结构化 ID，不凭传输成功标志推断任务完成。
 

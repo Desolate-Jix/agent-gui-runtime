@@ -16,6 +16,9 @@ class Clock:
     def now(self):
         return self.seconds
 
+    def is_set(self):
+        return self.cancelled
+
     def wait(self, seconds):
         self.seconds += seconds
         return self.cancelled
@@ -208,7 +211,7 @@ def native_scene(monkeypatch, *, nodes=None):
         CreateAndCondition=lambda *args: args,
         ElementFromHandle=lambda h: SimpleNamespace(FindAll=lambda *args: array))
     api = SimpleNamespace(iuia=native, UIA_dll=SimpleNamespace(UIA_NamePropertyId=1, UIA_ControlTypePropertyId=2),
-        known_control_types={'Text': 20}, tree_scope={'descendants': 4})
+        known_control_types={'Text': 20, 'Button': 21, 'Hyperlink': 22, 'Document': 23}, tree_scope={'descendants': 4})
     monkeypatch.setattr(uia_defines, 'IUIA', lambda: api)
     probe = m.UIATextConditionProbe({'text': '目标', 'control_type': 'Text'},
         SimpleNamespace(bind_window_by_handle=lambda h: bound),
@@ -235,6 +238,57 @@ def test_native_probe_rejects_duplicate_visible_labels(monkeypatch):
     _, node, _ = native_scene(monkeypatch)
     probe, _, _ = native_scene(monkeypatch, nodes=[node, node])
     assert probe()['status'] == 'ambiguous'
+
+
+@pytest.mark.parametrize('kind,type_id', [('Button', 21), ('Hyperlink', 22), ('Document', 23)])
+def test_control_readiness_is_distinct_from_presence(monkeypatch, kind, type_id):
+    probe, node, _ = native_scene(monkeypatch)
+    probe.condition['control_type'] = kind
+    node.CurrentControlType = type_id
+    assert probe()['status'] == 'unavailable'
+    node.CurrentIsEnabled = 0
+    assert probe()['status'] == 'disabled'
+    node.CurrentIsEnabled = 1
+    assert probe()['status'] == 'matched' and probe()['enabled'] is True
+    other = SimpleNamespace(**vars(node))
+    other.CurrentIsEnabled = 0
+    probe, _, _ = native_scene(monkeypatch, nodes=[node, other])
+    probe.condition['control_type'] = kind
+    assert probe()['status'] == 'ambiguous'
+
+
+@pytest.mark.parametrize("change", ["enabled", "late_disable", "replace", "missing", "slow", "cancel"])
+def test_button_final_capture_cannot_outlive_its_proof(change):
+    clock, shots = Clock(), []
+    def capture():
+        shots.append(clock.now())
+        if change == "slow":
+            clock.seconds += .6
+        if change == "cancel":
+            clock.cancelled = True
+        return {"sha256": "image"}
+
+    def probe():
+        if shots and change == "missing":
+            return {"status": "absent"}
+        return {**match(2 if shots and change == "replace" else 1),
+                "target_window_handle": 1, "process_id": 2,
+                "enabled": not (shots and change == "late_disable")}
+
+    def run():
+        return module().observe_until_condition(probe, capture, {"status": "absent"},
+            timeout_ms=2000, cancel=clock, clock=clock.now,
+            condition={"control_type":"Button", "text":"Review details"})
+
+    if change == "cancel":
+        with pytest.raises(ValueError, match="cancelled"):
+            run()
+        return
+    frame, proof = run()
+    assert len(shots) == 1 and shots[0] >= 2
+    assert proof["after_sha256"] == frame["sha256"]
+    assert proof["status"] == ("condition_met" if change == "enabled" else "timed_out")
+    assert proof["deadline_exceeded"] is (change == "slow")
 
 
 def test_native_probe_does_not_use_other_window_identity(monkeypatch):

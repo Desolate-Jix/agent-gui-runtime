@@ -374,9 +374,8 @@ class FunctionMemoryCatalog:
         if not learning_enabled(self.root.parent):
             raise ValueError("function_memory_automatic_learning_disabled")
 
-    def save(self, definition, *, parent_revision_sha256=None, automatic_review=None):
+    def save(self, definition, *, parent_revision_sha256=None, automatic_review=None, standalone_source=None):
         definition = _definition(definition)
-        identity = definition["memory_id"]
         revision = sha256(_canonical(definition)).hexdigest()
         if automatic_review is not None:
             automatic_review = self._review_record(**automatic_review)
@@ -387,35 +386,96 @@ class FunctionMemoryCatalog:
         with _exclusive(self.root):
             if automatic_review is not None:
                 self._require_learning()
-            if artifact_io_path(self._state_path(identity)).exists():
-                state = self._read_state(identity)
-                if revision in state["revisions"]:
-                    entry = self._entry(state, revision)
-                    if automatic_review is not None and (
-                        entry["latest_revision_sha256"] != revision or entry["review"] != automatic_review
-                        or entry["status"] not in {"reviewed", "enabled"}
-                    ):
-                        raise ValueError("function_memory_automatic_revision_changed")
-                    return entry
-                if parent_revision_sha256 != state["latest_revision_sha256"]:
-                    raise ValueError("function_memory_parent_revision_conflict")
-            else:
-                if parent_revision_sha256 is not None:
-                    raise ValueError("function_memory_parent_revision_conflict")
-                state = {"schema_version": "function_memory_catalog.v1", "memory_id": identity,
-                         "latest_revision_sha256": revision, "enabled_revision_sha256": None, "revisions": {}}
-            path = self.root / identity / "revisions" / f"{revision}.json"
-            if artifact_io_path(path).exists():
-                if _canonical(json.loads(read_artifact_bytes(path))) != _canonical(definition):
-                    raise ValueError("function_memory_revision_conflict")
-            else:
-                _atomic_write(path, definition)
-            state["revisions"][revision] = {"parent_revision_sha256": parent_revision_sha256,
-                "status": "reviewed" if automatic_review is not None else "draft",
-                "review": automatic_review, "validation_run_id": None}
-            state["latest_revision_sha256"] = revision
-            self._write_state(state)
-            return self._entry(state, revision)
+            if standalone_source is not None:
+                from .menu_sources import check_standalone
+                check_standalone(self.root, *standalone_source)
+            return self._save_locked(definition, revision, parent_revision_sha256, automatic_review)
+
+    def save_menus(self, definitions, *, live=False, legacy=False, sources=(), preparations=()):
+        """Publish a proven demonstration together. Never advance an existing revision."""
+        from .automation_settings import live_assistance_enabled
+
+        definitions = [_definition(value) for value in definitions]
+        if not definitions or len({item["memory_id"] for item in definitions}) != len(definitions):
+            raise ValueError("function_memory_duplicate_menu")
+        review = self._review_record(reviewer_kind="runtime",
+            reviewer_id="verified-live-menu" if legacy else "verified-recorded-menu",
+            reason="Verified original click sources, local labels, distinct menu captions and changed "
+                   "after-images. Current task verification remains required.")
+        entries, created = [], []
+        with _exclusive(self.root):
+            self._require_learning()
+            if live and not live_assistance_enabled(self.root.parent):
+                raise ValueError("function_memory_live_assistance_disabled")
+            try:
+                for definition in definitions:
+                    identity = definition["memory_id"]
+                    revision = sha256(_canonical(definition)).hexdigest()
+                    state_path = artifact_io_path(self._state_path(identity))
+                    if not state_path.exists():
+                        path = artifact_io_path(self.root / identity / "revisions" / f"{revision}.json")
+                        new_dirs = [d for d in (path.parent, state_path.parent) if not d.exists()]
+                        created.append((state_path, None if path.exists() else path, new_dirs))
+                    else:
+                        # Source IDs affect recipe IDs even for byte-identical demonstrations.
+                        state = self._read_state(identity)
+                        if len(state["revisions"]) == 1 and revision not in state["revisions"]:
+                            from .menu_sources import same_menu_pixels
+                            existing = self._entry(state)
+                            if (existing["status"] in {"reviewed", "enabled"} and existing["review"] == review
+                                    and same_menu_pixels(self.root.parent, existing["definition"], definition)):
+                                entries.append(existing)
+                                continue
+                    entries.append(self._save_locked(definition, revision, None, review))
+                if sources or preparations:
+                    from .menu_sources import absorb_sources
+                    absorb_sources(self, sources, preparations)
+            except Exception:
+                # Only remove files absent on entry while still holding the
+                # catalog lock. Existing or disabled revisions are untouched.
+                for state_path, path, new_dirs in reversed(created):
+                    state_path.unlink(missing_ok=True)
+                    if path is not None:
+                        path.unlink(missing_ok=True)
+                        for directory in new_dirs:
+                            try:
+                                directory.rmdir()
+                            except OSError:
+                                pass  # A pre-existing nonempty directory is not ours.
+                raise
+        return entries
+
+    def _save_locked(self, definition, revision, parent_revision_sha256, automatic_review):
+        identity = definition["memory_id"]
+        if artifact_io_path(self._state_path(identity)).exists():
+            state = self._read_state(identity)
+            if revision in state["revisions"]:
+                entry = self._entry(state, revision)
+                if automatic_review is not None and (
+                    entry["latest_revision_sha256"] != revision or entry["review"] != automatic_review
+                    or entry["status"] not in {"reviewed", "enabled"}
+                ):
+                    raise ValueError("function_memory_automatic_revision_changed")
+                return entry
+            if parent_revision_sha256 != state["latest_revision_sha256"]:
+                raise ValueError("function_memory_parent_revision_conflict")
+        else:
+            if parent_revision_sha256 is not None:
+                raise ValueError("function_memory_parent_revision_conflict")
+            state = {"schema_version": "function_memory_catalog.v1", "memory_id": identity,
+                     "latest_revision_sha256": revision, "enabled_revision_sha256": None, "revisions": {}}
+        path = self.root / identity / "revisions" / f"{revision}.json"
+        if artifact_io_path(path).exists():
+            if _canonical(json.loads(read_artifact_bytes(path))) != _canonical(definition):
+                raise ValueError("function_memory_revision_conflict")
+        else:
+            _atomic_write(path, definition)
+        state["revisions"][revision] = {"parent_revision_sha256": parent_revision_sha256,
+            "status": "reviewed" if automatic_review is not None else "draft",
+            "review": automatic_review, "validation_run_id": None}
+        state["latest_revision_sha256"] = revision
+        self._write_state(state)
+        return self._entry(state, revision)
 
     def get(self, memory_id, revision_sha256=None):
         with _exclusive(self.root):
@@ -595,13 +655,16 @@ class FunctionMemoryCatalog:
             return self._compile(self._entry(self._read_state(memory_id), revision_sha256), inputs, mode,
                                  prepared_context=prepared_context)
 
-    def enable_standalone(self, memory_id, revision_sha256, *, session_dir, execution_request_id):
+    def enable_standalone(self, memory_id, revision_sha256, *, session_dir, execution_request_id, standalone_source=None):
         """Enable a single automatic click from its own original standalone trial."""
         from .automatic_step import validate_standalone_trial
         _identifier(revision_sha256, "revision", _SHA256)
         _identifier(execution_request_id, "execution_request_id")
         with _exclusive(self.root):
             self._require_learning()
+            if standalone_source is not None:
+                from .menu_sources import check_standalone
+                check_standalone(self.root, *standalone_source)
             state = self._read_state(memory_id)
             entry = self._entry(state, revision_sha256)
             if entry["status"] == "disabled":

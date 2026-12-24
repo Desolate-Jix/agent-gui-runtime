@@ -1,12 +1,46 @@
-## Runtime 0.1.13 · Function Learning
+## Runtime 0.1.14 · Function Learning
 
-在工作台勾选 **自动学习并复用已完成的固定操作** 后，正常提交操作或计划即可。Runtime 按原始回执保存可复用的按钮，用本轮截图和原任务的核验条件处理后续调用。读取原请求或计划状态中的 `automatic_learning`，区分已保存、试运行、启用和复用。需要人工编排或修改功能时，可通过 `instant_memory` 选择修订，再将编译得到的 `start_command` 交给 `instant_run`。[安装与使用](docs/releases/FUNCTION_LEARNING_0113.md#中文) · [功能记忆 API](docs/development/FUNCTION_MEMORY_API.md)
+在工作台勾选 **自动学习并复用已完成的固定操作** 后，正常提交操作或计划即可。Runtime 按原始回执保存可复用的按钮，用本轮截图和原任务的核验条件处理后续调用。读取原请求或计划状态中的 `automatic_learning`，区分已保存、试运行、启用和复用。需要人工编排或修改功能时，可通过 `instant_memory` 选择修订，再将编译得到的 `start_command` 交给 `instant_run`。[安装与使用](docs/releases/FUNCTION_LEARNING_0114.md#中文) · [功能记忆 API](docs/development/FUNCTION_MEMORY_API.md)
 
-With **Automatically learn and reuse completed fixed actions** enabled in the workbench, submit the usual click or task plan. Inspect `automatic_learning` on the original request or plan status to distinguish a saved function, a trial and an enabled reuse. For a manually composed function, select and compile the exact revision via `instant_memory`, then run its `start_command` through `instant_run`. [Setup and usage](docs/releases/FUNCTION_LEARNING_0113.md#english)
+With **Automatically learn and reuse completed fixed actions** enabled in the workbench, submit the usual click or task plan. Inspect `automatic_learning` on the original request or plan status to distinguish a saved function, a trial and an enabled reuse. For a manually composed function, select and compile the exact revision via `instant_memory`, then run its `start_command` through `instant_run`. [Setup and usage](docs/releases/FUNCTION_LEARNING_0114.md#english)
+
+0.1.14 可在一次示范中学习多个固定菜单。开启自动学习后，工作台在录制结束时用 `learn_recording` 本地拆分。对于 Agent 完成的示范，按原顺序把全部点击请求 ID 交给 `learn_actions`。逐项读取 `functions[]`，每次重新准备数据，首次试运行并核对业务结果后才启用对应修订。遇到不确定结果查原回执，勿重放。GPT Live 默认关闭。仅在收到 `live_assistance_required` 且已有单独授权的观察客户端时，才用 `learn_live` 导入与原图对应的完整观察事件。没有客户端就保留示范。详见[本地与 Live 导入](docs/development/FUNCTION_MEMORY_API.md#从一次示范中提取固定菜单)。
+
+Runtime 0.1.14 can learn several fixed menus from one demonstration. With automatic learning on, Studio runs `learn_recording` locally after recording stops. For an Agent demonstration, pass all original click request IDs in order to `learn_actions`. Read every entry in `functions[]`. Prepare fresh data for each run and verify the first trial against that data before enabling each revision. Inspect uncertain receipts without replaying actions. GPT Live is off by default. Use `learn_live` only after `live_assistance_required` and with a separately authorized observer whose complete turn matches the original frames. Otherwise keep the demonstration for editing.
 
 跨聊天使用同一功能库时，每个聊天独立连接 Runtime。上一项任务的输入、审核和业务核验都已结束时，在原连接调用 `instant_stop`，读 `instant_status` 直到 `cleanup_verified=true` 再断开。只读任务也需要这一收尾。工作台可以保持关闭，保存的功能可供下一次聊天发现。
 
 Each chat connects to the same local library. Once all input, reviews and business checks for the task have settled, call `instant_stop` on the original connection and poll `instant_status` until `cleanup_verified=true` before disconnecting. This also applies to read-only tasks. The workbench can stay closed and the next chat can discover saved functions.
+
+放弃待核验的计划时，若 `instant_stop` 返回 `stop_requested=false`，请在原连接用 `instant_result` 回读 `task_plan_cancel_request_id` 和未决请求。取消完成后再次调用 `instant_stop`，等待 `cleanup_verified=true` 且 `host_alive=false` 再断开。Python 调用方可用 [stop_and_wait 或 stop_and_wait_async](scripts/session_cleanup.py) 处理取消和收尾。输入结果未知或清理超时应保留连接和原回执，不重放操作。
+
+When abandoning a plan awaiting verification, `instant_stop` can return `stop_requested=false`. Use `instant_result` on the same connection to read `task_plan_cancel_request_id` and outstanding requests. After cancellation settles, call `instant_stop` again. Wait for `cleanup_verified=true` and `host_alive=false` before disconnecting. Python callers can use [stop_and_wait or stop_and_wait_async](scripts/session_cleanup.py) for cancellation and cleanup. If input remains uncertain or cleanup times out, retain the connection and original receipts without replaying input.
+
+### 自动选择执行方式 / Automatic routing in 0.1.14
+
+直接提交普通命令。`form_fill` 内的连续文本框提供真实的 `label`、`field_goal` 和 `text` 即可，无需填写分组或等待策略。Runtime 先定位，再根据当前窗口的无障碍控件信息判断下一字段是否能用 Tab 到达。证据不足时重新定位，Tab 后若实际焦点不符，停在输入前。每次写入都回读。旧版 `0.1.13` 仍按原行为执行。
+
+Submit ordinary commands. For adjacent text fields in a `form_fill` request, provide the actual `label`, `field_goal` and `text`. Runtime uses current accessibility evidence to decide whether to try Tab. It requests fresh localization if evidence is insufficient, stops before writing if focus differs after Tab, and reads back every value. Installed `0.1.13` keeps its original behavior.
+
+普通单击只在同一复选框或单选框已切换且局部画面稳定时自动缩短观察。标准模态框关闭后，若返回 `window_return.status=parent_restored`，检查同一回执的父窗新图。仍需核对附件或业务结果。原始子窗证据保留在 `result.observation`。不确定时不要重发输入。
+
+Ordinary single clicks can return sooner when the same checkbox or radio button changes state and its local image settles. On `window_return.status=parent_restored`, verify the actual attachment or other outcome in the fresh parent image on that receipt. The original dialog evidence stays in `result.observation`. Never repeat uncertain input.
+
+### 等待与核验 / Waiting for the result
+
+Runtime 0.1.14 按操作选择等待方式。表单逐项回读，等待期间只读。独立 `grounding_execute` 对跳转、加载和不确定的操作保留默认的 2 秒。仅在明确的局部变化（如展开菜单）使用 `command.observation_mode="local_transition"` 提前看图。只有已知可靠且唯一的新完成文字才用 `command.observation_condition` 的 `Text` 提前取图。按钮、链接和文档等到完整观察期后还要确认同一控件仍可用。两项互斥。超时、仍在加载或结果矛盾时保留原 ID，停下复核，禁止自动继续或重放。
+
+Runtime 0.1.14 reads back each form field. Standalone `grounding_execute` keeps the full 2 seconds for navigation, loading and unknown effects. Use `command.observation_mode="local_transition"` only for changes such as opening a local menu. Only use `command.observation_condition` with `Text` for an early return on a unique, reliable completion message. Buttons, links and documents require a final enabled check after the full observation period. Do not combine them. On timeout, loading or contradictory evidence keep the original IDs and pause for review. Never infer success from a stable image or advance automatically on an uncertain result.
+
+### 人工审核交回 / Handing a draft to a person
+
+**Runtime 0.1.14** 在 Windows 上用本安装的 `scripts/execution_client.py` 启动常规、非管理员会话。先确认 `ready.before_disconnect.window_lifetime=independent_of_mcp`。保留页面时不要提交表单、退出账号、关闭窗口或隐藏状态条。核对最后一次操作的原回执后发送 `{"action":"handoff"}`，等待 `event=finished`，同时检查 `cleanup_verified`、`input_settlement_verified`、`handoff_verified` 均为 true，`unresolved_request_ids` 为空。交回证明仅涵盖自动化收尾。若 `receipt_review_required=true`，核对 `late_receipts` 和原记录。页面内容和提交决定留给本人核对。
+
+**Runtime 0.1.14** Start the non-admin Windows JSONL client from its own installation. Check for `ready.before_disconnect.window_lifetime=independent_of_mcp` before relying on a newly launched window. Leave the form open and signed in. Inspect the last original receipt, send `{"action":"handoff"}`, then wait for `event=finished` with `cleanup_verified`, `input_settlement_verified` and `handoff_verified` all true and no `unresolved_request_ids`. This verifies automation shutdown only. When `receipt_review_required=true`, inspect `late_receipts` and the original records. Leave the page and final submission to the person.
+
+直接接 MCP 时在原连接调用 `instant_stop` 并轮询清理。管理员、跨安装、第三方 stdio 和已发布的 0.1.13 客户端可能在断开时回收其启动的应用。需保留页面时先独立打开应用，再通过 `discover` 和 `select` 选择已核对的窗口。遇到未决输入、回执缺失或清理异常，保留会话和原请求 ID，不重放。详见[批量填写与交回](docs/verification/FORM_REVIEW_HANDOFF.md)。
+
+Direct MCP callers use `instant_stop` and poll on the original connection. Admin, cross-installation, third-party stdio and released 0.1.13 clients may reap launched apps at disconnect. For review, open the application independently and use `discover` and `select` to bind the verified window. Preserve the session evidence and original request IDs on uncertainty. Never replay input. See [form batches and handoff](docs/verification/FORM_REVIEW_HANDOFF.md).
 
 默认的计划状态保留当前审核、待处理请求和步骤历史。需要核对完整准备或核验记录时，用 `instant_status(detail="full")` 查看当前状态，或用 `instant_result(request_id=原请求ID, detail="full")` 查当次回执。若选窗回执提示 `application_unavailable`，先重新观察当前应用，再查找记忆。
 
@@ -51,7 +85,7 @@ See the [function memory API](docs/development/FUNCTION_MEMORY_API.md) for reque
 
 新入口隔离父进程遗留的 Decision profile，仅支持普通权限会话；`--administrator` 在连接前明确拒绝。旧的显式来源与管理员配置保持原合同。 / The new entry isolates an inherited Decision profile and supports ordinary-permission sessions only; administrator mode is rejected before connecting. Existing explicit-source and administrator routes keep their contracts.
 
-首版高层入口仅开放新图定位点击闭环：`agent_prepare` → 实际读取原图 → `agent_resolve` → `agent_continue` → 读取真实结果及后图 → `agent_verify`。原请求和后续外层请求由同一个状态对象关联；等待中使用 `agent_status`，不重发动作。取消须确认真实终态，任务结束用 `agent_complete`，随后 `finish` 关闭自有会话。不能将清理完成、动作派发完成或调用方判断混同为 Runtime 独立证明业务成功。具体参数、证据合同和能力矩阵见 [当前 Agent 模式](docs/development/CURRENT_AGENT_MODE.zh-CN.md)。
+首版高层入口仅开放新图定位点击闭环：`agent_prepare` → 实际读取原图 → `agent_resolve` → `agent_continue` → 读取真实结果及后图 → `agent_verify`。原请求和后续外层请求由同一个状态对象关联；等待中使用 `agent_status`，不重发动作。取消须确认真实终态，任务结束用 `agent_complete`，随后用 `finish` 关闭自有会话。保留人工审核页时按上文使用支持的 `handoff`。不能将清理完成、动作派发完成或调用方判断混同为 Runtime 独立证明业务成功。具体参数、证据合同和能力矩阵见 [当前 Agent 模式](docs/development/CURRENT_AGENT_MODE.zh-CN.md)。
 
 Use the managed persistent client with explicit original-image transport and current-vision declarations; input authorization remains separate. The first adapter supports a fresh-image click/resolve/continue/result-review loop, with original-ticket reads and explicit completion. It does not invoke an extra model, supply a standalone Decision service, or infer vision from a client/model name. Model usage in the hosting client still applies. See the [mode guide and support matrix](docs/development/CURRENT_AGENT_MODE.md). Existing explicit recognition-source routes retain their contracts; source and installed acceptance are recorded separately.
 
@@ -304,7 +338,12 @@ Run `prepare.start_call` and each explicit `continue` via `instant_run` with the
 5. **诊断与执行分开 / Separate diagnosis.** 正常链路内不读源码、不调研模型、不更新文档；失败则停止正常链路，提取该失败的必要日志、修复，再按项目要求复验。文字进度在开始占用键鼠、阻塞或收尾时集中报告，不让逐字段旁白拉长批次间隔。 / Keep unrelated investigation out of healthy batches. On failure, diagnose before resuming. Consolidate narration around input ownership, blockers and completion.
 6. **诚实计时 / Honest timing.** 调用方计时应记录 dispatch、pending received、result received、review complete、next dispatch；资料问题另记 asked/answered。能获取服务端 finished_at 时单列“结果完成到取回”的延迟。没有主模型请求起止数据时，review 到 dispatch 只叫调用方处理时间，不叫纯推理时间；用户等待可能与执行重叠，不能重复相加。 / Record dispatch/pending/result/review/next-dispatch and separate question timestamps where instrumentation is available. Report retrieval lag against server completion; do not call uninstrumented caller processing model inference or double-count overlapping user waits.
 
+7. **同页批量填写 / Form batches.** 确认相邻文本框有唯一无障碍标签、Tab 顺序稳定后，用 `text_navigation="tab_groups"` 并声明同一 `tab_group`。逐字段核对回读，再读取 `completed_fields`、`interrupted_at` 和 `unattempted_fields`。后者排除可能已写入的中断项。遇到文件框、遮挡或焦点变化时停下，核对窗口和原回执。 / Group only contiguous, uniquely labelled text fields in known Tab order. Read back each field. Separate the completed prefix and interrupted field from the untouched suffix. Inspect the original receipt and window when a picker, obstruction or focus change appears.
+8. **回执等待 / Receipt waits.** 服务器声明支持时，可用同一外层 ID 的 `instant_result(wait_ms=1000)` 有界等待。内层 `agent_command.v1` 仍在运行时，以新外层 ID 请求 `agent_command_status`，保留原 `command_id`。 / When advertised, use bounded `instant_result` waits on the original outer ID. A running inner worker needs a new status request with its original command ID.
+
 单步章节中的“返回后再决定”适用于依赖新观察的动作；不要求把已支持、已规划的 `form_fill` 或 `input_sequence` 拆成逐键调用。调度规则不是已有自动调度器，也不意味着当前宿主或发布包已更新。 / Single-step guidance applies to observation-dependent actions, not splitting supported preplanned batches into individual keystrokes. This is a caller policy, not a shipped autonomous scheduler or a running-host update.
+
+**本地 Python 调用方 / Local Python callers.** 用同一条 `ExecutionClient` 连接，按[表单调用示例](docs/verification/FORM_REVIEW_HANDOFF.md#local-python-caller)把已确认的相邻文本框合批。只把当前待定位原图交给识图方，保留原回执供核对。文件选择框关闭后先核对父窗口与附件，不重发 Enter。 / On one connection, [group known adjacent text fields](docs/verification/FORM_REVIEW_HANDOFF.md#local-python-caller), send only the requested original frame for grounding, and retain original receipts. When a picker closes, verify the parent and the attachment before proceeding. Never replay Enter.
 
 ### Codex 连续视觉会话适配 / Codex visual-session adapter
 
@@ -349,7 +388,7 @@ Instant-mode operations only, not learning. Use this framework for the user's su
 
 **源码恢复契约 / Source recovery contract:** `keyboard_target_not_foreground` 携带拒绝当刻两个 HWND，`phase=not_dispatched` 只证明没有派发该按键；先处理/取消已识别的弹窗，再选择目标并看图，用新请求继续。取消关闭后可明确再次调用 `close_launched_window`；同一模态等待不重复关闭，`instant_result` 查询不产生关闭动作。 / Inspect and resolve the actual focus/modal state before a new request; a new explicit close can follow observed modal dismissal, while receipt reads and pending-modal checks never resend. [边界 / Limits](docs/verification/EXECUTION_FOCUS_RECOVERY.md)。
 
-**源码候选的跨宿主启动窗口收尾 / Source-candidate recovered launch cleanup:** 正常任务仍先关闭本会话启动窗口，再 stop/断连。若原宿主已经正常停止，先用既有 epoch recovery 读取同一准入到 ready；仅对带完整 `launched_window_ownership.v1` 的原成功新 launch，显式提交 `command={"kind":"close_launched_window","handle":原launch的handle,"process_id":原launch的process_id,"request":{"admission_request_id":"原ready准入ID","launch_request_id":"原新launch请求ID"}}`。读取原实际 ID，不猜 HWND/PID、不用 select/focus 授予归属；ID 沿用 1–80 字符小写 ASCII 校验。服务核对原命令/响应 SHA、输入/资源证明和前后原生身份，未知关闭不重发；pending 时继续检查实际弹窗，不自动重复 close。旧无证明响应不补写。此为源码候选新增接口，不代表已安装正式 v0.1.1 更新；T15 只验收单层同窗口生命周期。 / After normal owner shutdown, finalize the same existing epoch admission to ready, then explicitly close a proven original new launch using the original admission/launch IDs. Source hashes, terminal/resource proof and native identity are revalidated; selection grants no ownership, pending requires actual modal inspection, and unknown closure is never replayed. This source-only extension has bounded single-layer lifecycle evidence and is not an installed stable-release update. [契约与证据 / Contract and evidence](docs/verification/RECOVERED_LAUNCH_CLEANUP.md)。
+**源码候选的跨宿主启动窗口收尾 / Source-candidate recovered launch cleanup:** 只在获准清理测试窗口时关闭它，再 stop/断连。保留给用户的页面按上文交回。若原宿主已经正常停止，先用既有 epoch recovery 读取同一准入到 ready；仅对带完整 `launched_window_ownership.v1` 的原成功新 launch，显式提交 `command={"kind":"close_launched_window","handle":原launch的handle,"process_id":原launch的process_id,"request":{"admission_request_id":"原ready准入ID","launch_request_id":"原新launch请求ID"}}`。读取原实际 ID，不猜 HWND/PID、不用 select/focus 授予归属；ID 沿用 1–80 字符小写 ASCII 校验。服务核对原命令/响应 SHA、输入/资源证明和前后原生身份，未知关闭不重发；pending 时继续检查实际弹窗，不自动重复 close。旧无证明响应不补写。此为源码候选新增接口，不代表已安装正式 v0.1.1 更新；T15 只验收单层同窗口生命周期。 / After normal owner shutdown, finalize the same existing epoch admission to ready, then explicitly close a proven original new launch using the original admission/launch IDs. Source hashes, terminal/resource proof and native identity are revalidated; selection grants no ownership, pending requires actual modal inspection, and unknown closure is never replayed. This source-only extension has bounded single-layer lifecycle evidence and is not an installed stable-release update. [契约与证据 / Contract and evidence](docs/verification/RECOVERED_LAUNCH_CLEANUP.md)。
 
 **明确单词目标 / Explicit word targets（test.5）：** `Double-click the word "East" at the end of the line` 会保持词级目标并使用独立词框；不要把整行框或模型点当作目标命中证据。双击可能包含尾随空格，替换前读取实际选区或原图，效果不明时不自动重放。 / Preserve word identity, inspect actual selection and trailing whitespace before replacement, and never infer success from dispatch. [实测边界 / Limits](docs/verification/EXECUTION_WORD_CONTEXT_FIX.md)。
 
@@ -359,7 +398,7 @@ Instant-mode operations only, not learning. Use this framework for the user's su
 
 **解释器一致 / One interpreter:** MCP服务及OCR取证脚本都使用本包安装后的 `.venv\Scripts\python.exe`（Python3.11，`rapidocr-onnxruntime==1.4.4`）。不要使用PATH里的其他 `python`；旧OCR1.2.3不提供词级元数据。出现缺字符元数据错误时报告解释器路径和OCR版本，不跳过错误或改用整行框充当单词定位。 / Use the locked package venv for services and helpers; old OCR1.2.3 lacks word metadata. Report interpreter/version on this error instead of weakening geometry validation.
 
-**客户端常见错误 / Client pitfalls:** `instant_submit` 返回 `pending` 不是操作失败或最终回执；只轮询原 request_id 的 `instant_result`，不要重复提交动作。已停止会话不会被默认 `instant_start()` 自动重开，需要显式 `new_session=true`。正常结束时，在断开 MCP 前用 `close_launched_window` 关闭本会话启动的测试窗口，再 stop 并轮询清理状态。 / Pending requires polling, not replay. Explicitly request a new session after stop; close session-owned test windows before stopping/disconnecting.
+**客户端常见错误 / Client pitfalls:** `instant_submit` 返回 `pending` 不是操作失败或最终回执；只轮询原 request_id 的 `instant_result`，不要重复提交动作。已停止会话不会被默认 `instant_start()` 自动重开，需要显式 `new_session=true`。若测试窗口明确需要关闭，在断开 MCP 前用 `close_launched_window` 关闭本会话启动的测试窗口，再 stop 并轮询清理状态。 / Pending requires polling, not replay. Explicitly request a new session after stop; only close test windows authorized for disposal. Preserve review pages.
 
 1. `instant_start(new_session=true)`，随后查询 `instant_status`，等 `phase=ready`。同一任务保持同一 MCP 连接；断连会触发宿主收尾。 / Start a fresh session, poll until ready, and keep one continuous MCP connection for the task. Disconnect initiates host cleanup.
 2. `instant_submit` 提交 `discover`，使用同一个 request_id 轮询 `instant_result`，从回执读取真实窗口与应用目录。 / Discover real windows and app catalog; poll the submitted ID.
@@ -387,9 +426,9 @@ Launch uses an observed app_id with optional url; select requires real handle/pr
 {"request_id":"form-batch-01","command":{"kind":"form_fill","request":{"text_navigation":"tab_sequence","fields":[{"kind":"text","field_goal":"Customer name:","label":"Customer name:","text":"Test Person"},{"kind":"text","field_goal":"Telephone:","label":"Telephone:","text":"0000000000"},{"kind":"text","field_goal":"E-mail address:","label":"E-mail address:","text":"test@example.invalid"}]}},"images":"after","detail":"compact","wait_ms":25000}
 ```
 
-此例为 `instant_run`，只适用于已观察到的相同标签与 Tab 顺序。默认 `text_navigation=recognize_each` 可混合字段；`tab_sequence` 只接受具名文本，首项定位后每次 Tab 复验下一标签，不对错误焦点继续输入。完整当前 UIA 唯一可写字段可在模型调用前提供真实中心；证据缺失保留视觉路径。/ This example uses `instant_run` and observed labels/order. Default recognize-each supports mixed fields. Tab mode accepts labelled text only, verifies each next focus, and stops on mismatch. Unique current writable-control geometry may be used before inference; missing evidence retains visual localization.
+此例为 `instant_run`，只适用于已观察到的相同标签与 Tab 顺序。0.1.14 默认 `auto`，可显式用 `text_navigation=recognize_each` 逐项定位；`tab_sequence` 只接受具名文本，首项定位后每次 Tab 复验下一标签，不对错误焦点继续输入。完整当前 UIA 唯一可写字段可在模型调用前提供真实中心；证据缺失保留视觉路径。/ This example uses `instant_run` and observed labels/order. Runtime 0.1.14 defaults to automatic routing. Choose recognize_each to localize each field individually. Tab mode accepts labelled text only, verifies each next focus, and stops on mismatch. Unique current writable-control geometry may be used before inference; missing evidence retains visual localization.
 
-日期示例：`{"kind":"date","field_goal":"Click the input labelled \"Date picker\"","value":"2026-10-15","format":"MM/DD/YYYY"}`。仅日期文本录入与读回，不自动点击日历。文件选择仍是独立流程：按钮→发现并选择原生文件窗口→填写用户批准的确切测试路径→核对→打开→重新选择原表单检查附件名；可能即时上传，不等于最终提交。/ Dates are formatted text input/readback, not calendar navigation. File selection remains an explicit native-dialog journey and may upload immediately; it is not final form submission.
+日期示例：`{"kind":"date","field_goal":"Click the input labelled \"Date picker\"","value":"2026-10-15","format":"MM/DD/YYYY"}`。仅日期文本录入与读回，不自动点击日历。文件选择仍是独立流程：按钮→发现并选择原生文件窗口→填写用户批准的确切测试路径→核对→打开→检查原表单上的附件名（未自动交回时先确认并绑定原窗口）；可能即时上传，不等于最终提交。/ Dates are formatted text input/readback, not calendar navigation. File selection remains an explicit native-dialog journey and may upload immediately; it is not final form submission.
 
 文件控件不是普通文本字段：不要对网页 `File input` 使用 `kind=text` 期待弹出文件窗口。先用 `execute_recognition_plan` 点击当前可见的选择文件按钮，再用 `discover` 取得新对话框的真实 `handle/process_id`，`select` 后才能填写对话框内的文件名。窗口关闭后重新选择原网页并截图核对附件名；无事后帧不等于没执行，禁止盲目重放。原生带助记字母的完整标签如 `打开(O)` 应保留，建议用引号明确标签；修复支持动作宾语中的未加引号助记标题，不将后置用途 `to confirm the file` 当作另一个目标。/ A browser file picker is not a text field. Recognition-click its visible button, discover and select the actual native dialog, then fill its filename. Rebind the web window and inspect the filename after closure. Missing post-action imagery is not proof of no action; do not replay blindly. Preserve full mnemonic captions such as `打开(O)`, preferably quoted. Bare mnemonic action objects are recognized without interpreting a trailing purpose as another target.
 
@@ -492,7 +531,7 @@ Returned/operation_succeeded describes command/input handling, not task success.
 
 请求 ID 在会话内唯一。同 ID、同命令读取原回执；不同命令不得复用 ID。`pending` 继续查询原 ID，`result_unknown` 先检查现场，不能当作没执行。
 
-先提交 `command={"kind":"close_launched_window","handle":本次launch返回的handle,"process_id":本次launch返回的process_id}` 正常关闭自己的测试窗口；不要填写用户原有窗口。随后调用 `instant_stop`，轮询 `instant_status`，直到 `cleanup_verified=true`，最后断连。第一次返回 false 可能只是仍在清理，不是终态失败。重连先用 `instant_start()` 附着历史；确实需要新任务且旧会话清理完成后才用 new_session=true。
+仅在获准关闭本轮测试窗口时，先提交 `command={"kind":"close_launched_window","handle":本次launch返回的handle,"process_id":本次launch返回的process_id}` 正常关闭自己的测试窗口；不要填写用户原有窗口。随后调用 `instant_stop`，轮询 `instant_status`，直到 `cleanup_verified=true`，最后断连。第一次返回 false 可能只是仍在清理，不是终态失败。重连先用 `instant_start()` 附着历史；确实需要新任务且旧会话清理完成后才用 new_session=true。
 
 IDs are unique per session. Reusing an ID retrieves its original receipt and never authorizes replay with different content. Poll pending IDs; unknown results may already have affected the target. Stop and poll until cleanup_verified=true. A transient false is not a final cleanup failure. Reattach before requesting a fresh session.
 

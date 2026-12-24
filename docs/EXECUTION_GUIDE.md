@@ -202,6 +202,10 @@ The 0.0.4 wheel retains its fixed `instant-v0.1.6` download URL and API-route Sk
 
 ## Agent integration
 
+**Runtime 0.1.14** · [Batch fields and return an open draft for review](verification/FORM_REVIEW_HANDOFF.md). On Windows, check the JSONL client's `ready.before_disconnect.window_lifetime` before opening a review page. Only `independent_of_mcp` supports the new `{"action":"handoff"}` command. A direct MCP client still calls `instant_stop` and checks cleanup.
+
+Keep the default 2 seconds before reviewing navigation and unknown clicks. Use `grounding_execute` with `observation_mode="local_transition"` only for a known local change. Only a reliable, newly visible `Text` completion message in `observation_condition` permits an early return. For buttons, links and documents, wait the full interval and recheck availability after capture. A form batch waits for enabled controls and reads back each value. If the result is uncertain, pause and inspect the original receipt.
+
 MCP stdio and the authenticated HTTP service expose the same core tools: `instant_start`, `instant_status`, `instant_run`, `instant_submit`, `instant_result`, `instant_image` and `instant_stop`, plus `instant_recovery_preview` and `instant_recover_session`.
 
 Keep one persistent session and one desktop input owner. Supported requests include single actions, combined input and linear plans. Execution 0.1.6 retains 0.1.4 support for nonempty linear plans without a fixed step-count cap, while retaining per-step validation, context-size limits, evidence checks, cancellation and API/time budgets. Existing 0.1.3 installations retain their build-time contract until explicitly upgraded. See [source checks](verification/UNBOUNDED_TASK_PLANS_20261015.md). Wait expiry is not cancellation: poll the original request ID rather than replaying input. See the [agent guide](../AGENT_GUIDE.md), [task plans](development/TASK_PLAN.md) and [Decision configuration](development/DECISION_API.md).

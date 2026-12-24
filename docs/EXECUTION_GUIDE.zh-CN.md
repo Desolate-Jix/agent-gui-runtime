@@ -194,6 +194,10 @@ flowchart TD
 
 ## Agent 接入
 
+**Runtime 0.1.14** · [批量填写与保留草稿交回](verification/FORM_REVIEW_HANDOFF.md)。Windows 上打开审核页之前，检查 JSONL 客户端的 `ready.before_disconnect.window_lifetime`。只有 `independent_of_mcp` 支持新命令 `{"action":"handoff"}`。直接连接 MCP 时仍需调用 `instant_stop` 并核对清理结果。
+
+跳转和未知点击按默认设置等 2 秒再检查。仅对已知局部变化，在 `grounding_execute` 上指定 `observation_mode="local_transition"`。仅在有可靠且唯一的新完成文字时，用 `observation_condition` 的 `Text` 提前取图。按钮、链接和文档等满观察期，截图后还要确认控件可用。批量表单等待控件启用并逐项读回实际值。结果不确定时先停下并检查原回执。
+
 MCP stdio 提供七个核心工具：`instant_start`、`instant_status`、`instant_run`、`instant_submit`、`instant_result`、`instant_image`、`instant_stop`，另有 `instant_recovery_preview` 和 `instant_recover_session` 两个恢复工具。
 
 保持同一会话、同一桌面输入所有者。支持单步动作、组合输入和线性计划。执行版 0.1.6 保留 0.1.4 的非空线性计划支持，不设固定步数上限；逐步校验、内容大小限制、证据检查、取消和 API／时间预算继续有效。已有 0.1.3 安装在明确升级前保留构建时协议。见[源码验证](verification/UNBOUNDED_TASK_PLANS_20261015.md)。等待到期不等于取消；应查询原请求 ID，避免重放输入。详见 [Agent 指南](../AGENT_GUIDE.md)、[任务计划](development/TASK_PLAN.md) 和 [Decision 配置](development/DECISION_API.md)。

@@ -17,7 +17,7 @@ from zipfile import ZipFile
 
 
 PRODUCT = "AgentGUIRuntimeExecutionPreview"
-BASELINES = {"0.1.12": "0.1.11", "0.1.13": "0.1.12"}
+BASELINES = {"0.1.12": "0.1.11", "0.1.13": "0.1.12", "0.1.14": "0.1.13"}
 DEPENDENCY_CHANGE = "manual_install_required_dependencies_changed"
 PARTIAL_COPY_ERROR = "Only part of a ReadProcessMemory or WriteProcessMemory request was completed"
 
@@ -346,8 +346,8 @@ def check_public_baseline_upgrade(work, assets, target, result):
         function_library_preserved=True, user_file_sha256=preserved, old_uninstaller_completed=True)
 
 
-def check_dependency_boundary(previous, assets, target, baseline, expected, result):
-    """Exercise discovery and refusal on the installed updater, without network or package downloads."""
+def _pinned_updater(previous, assets, target, *, allow_packages=False):
+    """Use the published updater with offline discovery and only the pinned assets."""
     legacy = _legacy_module(previous)
     target = legacy.validate_target(target)
     raw = (assets / "runtime-update.json").read_bytes()
@@ -357,15 +357,26 @@ def check_dependency_boundary(previous, assets, target, baseline, expected, resu
                     "size": len(raw), "digest": "sha256:" + sha256(raw).hexdigest()}]}]).encode()
     requests = []
 
-    class MetadataOnly:
+    packages = {target["payload"]["url"]: assets / "AgentGUIRuntimeExecution-update.zip",
+                target["installer"]["url"]: assets / "AgentGUIRuntimeExecution-Setup.exe"}
+
+    class PinnedTransport:
         def fetch(self, address, max_bytes):
             requests.append(address)
             data = {legacy.RELEASES_URL: listing, url: raw}.get(address)
+            if allow_packages and address in packages:
+                data = packages[address].read_bytes()
             if data is None or len(data) > max_bytes:
                 raise ValueError("unexpected_validation_download")
             return data
 
-    updater = legacy.RuntimeUpdater(previous, transport=MetadataOnly())
+    updater = legacy.RuntimeUpdater(previous, transport=PinnedTransport())
+    return legacy, updater, target, requests, url
+
+
+def check_dependency_boundary(previous, assets, target, baseline, expected, result):
+    """Exercise discovery and refusal on the installed updater, without network or package downloads."""
+    legacy, updater, target, requests, url = _pinned_updater(previous, assets, target)
     marker = previous / ".component-install.json"
     original = digest(marker)
     old_files = [row for row in baseline["files"] if row["path"] != "Uninstall.exe"]
@@ -392,6 +403,45 @@ def check_dependency_boundary(previous, assets, target, baseline, expected, resu
         updater_source_sha256=digest(previous / "app/runtime_update.py"))
 
 
+def check_compatible_upgrade(previous, assets, target, baseline, expected, result, work, environment):
+    """Exercise the published updater before testing the EXE on the restored installation."""
+    legacy, updater, target, requests, url = _pinned_updater(previous, assets, target, allow_packages=True)
+    original = digest(previous / ".component-install.json")
+    source = digest(previous / "app/runtime_update.py")
+    discovered = updater.check()
+    if discovered != target or requests != [legacy.RELEASES_URL, url]:
+        raise ValueError("public_baseline_discovery_mismatch")
+    staged = updater.stage(discovered)
+    confirmation = legacy.target_digest(target)
+    if (staged.get("status") != "staged" or staged.get("target_digest") != confirmation
+            or requests[2:] != [target["payload"]["url"], target["installer"]["url"]]
+            or digest(previous / ".component-install.json") != original or updater._record() != baseline):
+        raise ValueError("compatible_stage_unverified")
+    updater._owned_unchanged(baseline)
+    _assert_user_markers(previous, expected)
+    result.update(discovered_version=discovered["version"], staged=staged, updater_source_sha256=source,
+                  transport="offline pinned release assets")
+    applied = updater.apply(confirmation, health_check=lambda root: _entrypoint_health(root, work, environment))
+    rollback = applied.get("rollback_target") or {}
+    if (applied.get("status") != "applied" or applied.get("version") != target["version"]
+            or applied.get("target_digest") != confirmation or rollback.get("version") != baseline["version"]
+            or digest(previous / "Uninstall.exe") != target["installer"]["sha256"]):
+        raise ValueError("compatible_upgrade_unverified")
+    verify_release_installation(previous, target)
+    _assert_user_markers(previous, expected)
+    result.update(applied=applied, launcher_check=_learning_launcher_check(previous, environment))
+    rolled = updater.rollback(rollback["target_digest"])
+    originals = {item["path"] for item in baseline["files"]}
+    if (rolled.get("status") != "rolled_back" or rolled.get("version") != baseline["version"]
+            or rolled.get("target_digest") != rollback["target_digest"] or updater._record() != baseline
+            or digest(previous / ".component-install.json") != original or updater._pending_path().exists()
+            or any((previous / row["path"]).exists() for row in target["files"] if row["path"] not in originals)):
+        raise ValueError("compatible_rollback_unverified")
+    updater._owned_unchanged(baseline)
+    _assert_user_markers(previous, expected)
+    result.update(passed=True, rolled_back=rolled, old_payload_restored=True, user_data_preserved=True)
+
+
 def check_exe_recovery_upgrade(work, assets, target, result):
     """The formal installer upgrades a genuine old installation in the same root."""
     original_temp = _plain_directory(tempfile.gettempdir())
@@ -414,29 +464,33 @@ def check_exe_recovery_upgrade(work, assets, target, result):
     if old.get("version") != baseline_version or old.get("product_id") != PRODUCT:
         raise ValueError("recovery_baseline_identity_invalid")
     expected = _user_markers(previous)
-    if baseline_version == "0.1.12":
+    if baseline_version in {"0.1.12", "0.1.13"}:
         if old.get("mode") != "check" or digest(previous / "Uninstall.exe") != digest(baseline_setup):
             raise ValueError("recovery_baseline_check_mode_unverified")
+    if baseline_version == "0.1.12":
         result.update(phase="dependency_change", source_update={"passed": False})
         check_dependency_boundary(previous, assets, target, old, expected, result["source_update"])
+    elif baseline_version == "0.1.13":
+        result.update(phase="compatible_upgrade", source_update={"passed": False})
+        check_compatible_upgrade(previous, assets, target, old, expected, result["source_update"], work, environment)
     result.update(phase="exe_upgrade")
     contract = json.loads(run(setup, "--check-install", parent, env=environment))
     if (contract.get("ok") is not True or Path(contract.get("root", "")).resolve() != previous.resolve()
             or not contract.get("learning_arguments") or "setup_function_learning.ps1" not in contract["learning_arguments"]):
         raise ValueError("recovery_upgrade_root_or_learning_entry_changed")
     result.update(contract=contract, installation=verify_release_installation(previous, target), phase="health_check")
-    if baseline_version == "0.1.12" and (contract.get("integration_written") is not False
+    if baseline_version in {"0.1.12", "0.1.13"} and (contract.get("integration_written") is not False
             or digest(previous / "Uninstall.exe") != target["installer"]["sha256"]):
         raise ValueError("recovery_installer_identity_or_integration_changed")
     _assert_user_markers(previous, expected)
-    if baseline_version == "0.1.12":
+    if baseline_version in {"0.1.12", "0.1.13"}:
         result["launcher_check"] = _learning_launcher_check(previous, environment)
     if not _entrypoint_health(previous, work, environment):
         raise ValueError("recovery_upgrade_health_failed")
     _assert_user_markers(previous, expected)
     result.update(phase="uninstall")
     uninstall = run(setup, "--check-uninstall", parent, env=environment)
-    if baseline_version == "0.1.12":
+    if baseline_version in {"0.1.12", "0.1.13"}:
         cleanup = json.loads(uninstall)
         retained = json.loads((previous / ".component-install.json").read_text(encoding="utf-8-sig"))
         if (cleanup.get("ok") is not True or cleanup.get("worker_cleanup_complete") is not True
@@ -523,6 +577,40 @@ def stage_interactive_payload(archive_path, directory):
             "entrypoint": str(directory / "run_cases.py"), "sha256": digest(archive_path), "file_count": len(names)}
 
 
+def _check_compatible_evidence(recovery, target):
+    source = recovery.get("source_update", {})
+    staged, applied, rolled = (source.get(name, {}) for name in ("staged", "applied", "rolled_back"))
+    rollback = applied.get("rollback_target", {})
+    version = target["version"]
+    baseline = BASELINES[version]
+    if (recovery.get("baseline_version") != baseline or recovery.get("configuration_preserved") is not True
+            or recovery.get("uninstaller_completed") is not True or source.get("passed") is not True
+            or source.get("discovered_version") != version or source.get("old_payload_restored") is not True
+            or source.get("user_data_preserved") is not True
+            or any(check.get("launcher_check", {}).get("input_authorized") is not False
+                   for check in (source, recovery))
+            or staged.get("status") != "staged" or staged.get("version") != version
+            or staged.get("installer_sha256") != target["installer"]["sha256"]
+            or staged.get("payload_sha256") != target["payload"]["sha256"]
+            or not staged.get("target_digest") or staged.get("target_digest") != applied.get("target_digest")
+            or applied.get("status") != "applied" or applied.get("version") != version
+            or not rollback.get("target_digest") or rolled.get("target_digest") != rollback.get("target_digest")
+            or rolled.get("status") != "rolled_back" or rolled.get("version") != baseline
+            or rollback.get("version") != baseline):
+        raise ValueError("interactive_compatible_upgrade_unverified")
+
+
+def _uninstall_fresh(setup, installed, environment, target):
+    output = run(setup, "--check-uninstall", installed.parent, env=environment)
+    if target.get("version") == "0.1.14":
+        cleanup = json.loads(output)
+        if (cleanup.get("ok") is not True or cleanup.get("worker_cleanup_complete") is not True
+                or cleanup.get("integration_written") is not False
+                or Path(cleanup.get("root", "")).resolve() != installed.resolve()
+                or any((installed / row["path"]).exists() for row in target["files"])):
+            raise ValueError("fresh_uninstall_incomplete")
+
+
 def finish_interactive_acceptance(report, target, setup):
     """Use the same retained installation; uncertainty preserves its diagnostic state."""
     version = target.get("version", "0.1.12")
@@ -533,7 +621,10 @@ def finish_interactive_acceptance(report, target, setup):
     if any(report["checks"].get(name, {}).get("passed") is not True for name in
             ("fresh_install", "new_updater_deep_path", baseline_key + "_exe_recovery")):
         raise ValueError("interactive_prerequisite_upgrade_checks_unverified")
-    if version == "0.1.13":
+    if version == "0.1.14":
+        _check_compatible_evidence(recovery, target)
+        upgrade = recovery
+    elif version == "0.1.13":
         source = recovery.get("source_update", {})
         if (source.get("passed") is not True or source.get("stage_refusal") != DEPENDENCY_CHANGE
                 or source.get("discovered_version") != version or source.get("package_downloaded") is not False
@@ -565,7 +656,11 @@ def finish_interactive_acceptance(report, target, setup):
         if digest(installed / row["path"]) != row["sha256"]:
             raise ValueError("interactive_changed_installed_release_file")
     report["checks"]["installed_files_after_gui"] = {"file_count": len(target["files"]), "unchanged": True}
-    run(setup, "--check-uninstall", installed.parent, env=test_environment(work))
+    if version == "0.1.14":
+        verify_release_installation(installed, target)
+        if digest(installed / "Uninstall.exe") != target["installer"]["sha256"]:
+            raise ValueError("interactive_installer_identity_changed")
+    _uninstall_fresh(setup, installed, test_environment(work), target)
     report["retained_installation"].update(uninstalled=True)
     upgrade["fresh_uninstaller_completed"] = True
     report["checks"]["fresh_uninstall"] = {"passed": True, "version": version, "root": str(installed)}
@@ -578,7 +673,7 @@ def main(argv=None):
     parser=argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--assets",type=Path,required=True)
     parser.add_argument("--report",type=Path,required=True)
-    parser.add_argument("--expected-version",choices=BASELINES,default="0.1.13")
+    parser.add_argument("--expected-version",choices=BASELINES,default="0.1.14")
     parser.add_argument("--keep-installed",action="store_true")
     parser.add_argument("--interactive-payload",type=Path)
     parser.add_argument("--finish-interactive",action="store_true")
@@ -608,7 +703,7 @@ def main(argv=None):
             raise ValueError("approved_release_manifest_mismatch")
         probe_assets={"probe_function_learning_updater_deep_path.py", "DeepPathProbeFixtures.zip"}
         if (bool(probe_assets.intersection(approved)) != probe_assets.issubset(approved)
-                or (args.interactive_payload is not None or baseline == "0.1.12") and not probe_assets.issubset(approved)):
+                or (args.interactive_payload is not None or baseline != "0.1.11") and not probe_assets.issubset(approved)):
             raise ValueError("new_updater_deep_path_probe_assets_required_together")
         if args.finish_interactive:
             report=json.loads(args.report.read_text(encoding="utf-8"))
@@ -634,6 +729,8 @@ def main(argv=None):
                 or Path(contract.get("root", "")).resolve()!=installed.resolve()):
             raise ValueError("fresh_installer_contract_invalid")
         verify_release_installation(installed,target)
+        if baseline == "0.1.13" and digest(installed / "Uninstall.exe") != target["installer"]["sha256"]:
+            raise ValueError("fresh_installer_identity_changed")
         paths=_learning_launcher_check(installed,temporary_environment)
         rollback=json.loads(run(setup,"--check-integration-failure",fresh,env=temporary_environment))
         if rollback.get("learning_shortcut_rollback") is not True:raise ValueError("learning_shortcut_rollback_unverified")
@@ -659,7 +756,7 @@ def main(argv=None):
         check_exe_recovery_upgrade(work,assets,target,recovery)
         upgrade = legacy if baseline == "0.1.11" else recovery
         if not args.keep_installed:
-            run(setup,"--check-uninstall",fresh,env=temporary_environment)
+            _uninstall_fresh(setup, installed, temporary_environment, target)
         else:
             report["retained_installation"]={"root":str(installed),"uninstalled":False}
             if args.interactive_payload is not None:

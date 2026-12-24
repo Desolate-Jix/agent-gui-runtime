@@ -27,11 +27,12 @@ def read_json_snapshot(path):
     return json.loads(data.decode("utf-8"))
 
 
-def write_json_snapshot(path, value):
+def write_json_snapshot(path, value, *, compact=False):
     path = Path(path)
     temporary = artifact_io_path(path.with_name(path.name + "." + uuid4().hex + ".tmp"))
     path = artifact_io_path(path)
-    temporary.write_text(json.dumps(value, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    layout = {"separators": (",", ":")} if compact else {"indent": 2}
+    temporary.write_text(json.dumps(value, ensure_ascii=False, **layout) + "\n", encoding="utf-8")
     deadline = time.monotonic() + .5
     while True:
         try:

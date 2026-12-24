@@ -83,7 +83,7 @@ def before_capture_sharing_eligible(request, *, shared_observation, function_mem
 
 @contextmanager
 def _settled_observation_scope(*, owner, manager, identity, window_rect, step_id, request, caller, verifier,
-                               before_capture=None, function_memory_grounding=None):
+                               before_capture=None, function_memory_grounding=None, toggle_probe=None):
     if _ACTIVE.get() is not None:
         raise PermissionError('settled observation scopes cannot overlap')
     if owner is None or not isinstance(step_id, str) or not step_id or not callable(caller):
@@ -94,7 +94,7 @@ def _settled_observation_scope(*, owner, manager, identity, window_rect, step_id
         'window_rect': tuple(window_rect), 'step_id': step_id, 'request_sha256': _digest(request),
         'caller': caller, 'verifier': verifier, 'thread': get_ident(), 'active': True, 'claimed': False,
         'before_capture': before_capture, 'before_published': False, 'published_capture': None,
-        'function_memory_grounding': function_memory_grounding}
+        'function_memory_grounding': function_memory_grounding, 'toggle_probe': toggle_probe}
     if not _matches(scope, manager):
         if before_capture is not None:
             raise PermissionError('before_capture scope binding invalid')
@@ -107,6 +107,15 @@ def _settled_observation_scope(*, owner, manager, identity, window_rect, step_id
         # 已复制的 Context 同时失效，不留下跨步骤的诊断承接许可。
         scope['active'] = False
         _ACTIVE.reset(token)
+
+
+def sample_toggle_before_click(*, manager, caller, verifier, point):
+    """Optional read-only timing hint. Never a permission, a target or a persisted UIA handle."""
+    scope = _ACTIVE.get()
+    if scope is None or scope.get('toggle_probe') is None:
+        return
+    if scope['caller'] is caller and scope['verifier'] is verifier and _matches(scope, manager):
+        scope['toggle_probe'].sample_before(point)
 
 
 def publish_before_capture(*, manager, request, caller, verifier, capture):

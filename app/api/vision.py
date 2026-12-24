@@ -30,6 +30,7 @@ from app.operation.locate.contracts import (
     LocateSingleTargetTaskInput,
 )
 from app.operation.locate.service import run_single_target_locate
+from app.operation.recognition.control_target import field_focus_uses_full_context as _field_focus_uses_full_context
 from app.operation.runtime_context import build_operation_runtime_context, operation_trace_link
 from app.operation.visual_asset_matching import match_visual_asset
 from app.learn.workflow_task_result_adapter import (
@@ -2227,18 +2228,6 @@ def _vista_direct_prompt(goal: str, control_target: dict[str, Any] | None = None
     if lowered.startswith(("click ", "locate ", "press ", "tap ")) or text.startswith(("点击", "定位", "选择", "打开")):
         return text
     return f"Click {text}"
-
-
-def _field_focus_uses_full_context(goal, control_target=None):
-    """聚焦字段保留整图语境，不把位置描述重新解释为局部裁图中的另一个字段。"""
-    from app.operation.recognition.control_target import _field_target_label
-    from app.operation.recognition.text_match import explicit_word_target
-    if explicit_word_target(goal) is not None:
-        return False
-    if control_target is not None:
-        return control_target.get("role") == "input"
-    from app.core.local_text_focus import has_local_text_focus
-    return has_local_text_focus() or _field_target_label(goal) is not None
 
 
 def _bbox_around_point(point: dict[str, int], *, image_size: ImageSize, size: int) -> dict[str, int]:

@@ -218,7 +218,7 @@ def _check_interface(recipe, content):
         raise ValueError("target_recipe_interface_evidence_mismatch")
 
 
-def target_source_event_id(library_root, reference):
+def _target_source(library_root, reference):
     """Read only the two immutable, digest-pinned JSON records for discovery.
 
     The normal target loader still verifies images, templates and source
@@ -233,7 +233,21 @@ def target_source_event_id(library_root, reference):
     if not _valid_version(content, interface, digest) or content["version_id"] != recipe["interface_version_id"]:
         raise ValueError("target_recipe_interface_evidence_mismatch")
     _check_interface(recipe, content)
-    return content["source"]["event_id"]
+    return recipe, content
+
+
+def target_source_identity(library_root, reference):
+    _, content = _target_source(library_root, reference)
+    return content["source"]["learning_id"], content["source"]["event_id"]
+
+
+def target_source_regions(library_root, reference):
+    recipe, content = _target_source(library_root, reference)
+    return recipe["evidence_refs"][0]["source_image_sha256"], content["content"]["regions"]
+
+
+def target_source_event_id(library_root, reference):
+    return target_source_identity(library_root, reference)[1]
 
 
 def _check_evidence(library, recipe):
@@ -310,5 +324,5 @@ def recipe_from_template(library, template_reference: dict, action: dict) -> dic
     return {"recipe_id": saved["recipe_id"], "interface_key": scope["interface_key"], "state_key": scope["state_key"]}
 
 
-__all__ = ["validate_target_reference", "save_target_recipe", "load_target_recipe", "target_source_event_id",
+__all__ = ["validate_target_reference", "save_target_recipe", "load_target_recipe", "target_source_identity", "target_source_event_id", "target_source_regions",
            "action_semantics_sha256", "recipe_from_template"]

@@ -339,3 +339,74 @@ def test_failed_explicit_after_decision_cannot_create_the_first_memory(standalon
             "automatic_retry_allowed": False}
     assert state.run("decision-failed", damage=failed)["status"] == "needs_review"
     assert state.catalog.list() == [] and len(state.calls) == 1
+
+
+@pytest.mark.parametrize("case", ["same_goal_other_receipt", "other_source", "other_event", "enabled", "edited"])
+def test_absorb_sources_keeps_unrelated_or_protected_standalone_cards(standalone, case):
+    from app.function_memory.authoring import inspect_runtime_step
+    from app.function_memory.catalog import _exclusive
+    from app.function_memory.menu_sources import absorb_sources
+
+    state = standalone
+    learned = state.run("original")
+    assert learned["status"] == "learned"
+    identity = learned["memory_id"]
+    source = inspect_runtime_step(state.session, "original")
+    source_id, request_id = source["source_id"], "original"
+    if case in {"same_goal_other_receipt", "other_source"}:
+        # Produce a second real receipt without promoting the original to enabled.
+        set_learning_enabled(state.root, False)
+        assert state.run("another")["status"] == "off"
+        set_learning_enabled(state.root, True)
+        other = inspect_runtime_step(state.session, "another")
+        assert other["source_id"] != source_id
+        assert other["application"] == source["application"] and other["action"] == source["action"]
+        source_id = other["source_id"]
+        if case == "same_goal_other_receipt":
+            request_id = "another"
+    elif case == "other_event":
+        request_id = "unrelated"
+    elif case == "enabled":
+        assert state.run("trial")["status"] == "enabled"
+    else:
+        definition = state.catalog.get(identity)["definition"]
+        definition["title"] = "My edited tools shortcut"
+        state.catalog.save(definition, parent_revision_sha256=learned["revision_sha256"])
+
+    revisions = state.catalog.list_revisions(identity)
+    cards = state.catalog.list()
+    with _exclusive(state.catalog.root):
+        absorb_sources(state.catalog, [(identity, source_id, request_id)], [])
+    assert state.catalog.list() == cards
+    assert state.catalog.list_revisions(identity) == revisions
+    assert not (state.catalog.root / ".menu-sources" / source_id / "state.json").exists()
+
+
+def test_absorb_sources_rolls_back_archive_and_only_new_preparation_on_later_failure(standalone):
+    from app.function_memory.authoring import inspect_runtime_step
+    from app.function_memory.catalog import _exclusive
+    from app.function_memory.menu_sources import absorb_sources
+
+    state = standalone
+    learned = state.run("original")
+    identity = learned["memory_id"]
+    source_id = inspect_runtime_step(state.session, "original")["source_id"]
+    original = state.catalog.get(identity)
+    root = state.catalog.root
+    archived = root / ".menu-sources" / source_id
+    preparations = root / ".menu-preparations"
+    old, new = "1" * 64, "2" * 64
+
+    def interrupted_batch():
+        yield identity, source_id, "original"
+        assert (archived / "state.json").is_file() and not (root / identity).exists()
+        assert (preparations / new).is_dir()
+        raise OSError("second source failed")
+
+    with _exclusive(root):
+        absorb_sources(state.catalog, [], [old])
+        with pytest.raises(OSError, match="second source failed"):
+            absorb_sources(state.catalog, interrupted_batch(), [old, new])
+    assert state.catalog.get(identity) == original
+    assert not archived.exists() and not (preparations / new).exists()
+    assert (preparations / old).is_dir()

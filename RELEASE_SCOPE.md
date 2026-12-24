@@ -1,3 +1,9 @@
+## Runtime 0.1.14 · Form filling and Function Learning
+
+Runtime checks adjacent fields before using Tab, verifies each written value, and can return the parent window after a file dialog closes. Function Learning can separate a demonstration into reusable menu actions. Live assistance is optional and off by default. [Release and installation](docs/releases/FUNCTION_LEARNING_0114.md#english)
+
+Runtime 在使用 Tab 前检查相邻字段，逐项回读写入的值，并可在文件对话框关闭后返回原窗口。学习模式可将一次示范拆成可复用的菜单操作。Live 辅助为可选功能，默认关闭。[版本与安装说明](docs/releases/FUNCTION_LEARNING_0114.md#中文)
+
 ## Runtime 0.1.13 · Function Learning
 
 Enable Function Learning once in the bilingual workbench. Across chats, your agent can discover and try saved menu actions, reuse them with new data and check the current result. For upgrades from 0.1.12, use the installer and refresh the managed environment for local OCR. [Release and installation](docs/releases/FUNCTION_LEARNING_0113.md#english)

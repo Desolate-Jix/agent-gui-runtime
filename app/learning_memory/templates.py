@@ -151,7 +151,7 @@ def locate_template(library, events, learning_id, request):
     return match_template_frame(library, request, path, frame)
 
 
-def _button_label_match(library, value, current_raw, band):
+def _button_label_match(library, value, current_raw, band, *, row_shift=0, image_hit=None):
     """Return current label pixels and the same label's recorded correspondence."""
     from PIL import Image
     from .button_text import match_button_text
@@ -170,7 +170,14 @@ def _button_label_match(library, value, current_raw, band):
         before, now = BytesIO(), BytesIO()
         original.crop(original_region).save(before, format="PNG")
         current.crop(current_region).save(now, format="PNG")
-    result = match_button_text(before.getvalue(), now.getvalue(), recorded_to_current_y=top-band["y"])
+        exact = None
+        if image_hit is not None:
+            bx, by = image_hit["x"], image_hit["y"]
+            if (original.crop((x, y, x+w, y+h)).convert("RGB").tobytes()
+                    == current.crop((bx, by, bx+w, by+h)).convert("RGB").tobytes()):
+                exact = (bx-band["x"], by-band["y"], w, h)
+    result = match_button_text(before.getvalue(), now.getvalue(), recorded_to_current_y=top+row_shift-band["y"],
+                               exact_control_bbox=exact)
     if result["status"] != "matched":
         return result, None
     ax, ay, aw, ah = result["recorded_label_bbox"]
@@ -209,7 +216,7 @@ def _label_agrees_with_image(geometry, recorded_target, current_target):
 
 
 def match_template_frame(library, request, path, frame, *, button_row=False, near_button_row=False,
-                         require_recorded_viewport=False, preserve_exact_pixels=False):
+                         require_recorded_viewport=False, preserve_exact_pixels=False, shifted_button_row=False):
     from PIL import Image
     from app.core.image_pixels import decode_pixels
     from app.operation.visual_asset_matching import match_visual_asset
@@ -251,7 +258,14 @@ def match_template_frame(library, request, path, frame, *, button_row=False, nea
     left, top = max(0, x-radius), max(0, y-radius)
     roi = {"x": left, "y": top, "w": min(size["width"], x+w+radius)-left,
            "h": min(size["height"], y+h+radius)-top}
-    if button_row or near_button_row:
+    if shifted_button_row:
+        # Only a paired button resolver can authorize this search. Keep the
+        # recorded vertical radius and check the full width for duplicates.
+        if not button_row or near_button_row or preserve_exact_pixels or size != value["viewport_size"]:
+            raise ValueError("shifted row requires an unchanged button viewport")
+        roi.update(x=0, w=size["width"])
+        base["search_scope"] = "nearby_control_rows"
+    elif button_row or near_button_row:
         top = max(0, y-8)
         roi.update(y=top, h=min(size["height"], y+h+8)-top)
         # A resized window can expose a second copy outside the recorded
@@ -287,12 +301,22 @@ def match_template_frame(library, request, path, frame, *, button_row=False, nea
                 base["pixels_exact"] = crop.convert("RGB").tobytes() == original.convert("RGB").tobytes()
     if button_row:
         base["match_method"] = "row_image"
-        if not ambiguous:
-            reading, label = _button_label_match(library, value, raw, roi)
+        if not ambiguous and (not shifted_button_row or box is not None):
+            shift = 0
+            if shifted_button_row:
+                # The visual hit proposes a row, never a click on its own.
+                # Read the full width of that row with the usual OCR limits.
+                base["row_translation"] = base["reference_geometry"]["translation"]
+                shift = box["y"] - y
+                top = max(0, box["y"]-8)
+                roi.update(y=top, h=min(size["height"], box["y"]+h+8)-top)
+            reading, label = _button_label_match(library, value, raw, roi, row_shift=shift, image_hit=bbox)
             base["local_ocr_used"] = reading.get("local_ocr_used", False)
             text_status = reading.get("recorded_text_status", "unknown")
             base["text_identity"] = {"status": reading["status"], "reason": reading.get("reason"),
                                      "recorded_text_status": text_status}
+            if reading.get("control_reread"):
+                base["text_identity"].update(control_reread=True, band_confidence=reading["band_confidence"])
             ambiguous = reading["status"] == "ambiguous"
             if text_status == "present" and label is not None:
                 if bbox is not None and not _label_agrees_with_image(label["reference_geometry"], recorded_target, bbox):
@@ -305,6 +329,8 @@ def match_template_frame(library, request, path, frame, *, button_row=False, nea
                     base["reference_geometry"] = label["reference_geometry"]
                     score = min(score, reading["confidence"]) if box is not None else reading["confidence"]
                     base["label"] = reading["label"]
+            elif shifted_button_row:
+                bbox = None
             elif text_status != "absent" or reading["status"] != "not_matched":
                 # An uncertain reading of the teaching image cannot disprove
                 # a byte-identical current control. This evidence is available

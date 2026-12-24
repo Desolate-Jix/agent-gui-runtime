@@ -1,5 +1,5 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="600" height="470" viewBox="0 0 600 470" role="img" aria-labelledby="title desc">
-  <title id="title">Agent Review Instant · Function Learning · v0.1.13</title>
+  <title id="title">Agent Review Instant · Function Learning · v0.1.14</title>
   <desc id="desc">A Notepad example. The agent learns the zoom menu, tries it on a different note and reuses it across chats. The main agent checks the zoom and the text.</desc>
   <defs>
     <linearGradient id="bg" x1="0" y1="0" x2="0.95" y2="1">
@@ -22,7 +22,7 @@
     <rect x="0" y="-11" width="40" height="22" rx="11" fill="#58e1ca"/><circle cx="29" cy="0" r="7.25" fill="#0b2941"/>
     <text x="153" y="7" fill="#86e6ff" font-size="17" font-weight="700">FUNCTION LEARNING</text>
     <path d="M266 -9v18" stroke="#487298" stroke-width="1.5"/>
-    <text x="311" y="6" fill="#bdcff0" font-size="18" font-weight="600">v0.1.13</text>
+    <text x="311" y="6" fill="#bdcff0" font-size="18" font-weight="600">v0.1.14</text>
   </g>
     <text x="300" y="111" fill="#f5f9ff" font-size="44" font-weight="700">Agent Review Instant</text>
     <rect x="47" y="140" width="506" height="56" rx="28" fill="#0a172a" stroke="#315276" stroke-width="1.5"/>

@@ -13,7 +13,7 @@ from uuid import uuid4
 
 from app.core.agent_grounding_target import AgentGroundingTarget
 from app.runtime_activity import observe_job_status
-from app.core.json_snapshot import write_json_snapshot
+from app.core.json_snapshot import write_json_snapshot as _write_json_snapshot
 from app.execution.form_fill import run_form_fill
 from app.execution.input_sequence import run_input_sequence
 from app.vision.grounding_contract import GroundingResult
@@ -22,8 +22,11 @@ from app.vision.field_review_wait import FieldReviewWait
 from app.vision.pre_action_review_wait import PreActionReviewWait
 
 
-
-
+def write_json_snapshot(path, state):
+    # 表单每个派发边界都保留完整原件，只省 JSON 排版字符。
+    progress = state.get("progress")
+    compact = isinstance(progress, dict) and progress.get("contract_version") == "form_fill_v1"
+    _write_json_snapshot(path, state, compact=compact)
 
 
 class _Cancelled(AgentCommandCancelled):
@@ -46,6 +49,34 @@ class _CoordinatorProxy:
 
     def __getattr__(self, name):
         return getattr(self._job.manager.coordinator, name)
+
+    def form_wait_cancelled(self):
+        return bool(self._job.cancelled)
+
+    def form_cancellation_before_dispatch(self, error, completed_steps):
+        """仅用当前 worker 的原派发账本确认尚未开始的表单动作。"""
+        job, manager = self._job, self._job.manager
+        if type(error) is not _Cancelled or job.command["kind"] != "form_fill":
+            return None
+        with manager._condition:
+            state = manager._snapshots[job.command_id]
+            attempts = state["dispatch_attempts"]
+            invocations = state.get("local_invocations", [])
+            # With no prior dispatch, keep the original cancelled/null-result
+            # contract. Only a real prefix needs a partial receipt to settle.
+            if (not attempts or not job.cancelled or state["dispatch_in_progress"] is not False
+                    or job.pending_receipt_update is not None
+                    or not len(invocations) == len(attempts) == len(completed_steps)):
+                return None
+            for attempt, invocation, step in zip(attempts, invocations, completed_steps):
+                if (attempt["status"] != "returned" or step.get("operation") != attempt["operation"]
+                        or type(attempt["action_executed"]) is not bool
+                        or step.get("action_executed") is not attempt["action_executed"]
+                        or invocation["attempt_index"] != attempt["index"]
+                        or not isinstance(step.get("receipt"), dict)
+                        or invocation["receipt_sha256"] != sha256(canonical_json_bytes(step["receipt"])).hexdigest()):
+                    return None
+            return job.failure_code or "agent_command_cancelled"
 
     def pre_action_approval_for_receipt(self, receipt):
         record = self._job.pre_action_review_state
@@ -97,7 +128,7 @@ class _CoordinatorProxy:
             if direct_dispatch:
                 attempt_index = manager._begin_dispatch(job, kwargs["operation"])
             else:
-                manager._update(job, observation={"status": "unavailable", "reason": "action_in_progress"})
+                manager._update(job, _return_snapshot=False, observation={"status": "unavailable", "reason": "action_in_progress"})
         if direct_dispatch:
             try:
                 receipt = manager.coordinator.execute_local_step(**kwargs)
@@ -176,7 +207,7 @@ class _CoordinatorProxy:
                 job.pending_id = request_id
                 job.resume_state = None
                 job.execution_id = None
-                manager._update(job, status="awaiting_grounding", pending_grounding={
+                manager._update(job, _return_snapshot=False, status="awaiting_grounding", pending_grounding={
                     **pending, "output_schema": GroundingResult.model_json_schema()},
                     grounding_wait={"request_id": request_id,
                         "capture_id": pending["capture"]["capture_id"],
@@ -212,7 +243,7 @@ class _CoordinatorProxy:
             claimed = job.resume_state
             execution_id = job.execution_id
             job.pending_id = None
-            manager._update(job, status="running", pending_grounding=None,
+            manager._update(job, _return_snapshot=False, status="running", pending_grounding=None,
                 observation={"status": "unavailable", "reason": "action_in_progress"})
         return self._execute_grounded(kwargs, request_id, claimed, execution_id)
 
@@ -261,6 +292,16 @@ class _CoordinatorProxy:
                     raise _Cancelled("agent_command_cancelled")
                 attempt_index = manager._begin_dispatch(job, "execute_recognition_plan")
                 dispatch_started = True
+            # Only the original step can override the runtime's observation policy.
+            if (job.command.get("kind") == "step" and job.command.get("observation_mode") == "local_transition"
+                    and manager.api_grounder is None and kwargs.get("observation_condition") is None
+                    and kwargs.get("observation_wait_ms") is None and kwargs.get("action_review") is None):
+                kwargs["standalone_grounding"] = True
+            elif (job.command.get("kind") == "step" and job.command.get("observation_mode") is not None
+                    and kwargs.get("observation_wait_ms") is None):
+                # External API clicks historically keep the full wait even for Agent-only local_transition.
+                from app.core.observation_policy import DEFAULT_NAVIGATION_RENDER_GRACE_MS
+                kwargs["observation_wait_ms"] = DEFAULT_NAVIGATION_RENDER_GRACE_MS
             receipt = manager.coordinator.execute_local_step(**kwargs, grounding_target=grounding_target)
             native_returned = True
             manager._record_receipt(job, receipt, "execute_recognition_plan", attempt_index)
@@ -634,15 +675,17 @@ class AgentCommandJobs(PreActionReviewWait, FieldReviewWait):
             raise AgentCommandError("command_id_invalid")
         return self._root / (command_id + ".json")
 
-    def _update(self, job, **changes):
-        state = deepcopy(self._snapshots[job.command_id])
+    def _update(self, job, *, _return_snapshot=True, **changes):
+        # 已发布的分支只读。按顶层键替换，外来数据和交给调用方的状态仍深拷贝。
+        state = self._snapshots[job.command_id].copy()
         state.update(deepcopy(job.measurement_changes))
         state.update(deepcopy(changes))
         write_json_snapshot(self._path(job.command_id), state)
         self._snapshots[job.command_id] = state
         job.measurement_changes = {}
         observe_job_status(state)
-        return deepcopy(state)
+        if _return_snapshot:
+            return deepcopy(state)
 
     def _begin_dispatch(self, job, operation):
         with self._condition:
@@ -654,7 +697,7 @@ class AgentCommandJobs(PreActionReviewWait, FieldReviewWait):
             attempts.append({"index": index, "operation": operation, "status": "started",
                              "previous_action_executed": state["action_executed"], "action_executed": None})
             # 输入前先保存未结算边界；后续明确返回 False 可恢复此前的已知事实。
-            self._update(job, dispatch_attempts=attempts, dispatch_in_progress=True,
+            self._update(job, _return_snapshot=False, dispatch_attempts=attempts, dispatch_in_progress=True,
                 action_executed=_merge_action(state["action_executed"], None),
                 observation={"status": "unavailable", "reason": "action_in_progress"})
             return index
@@ -694,7 +737,7 @@ class AgentCommandJobs(PreActionReviewWait, FieldReviewWait):
                 observation=deepcopy(receipt.get("observation") or
                     {"status": "unavailable", "reason": "post_action_observation_unavailable"}))
             # 原回执、动作事实和关闭边界必须在同一原子快照中发布。
-            self._update(job, **job.pending_receipt_update)
+            self._update(job, _return_snapshot=False, **job.pending_receipt_update)
             job.pending_receipt_update = None
 
     @property
@@ -827,14 +870,15 @@ class AgentCommandJobs(PreActionReviewWait, FieldReviewWait):
                 current_observation = self._snapshots[job.command_id]["observation"]
                 observation = (current_observation if current_observation.get("reason") ==
                     "execution_result_unknown" else result.get("observation") or current_observation)
-                self._update(job, status="failed" if job.failure_code else "cancelled" if job.cancelled else status,
+                self._update(job, _return_snapshot=False,
+                    status="failed" if job.failure_code else "cancelled" if job.cancelled else status,
                     pending_grounding=None, pending_field_review=None, pending_pre_action_review=None, result=result,
                     action_executed=_merge_action(self._snapshots[job.command_id]["action_executed"],
                         action_executed),
                     observation=deepcopy(observation))
         except Exception as error:
             with self._condition:
-                self._update(job, **(job.pending_receipt_update or {}),
+                self._update(job, _return_snapshot=False, **(job.pending_receipt_update or {}),
                     status="failed" if job.failure_code else "cancelled" if job.cancelled else "failed",
                     pending_grounding=None, pending_field_review=None, pending_pre_action_review=None, error={"code": job.failure_code or str(error),
                         "type": type(error).__name__})
@@ -857,7 +901,7 @@ class AgentCommandJobs(PreActionReviewWait, FieldReviewWait):
             if ("observation" in progress and previous["observation"].get("reason") !=
                     "execution_result_unknown"):
                 changes["observation"] = progress["observation"]
-            self._update(job, **changes)
+            self._update(job, _return_snapshot=False, **changes)
 
     def get(self, command_id):
         self._path(command_id)

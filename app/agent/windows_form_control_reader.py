@@ -4,6 +4,7 @@ from __future__ import annotations
 import unicodedata
 import math
 import time
+from dataclasses import dataclass
 from pathlib import PureWindowsPath
 from app.operation.screen_reading.uia_graph import CanonicalUIAGraph, UIAGraphError
 from app.operation.screen_reading.uia_provider import HARD_UIA_MAX_CONTROLS
@@ -90,7 +91,7 @@ class FormControlReadError(ValueError):
         return result
 
 
-def read_form_control(coordinator, target, label, kind, *, expected_runtime_id=None):
+def read_form_control(coordinator, target, label, kind, *, expected_runtime_id=None, observe_disabled=False):
     """普通调用者入口；COM 创建、读取及身份复验均在同一所有者线程。"""
     diagnostics = None
     try:
@@ -106,7 +107,8 @@ def read_form_control(coordinator, target, label, kind, *, expected_runtime_id=N
             "node_count": 0, "control_type_counts": {}, "document_count": 0, "match_count": 0,
             "scan_started": False, "scan_complete": False}
         return coordinator._owner.call(
-            lambda: _read_on_owner(coordinator, handle, pid, normalized, kind, expected, diagnostics))
+            lambda: _read_on_owner(coordinator, handle, pid, normalized, kind, expected, diagnostics,
+                                   observe_disabled=observe_disabled is True))
     except FormControlReadError as error:
         if diagnostics is not None:
             reason = error.reason_code
@@ -157,31 +159,178 @@ def _window_snapshot(windows, native, handle, pid):
     return identity, rect
 
 
+def _control_name(info):
+    # UIAElementInfo.name converts a failed CurrentName read to "". A missing
+    # duplicate may otherwise turn an ambiguous label into a unique match.
+    if type(info).__module__ != "pywinauto.uia_element_info":
+        return info.name
+    try:
+        name = info.element.CurrentName
+    except Exception:
+        raise FormControlReadError("form_control_provider_unavailable") from None
+    if name is None:
+        return ""
+    if not isinstance(name, str):
+        raise FormControlReadError("form_control_label_unavailable")
+    return name
+
+
+def _control_type(info):
+    # Keep pywinauto's numeric ID mapping. It returns None on a COM failure.
+    kind = info.control_type
+    if type(info).__module__ == "pywinauto.uia_element_info" and not kind:
+        raise FormControlReadError("form_control_provider_unavailable")
+    return kind
+
+
+def _uia_visible(info):
+    try:
+        offscreen = info.element.CurrentIsOffscreen
+    except Exception:
+        raise FormControlReadError("form_control_provider_unavailable") from None
+    if type(offscreen) not in (bool, int) or offscreen not in (0, 1):
+        raise FormControlReadError("form_control_provider_unavailable")
+    return not offscreen
+
+
+def _control_visible(node):
+    # Neither UIAElementInfo.visible nor _explicit_true_call distinguishes a
+    # failed read from an offscreen control. An incomplete scan must stop.
+    if type(node.element_info).__module__ == "pywinauto.uia_element_info":
+        return _uia_visible(node.element_info)
+    return _explicit_true_call(node, "is_visible")
+
+
+class _FormNode:
+    """One live element in a bounded scan. Defer expensive control-specific pattern setup."""
+
+    __slots__ = ("element_info", "backend", "_wrapper")
+
+    def __init__(self, info, backend):
+        self.element_info = info
+        self.backend = backend
+        self._wrapper = None
+
+    def is_visible(self):
+        if type(self.element_info).__module__ == "pywinauto.uia_element_info":
+            return _uia_visible(self.element_info)
+        return self.element_info.visible
+
+    def __getattr__(self, name):
+        if self._wrapper is None:
+            self._wrapper = self.backend.generic_wrapper_class(self.element_info)
+        return getattr(self._wrapper, name)
+
+
 def _finite_children(root):
     # 复用主识别的有限数组入口，不通过兄弟游标补采或回退。
     from app.operation.screen_reading.uia_provider import _finite_uia_children
-    return _finite_uia_children(root)
+    if type(root.element_info).__module__ != "pywinauto.uia_element_info":
+        return _finite_uia_children(root)
+    return _finite_uia_children(root, wrap_info=lambda info: _FormNode(info, root.backend))
 
 
 def _same_element(left, right):
+    return _same_raw_element(left.element_info.element, right.element_info.element)
+
+
+def _same_raw_element(left, right):
     from pywinauto.uia_defines import IUIA
-    return IUIA().iuia.CompareElements(left.element_info.element, right.element_info.element)
+    return IUIA().iuia.CompareElements(left, right)
 
 
-def _tree_identity(node):
+def _tree_properties(node):
     info = node.element_info
     element = info.element
     pid = info.process_id
     if type(pid) is not int or pid <= 0 or element.CurrentProcessId != pid:
         raise FormControlReadError("form_control_tree_identity_unavailable")
-    return (_runtime_id(info.runtime_id), pid, info.control_type,
-            getattr(element, "CurrentFrameworkId", None),
-            getattr(element, "CurrentNativeWindowHandle", None), _top_window_handle(node))
+    # UIAutomationClient defines HWND as c_void_p. A confirmed NULL is None;
+    # do not confuse an unavailable property or failed COM call with that value.
+    hwnd = (element.CurrentNativeWindowHandle if type(info).__module__ == "pywinauto.uia_element_info"
+            else getattr(element, "CurrentNativeWindowHandle", None))
+    return (_runtime_id(info.runtime_id), pid, _control_type(info),
+            getattr(element, "CurrentFrameworkId", None), hwnd)
+
+
+def _tree_identity(node):
+    return (*_tree_properties(node), _top_window_handle(node))
 
 
 def _tree_parent(node, walker, wrap):
-    parent = walker.GetParentElement(node.element_info.element)
-    return _runtime_id(wrap(parent).element_info.runtime_id) if parent else None
+    return _parent_id(walker.GetParentElement(node.element_info.element), wrap)
+
+
+def _parent_id(parent, wrap):
+    if not parent:
+        return None
+    # UIAElementInfo.runtime_id 直接读此 API。无需构造与父边核验无关的控件类。
+    read = getattr(parent, "GetRuntimeId", None)
+    return _runtime_id(read() if callable(read) else wrap(parent).element_info.runtime_id)
+
+
+@dataclass
+class _ScanNode:
+    """本轮有限遍历中的父边证据，不能代替最终命中和派发前的实时复核。"""
+    node: object
+    identity: tuple
+    parent_id: tuple | None
+    native_hwnd: int | None
+    distance: int = 0
+    used_by_child: bool = False
+
+
+def _check_virtual_parent(raw, parent_id, parent, pid):
+    from .windows_text_field_reader import _native_root_handle
+
+    if not raw or parent_id != parent.identity[0]:
+        raise FormControlReadError("form_control_tree_scope_changed")
+    same = _same_raw_element(raw, parent.node.element_info.element)
+    if type(same) not in (bool, int) or same != 1:
+        raise FormControlReadError("form_control_tree_runtime_id_conflict")
+    if (parent.identity[1] != pid or raw.CurrentProcessId != pid
+            or raw.CurrentNativeWindowHandle != parent.identity[4]
+            or _native_root_handle(parent.native_hwnd) != parent.identity[-1]):
+        raise FormControlReadError("form_control_tree_identity_changed")
+
+
+def _scan_node(node, walker, wrap, observed, parent=None):
+    props = _tree_properties(node)
+    rid, pid, _, _, hwnd = props
+    # 只对与 _top_window_handle 相同的 ControlView 父链复用本帧祖先。
+    # 重复 RID、原生节点、虚拟子树起点和未知适配器均独立查找原生根。
+    uia = type(node.element_info).__module__ == "pywinauto.uia_element_info"
+    if (uia and (hwnd is None or type(hwnd) is int and hwnd == 0) and rid not in observed
+            and parent is not None and parent.native_hwnd is not None):
+        if parent.distance >= 31:  # 与逐节点遍历一致，含原生祖先至多 32 层。
+            raise FormControlReadError("form_control_tree_scope_changed")
+        raw = walker.GetParentElement(node.element_info.element)
+        parent_id = _parent_id(raw, wrap)
+        _check_virtual_parent(raw, parent_id, parent, pid)
+        if node.element_info.element.CurrentNativeWindowHandle != hwnd or node.element_info.process_id != pid:
+            raise FormControlReadError("form_control_tree_identity_changed")
+        parent.used_by_child = True
+        return _ScanNode(node, (*props, parent.identity[-1]), parent_id,
+                         parent.native_hwnd, parent.distance + 1)
+    native = hwnd if uia and type(hwnd) is int and hwnd > 0 else None
+    return _ScanNode(node, (*props, _top_window_handle(node)), _tree_parent(node, walker, wrap), native)
+
+
+def _close_scan_node(entry, parent, walker, wrap):
+    # 在使用过此父链的子树结束时再次核对现场。期间发生改挂、进程切换、
+    # 原生根变化或供应方失效，均不能发布完整扫描。
+    if not entry.used_by_child:
+        return
+    if _tree_properties(entry.node) != entry.identity[:-1]:
+        raise FormControlReadError("form_control_tree_identity_changed")
+    raw = walker.GetParentElement(entry.node.element_info.element)
+    parent_id = _parent_id(raw, wrap)
+    if parent_id != entry.parent_id:
+        raise FormControlReadError("form_control_tree_identity_changed")
+    if entry.distance:
+        _check_virtual_parent(raw, parent_id, parent, entry.identity[1])
+    elif _top_window_handle(entry.node) != entry.identity[-1]:
+        raise FormControlReadError("form_control_tree_identity_changed")
 
 
 def _descendants(root, walker, wrap, *, limit, diagnostics=None):
@@ -194,8 +343,8 @@ def _descendants(root, walker, wrap, *, limit, diagnostics=None):
     owned_scopes = {}
     observed_facts = {}
 
-    def scoped_identity(node):
-        fact = _tree_identity(node)
+    def scoped_identity(entry):
+        fact = entry.identity
         if observed_facts.setdefault(fact[0], fact) != fact:
             raise FormControlReadError("form_control_tree_identity_changed")
         if fact[-1] != scope_handle:
@@ -212,25 +361,30 @@ def _descendants(root, walker, wrap, *, limit, diagnostics=None):
         # 原始顶层身份保留在元组内，不能用 owner 覆盖原生窗口事实。
         return (*fact, scope_handle)
 
+    first = _scan_node(root, walker, wrap, observed_facts)
+    if first.identity != root_identity:
+        raise FormControlReadError("form_control_tree_identity_changed")
     try:
-        graph = CanonicalUIAGraph(root, identity=scoped_identity,
-            parent=lambda node: _tree_parent(node, walker, wrap), compare=_same_element)
+        graph = CanonicalUIAGraph(first, identity=scoped_identity,
+            parent=lambda entry: entry.parent_id, compare=lambda a, b: _same_element(a.node, b.node))
     except UIAGraphError as error:
         raise FormControlReadError("form_control_" + error.reason) from None
-    root_id = graph.root_id
-    frames = [(iter(_finite_children(root)), 1, root_id)]
+    frames = [(iter(_finite_children(root)), 1, first)]
     while frames:
         children, depth, expected_parent = frames[-1]
         try:
             node = next(children)
         except StopIteration:
             frames.pop()
+            _close_scan_node(expected_parent, frames[-1][2] if frames else None, walker, wrap)
             continue
         if diagnostic["edge_count"] >= limit:
             raise FormControlReadError("form_control_scan_limit")
         diagnostic["edge_count"] += 1
         try:
-            alias = graph.visit(node, expected_parent=expected_parent, path={frame[2] for frame in frames})
+            entry = _scan_node(node, walker, wrap, observed_facts, expected_parent)
+            alias = graph.visit(entry, expected_parent=expected_parent.identity[0],
+                                path={frame[2].identity[0] for frame in frames})
         except UIAGraphError as error:
             raise FormControlReadError("form_control_" + error.reason) from None
         finally:
@@ -241,9 +395,10 @@ def _descendants(root, walker, wrap, *, limit, diagnostics=None):
             continue
         if depth > 64:
             raise FormControlReadError("form_control_scan_limit")
-        runtime_id = _runtime_id(node.element_info.runtime_id)
+        if _runtime_id(node.element_info.runtime_id) != entry.identity[0]:
+            raise FormControlReadError("form_control_tree_identity_changed")
         yield node
-        frames.append((iter(_finite_children(node)), depth + 1, runtime_id))
+        frames.append((iter(_finite_children(node)), depth + 1, entry))
     if owned_scopes:
         current = _native_owned_popups(scope_handle, scope_pid)
         if any(sum(item == expected for item in current) != 1 for expected in owned_scopes.values()):
@@ -251,13 +406,16 @@ def _descendants(root, walker, wrap, *, limit, diagnostics=None):
     diagnostic["graph_scan_complete"] = True
 
 
-def _describe(node, handle, pid, window, *, allow_outside_window=False):
+def _describe(node, handle, pid, window, *, allow_outside_window=False, observe_disabled=False):
     info = node.element_info
     element = info.element
     if (_top_window_handle(node) != handle or info.process_id != pid
             or getattr(element, "CurrentProcessId", None) != pid):
         raise FormControlReadError("form_control_window_mismatch")
-    if not _explicit_true_call(node, "is_visible") or not _explicit_true_call(node, "is_enabled"):
+    if not _control_visible(node):
+        raise FormControlReadError("form_control_unavailable")
+    enabled = node.is_enabled()
+    if type(enabled) not in (bool, int) or enabled not in (0, 1) or (not enabled and not observe_disabled):
         raise FormControlReadError("form_control_unavailable")
     password = getattr(element, "CurrentIsPassword", None)
     if type(password) not in (bool, int) or password != 0:
@@ -270,11 +428,12 @@ def _describe(node, handle, pid, window, *, allow_outside_window=False):
             bbox = (screen[0] - window[0], screen[1] - window[1], screen[2], screen[3])
     if bbox is None:
         raise FormControlReadError("form_control_geometry_unavailable")
-    if info.name is not None and not isinstance(info.name, str):
+    name = _control_name(info)
+    if name is not None and not isinstance(name, str):
         raise FormControlReadError("form_control_label_unavailable")
-    return {"runtime_id": list(_runtime_id(info.runtime_id)),
+    return {"runtime_id": list(_runtime_id(info.runtime_id)), "enabled": bool(enabled),
             "bbox": dict(zip(("x", "y", "w", "h"), bbox)),
-            "label": _name(info.name or ""), "control_type": info.control_type}
+            "label": _name(name or ""), "control_type": _control_type(info)}
 
 
 def _pattern_property(node, pattern, property_name):
@@ -298,7 +457,7 @@ def _aria_expanded(node):
         role, properties = element.CurrentAriaRole, element.CurrentAriaProperties
     except Exception:
         return None
-    if (node.element_info.control_type != "ComboBox" or role != "combobox"
+    if (_control_type(node.element_info) != "ComboBox" or role != "combobox"
             or not isinstance(properties, str) or len(properties) > 8192 or "\\" in properties):
         return None
     values = []
@@ -417,7 +576,7 @@ def _external_controller_list(node, root, walker, wrap, handle, pid):
         raise FormControlReadError("form_control_external_list_ambiguous")
     declared = wrap(relation.GetElement(0))
     info = declared.element_info
-    if (info.control_type != "List" or info.process_id != pid
+    if (_control_type(info) != "List" or info.process_id != pid
             or getattr(info.element, "CurrentProcessId", None) != pid
             or _top_window_handle(declared) != handle):
         raise FormControlReadError("form_control_external_list_unavailable")
@@ -429,26 +588,31 @@ def _external_controller_list(node, root, walker, wrap, handle, pid):
     return matches[0]
 
 
-def _dropdown(node, walker, wrap, handle, pid, window, diagnostics=None, *, expanded=None, root=None):
+def _dropdown(node, walker, wrap, handle, pid, window, diagnostics=None, *, expanded=None, root=None,
+              observe_disabled=False):
     options = []
     option_diagnostics = {}
     if diagnostics is not None:
         diagnostics["option_scan"] = option_diagnostics
     internal = list(_descendants(node, walker, wrap, limit=128, diagnostics=option_diagnostics))
     external = False
-    if expanded is True and not any(item.element_info.control_type == "ListItem" for item in internal) and root is not None:
+    if expanded is True and not any(_control_type(item.element_info) == "ListItem" for item in internal) and root is not None:
         listbox = _external_controller_list(node, root, walker, wrap, handle, pid)
         if listbox is not None:
             internal = list(_descendants(listbox, walker, wrap, limit=128, diagnostics=option_diagnostics))
             external = True
     for item in internal:
-        if item.element_info.control_type != "ListItem":
+        if _control_type(item.element_info) != "ListItem":
             continue
-        if not _explicit_true_call(item, "is_visible") or not _explicit_true_call(item, "is_enabled"):
+        if not _control_visible(item):
             continue
-        before = _describe(item, handle, pid, window, allow_outside_window=expanded is True)
+        if not observe_disabled and not _explicit_true_call(item, "is_enabled"):
+            continue
+        before = _describe(item, handle, pid, window, allow_outside_window=expanded is True,
+                           observe_disabled=observe_disabled)
         selected = _checked(item, "radio")
-        if before != _describe(item, handle, pid, window, allow_outside_window=expanded is True):
+        if before != _describe(item, handle, pid, window, allow_outside_window=expanded is True,
+                               observe_disabled=observe_disabled):
             raise FormControlReadError("form_control_identity_changed")
         if external:
             box = before["bbox"]
@@ -456,8 +620,10 @@ def _dropdown(node, walker, wrap, handle, pid, window, diagnostics=None, *, expa
                     or box["y"] + box["h"] > window[3]):
                 option_diagnostics["viewport_excluded_count"] = option_diagnostics.get("viewport_excluded_count", 0) + 1
                 continue
-        options.append({key: before[key] for key in ("label", "bbox", "runtime_id")}
-                       | {"selected": selected})
+        option = {key: before[key] for key in ("label", "bbox", "runtime_id")}
+        if observe_disabled:
+            option["enabled"] = before["enabled"]
+        options.append({**option, "selected": selected})
     value = _pattern_property(node, "iface_value", "CurrentValue")
     if not isinstance(value, str):
         value = None
@@ -496,21 +662,23 @@ def _outside_bound_window(node, window):
 
 
 def _scan_controls(root, walker, wrap, label, control_type, diagnostics, window, *, normalize_name=_name,
-                   include_aliases=False):
+                   include_aliases=False, scan_nodes=None):
     matches = []
-    nodes = []
+    # 只在本次所有者回调内复用已核验的遍历顺序。COM 对象不得跨帧或线程缓存。
+    nodes = [] if scan_nodes is None else scan_nodes
     diagnostics.update(scan_started=True, scan_complete=False, node_count=0,
                        document_count=0, match_count=0, control_type_counts={})
     for node in _descendants(root, walker, wrap, limit=MAX_FORM_SCAN_EDGES, diagnostics=diagnostics):
         nodes.append(node)
         info = node.element_info
-        actual_type = info.control_type
+        actual_type = _control_type(info)
         diagnostic_type = actual_type if actual_type in _CONTROL_TYPES else "Other"
         diagnostics["node_count"] += 1
         counts = diagnostics["control_type_counts"]
         counts[diagnostic_type] = counts.get(diagnostic_type, 0) + 1
         diagnostics["document_count"] += int(diagnostic_type == "Document")
-        if actual_type == control_type and isinstance(info.name, str) and normalize_name(info.name) == label:
+        name = _control_name(info) if actual_type == control_type else None
+        if isinstance(name, str) and normalize_name(name) == label:
             if _outside_bound_window(node, window):
                 continue
             matches.append(node)
@@ -522,9 +690,9 @@ def _scan_controls(root, walker, wrap, label, control_type, diagnostics, window,
     candidates, snapshot = [], []
     for node in nodes:
         info = node.element_info
-        actual_type = info.control_type
+        actual_type = _control_type(info)
         if actual_type in {"Text", "Edit", "ComboBox", "CheckBox", "RadioButton"}:
-            visible = _explicit_true_call(node, "is_visible")
+            visible = _control_visible(node)
             box = _relative_rect(info.rectangle, window) if visible else None
             if box is not None:
                 labeled_by = None
@@ -536,7 +704,7 @@ def _scan_controls(root, walker, wrap, label, control_type, diagnostics, window,
                     except Exception:
                         labeled_by = None
                 rid = _runtime_id(info.runtime_id)
-                snapshot.append({"runtime_id": rid, "name": normalize_name(info.name), "control_type": actual_type,
+                snapshot.append({"runtime_id": rid, "name": normalize_name(_control_name(info)), "control_type": actual_type,
                     "bbox": box, "parent_id": _tree_parent(node, walker, wrap),
                     "labeled_by": labeled_by, "visible": True})
                 if actual_type == control_type:
@@ -623,25 +791,26 @@ def _find_control(windows, native, handle, pid, label, kind, identity, window, d
     raise FormControlReadError("form_control_not_ready")
 
 
-def _read_on_owner(coordinator, handle, pid, label, kind, expected, diagnostics):
+def _read_on_owner(coordinator, handle, pid, label, kind, expected, diagnostics, *, observe_disabled=False):
     windows = coordinator._windows()
     native = WindowsNativeIdentityReader(window_manager=windows)
     identity, window = _window_snapshot(windows, native, handle, pid)
     node, root, walker, wrap = _find_control(windows, native, handle, pid, label, kind, identity, window, diagnostics,
                                      allow_readiness=expected is None)
-    before = _describe(node, handle, pid, window)
+    before = _describe(node, handle, pid, window, observe_disabled=observe_disabled)
     if expected is not None and tuple(before["runtime_id"]) != expected:
         raise FormControlReadError("form_control_identity_changed")
     value, checked, options = None, None, []
     if kind == "dropdown":
         expanded, expansion_source = _expansion_state(node)
-        value, options = _dropdown(node, walker, wrap, handle, pid, window, diagnostics, expanded=expanded, root=root)
+        value, options = _dropdown(node, walker, wrap, handle, pid, window, diagnostics, expanded=expanded, root=root,
+                                   observe_disabled=observe_disabled)
         if expanded is True and options:
             options = _associate_option_popups(options, handle=handle, pid=pid, window=window, identity=identity,
                 diagnostics=diagnostics["option_scan"])
     else:
         checked = _checked(node, kind)
-    if before != _describe(node, handle, pid, window):
+    if before != _describe(node, handle, pid, window, observe_disabled=observe_disabled):
         raise FormControlReadError("form_control_identity_changed")
     if (identity, window) != _window_snapshot(windows, native, handle, pid):
         raise FormControlReadError("form_control_window_changed")
@@ -652,6 +821,8 @@ def _read_on_owner(coordinator, handle, pid, label, kind, expected, diagnostics)
             "label": label if not before["label"] else before["label"],
             "value": value, "checked": checked, "options": options,
             "state_available": value is not None if kind == "dropdown" else checked is not None}
+    if observe_disabled:
+        result["enabled"] = before["enabled"]
     if kind == "dropdown":
         result["expanded"] = expanded
         result["expansion_source"] = expansion_source

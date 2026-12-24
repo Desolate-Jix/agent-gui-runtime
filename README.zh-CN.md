@@ -9,16 +9,18 @@
   </picture>
 </h1>
 
-**Runtime 0.1.13 · Windows 操作学习模式**
+**Runtime 0.1.14 · Windows 操作学习与表单填写**
 
 让 Agent 记住常用的菜单操作。<br>
 下次换个说法、换份数据，照常交代任务就行。
 
-**[下载 Windows x64 安装器](https://github.com/Desolate-Jix/agent-gui-runtime/releases/download/instant-v0.1.13/AgentGUIRuntimeExecution-Setup.exe)** · [试试学习模式](#function-learning) · [快速开始](#quick-start) · [演示](#demos) · [实测结果](#evaluation)
+**[下载 Windows x64 安装器](https://github.com/Desolate-Jix/agent-gui-runtime/releases/download/instant-v0.1.14/AgentGUIRuntimeExecution-Setup.exe)** · [试试学习模式](#function-learning) · [快速开始](#quick-start) · [演示](#demos) · [实测结果](#evaluation)
 
 </div>
 
 Agent Review Instant 让能看图、支持 MCP 的 Agent 在 Windows 桌面上点按钮、输入文字、检查结果。开启**学习模式**后，Runtime 可以把成功执行的固定点击步骤存入本地功能库。另开一段对话，换个说法，Agent 也能找回这些操作。
+
+**0.1.14 新功能** · 在同一窗口示范一次订单排序、筛选和分组汇总。对于符合条件的菜单，Runtime 可以分别学会这三项功能，下次只用其中一项。填写表单时，一次请求也可以连续填写多个文本框，逐项核对输入结果。[发布说明](docs/releases/FUNCTION_LEARNING_0114.md#中文)
 
 <a id="function-learning"></a>
 
@@ -34,7 +36,7 @@ Agent Review Instant 让能看图、支持 MCP 的 Agent 在 Windows 桌面上�
 
 ![记事本实测，在三份文档中学习、试运行并复用放大操作](docs/assets/demos/function-learning-0.1.13.zh-CN.gif)
 
-由真实回执截图剪辑，已裁去标签栏和空白，播放速度经过调整。 三次独立对话使用同一份记忆。三步本地执行合计从首次的 **9.70 秒** 到复用时的 **4.35 秒**。两轮完整对话分别为 **92.06 秒** 和 **72.72 秒**。 [本轮逐步计时与中断测试](docs/verification/FUNCTION_LEARNING_0113_WINDOWS.md)
+**0.1.13 演示** · 由真实回执截图剪辑，已裁去标签栏和空白，播放速度经过调整。三次独立对话使用同一份记忆。三步本地执行合计从首次的 **9.70 秒** 到复用时的 **4.35 秒**。两轮完整对话分别为 **92.06 秒** 和 **72.72 秒**。 [本轮逐步计时与中断测试](docs/verification/FUNCTION_LEARNING_0113_WINDOWS.md)
 
 | 什么时候 | 会发生什么 |
 | --- | --- |
@@ -52,7 +54,7 @@ Agent Review Instant 让能看图、支持 MCP 的 Agent 在 Windows 桌面上�
 
 准备好 **Windows x64**、[uv](https://docs.astral.sh/uv/getting-started/installation/) 和支持看图、能通过 Streamable HTTP 连接 MCP 的客户端。记事本示例使用你现有的 Agent，消耗它原本的额度，不需要额外的视觉 API 密钥、本地模型权重或独立显卡。
 
-1. **[安装 Runtime 0.1.13](https://github.com/Desolate-Jix/agent-gui-runtime/releases/tag/instant-v0.1.13)**。首次配置会下载 Python 环境和依赖，包括用 CPU 识别按钮文字的组件。从 0.1.12 升级请使用 EXE 安装器，并按[安装指南](FRIEND_SETUP.md#中文)更新运行环境，补齐新增依赖。
+1. **[安装 Runtime 0.1.14](https://github.com/Desolate-Jix/agent-gui-runtime/releases/tag/instant-v0.1.14)**。首次配置会下载 Python 环境和依赖，包括用 CPU 识别按钮文字的组件。本版依赖与 0.1.13 相同。从 0.1.12 升级请使用 EXE 安装器，并按[安装指南](FRIEND_SETUP.md#中文)更新运行环境，补齐新增依赖。
 2. **连接 Agent**。按[配置说明](FRIEND_SETUP.md#中文)生成专用的随机密钥。使用默认安装目录时，在 PowerShell 运行以下命令，并在隐藏输入提示中填入密钥。最后一条命令允许接入的 Agent 在这次会话中操作鼠标和键盘。
 
    ```powershell
@@ -65,11 +67,26 @@ Agent Review Instant 让能看图、支持 MCP 的 Agent 在 Windows 桌面上�
 3. **让工作台和 Agent 共用一个服务**。将一个 MCP 客户端连接到 `http://127.0.0.1:17675/mcp`，用同一密钥做 Bearer 认证。保持 PowerShell 窗口开启，打开它打印的 **Learning Studio** 工作台链接，勾选**自动学习并复用已完成的固定操作**。本地功能库会记住这个设置。桌面操作权限单独授予。
 4. **试试[记事本示例](#function-learning)**。Agent 操作时，请先不要移动鼠标。随时可以重新打开工作台，查看保存的步骤和操作前后的截图。
 
-[安装与排查](FRIEND_SETUP.md#中文) · [0.1.13 更新说明](docs/releases/FUNCTION_LEARNING_0113.md#中文) · [升级与回滚](docs/RUNTIME_UPDATES.zh-CN.md)
+[安装与排查](FRIEND_SETUP.md#中文) · [0.1.14 更新说明](docs/releases/FUNCTION_LEARNING_0114.md#中文) · [升级与回滚](docs/RUNTIME_UPDATES.zh-CN.md)
 
 <a id="evaluation"></a>
 
 ## 实测结果
+
+### 表单填写与桌面任务
+
+| Windows 11 虚拟机 | 0.1.13 | 0.1.14 源码 |
+|---|---:|---:|
+| 模拟申请表 | 158.521 秒 | **117.845 秒** |
+| 表单 MCP 调用数 | 188 | **43** |
+| 慢加载页面 | 30.049 秒 | 36.722 秒 |
+| 十项场景合计 | 341.819 秒 | **286.202 秒** |
+
+两版均通过表单的七项核验，也都通过了覆盖 Edge、记事本、资源管理器、计算器和原生复选框的十项场景测试。新版在慢加载页面用时更长。测试调用方连续两次观察到同一个目标可用后才继续，两版均未提前点击。
+
+测试在使用软件模拟 CPU 的断网虚拟机中由脚本执行。从选窗计时到最终核验，包含调用间隔，未计启动时间，未涉及模型请求、人工等待或真实申请提交。[测试方法、逐项结果与限制](docs/verification/FORM_REVIEW_HANDOFF.md)
+
+### 记事本学习实测 · 0.1.13
 
 三轮独立对话在英文记事本中操作不同的文件，使用的是 **同一份修订**。每轮核对当前比例和全部原文。
 
@@ -150,7 +167,9 @@ Runtime 在本地保存固定步骤、用于识别目标的图像，以及操作
 - **适合的任务** — 在同一应用里反复点击文字或图标清晰的按钮。Agent 需要支持 Runtime 的学习工具。布局变化或要求不明确时，可能找不到匹配项。
 - **遇到变化** — 目标不明确时，Runtime 可以暂停，让 Agent 查看原始截图和操作结果。上次操作是否生效还不清楚时，应先查清原操作，再决定是否继续输入。
 - **隐私** — 截图可能含有私人信息。Agent 审核的图片可能会发送给它的模型服务商。建议先用模拟数据和可信应用试用。
+- **可选的 GPT Live 辅助** — 默认在本地学习。单独勾选不会开始录制或发送截图。另行接入并授权的观察客户端可以建议如何拆分操作，由 Runtime 对照原始证据核验。
 - **使用范围** — 学习默认关闭。打开后也不会自动录下桌面上的所有操作。上面的例子里，输入文字、选择范围和核验最终结果仍交给 Agent。安装器尚未签名。
+
 
 [Agent 如何复用](docs/development/FUNCTION_MEMORY_INTENT.md) · [MCP 工具与存储内容](docs/development/FUNCTION_MEMORY_API.md)
 
@@ -185,7 +204,7 @@ Runtime 在本地保存固定步骤、用于识别目标的图像，以及操作
 
 | 开始使用 | 理解架构与接入 |
 | --- | --- |
-| [0.1.13 发布说明](docs/releases/FUNCTION_LEARNING_0113.md#中文) | [Excel 预览版实测](docs/verification/FUNCTION_LEARNING_PREVIEW_EXCEL_20261203.zh-CN.md) |
+| [0.1.14 发布说明](docs/releases/FUNCTION_LEARNING_0114.md#中文) | [Excel 预览版实测](docs/verification/FUNCTION_LEARNING_PREVIEW_EXCEL_20261203.zh-CN.md) |
 | [安装指南](FRIEND_SETUP.md#中文) | [执行详细指南与完整流程图](docs/EXECUTION_GUIDE.zh-CN.md) |
 | [Agent / MCP 指南](AGENT_GUIDE.md) | [Decision API 配置](docs/development/DECISION_API.md) |
 | [外部视觉 API](docs/development/EXTERNAL_VISION_API.md) | [视觉文字输入](docs/development/VISUAL_EXECUTION_INPUT.md) |
@@ -244,6 +263,10 @@ Runtime 在本地保存固定步骤、用于识别目标的图像，以及操作
 
 <details>
 <summary>历史版本更新</summary>
+
+### 0.1.13
+
+开启自动学习后，Agent 可以在新对话中根据任务含义找到已学的功能，在当前画面上试运行，核验通过后再复用。[发布说明](docs/releases/FUNCTION_LEARNING_0113.md#中文) · [0.1.13 下载](https://github.com/Desolate-Jix/agent-gui-runtime/releases/tag/instant-v0.1.13)
 
 ### 0.1.12
 

@@ -6,6 +6,45 @@ from typing import Literal
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 
+_POLL_SECONDS = .1
+# 允许毫秒计时误差。三次命中必须来自三个独立采样时刻。
+MIN_CONDITION_GAP_MS = 99
+# Only a declared completion message can end polling early. For controls the
+# grace period is followed by one bounded screenshot + read, never more input.
+FINAL_CHECK_MS = 500
+_GUARDED_TYPES = ("Button", "Hyperlink", "Document")
+
+
+def requires_settled_control(condition):
+    return isinstance(condition, dict) and condition.get("control_type") in _GUARDED_TYPES
+
+
+def settled_control_confirmed(proof, budget_ms):
+    """Reject old name-only successes and samples from a different control."""
+    samples = proof.get("samples")
+    if (not isinstance(samples, list) or len(samples) < 3
+            or any(not isinstance(item, dict) for item in samples)
+            or not isinstance(proof.get("baseline"), dict)
+            or not (proof["baseline"].get("status") == "absent"
+                    or any(item.get("status") == "absent" for item in samples[:-3]))):
+        return False
+    last = samples[-3:]
+    if any(item.get("status") != "matched" or item.get("enabled") is not True for item in last):
+        return False
+    for key in ("runtime_id", "bbox", "target_window_handle", "process_id"):
+        if not last[0].get(key) or any(item.get(key) != last[0][key] for item in last[1:]):
+            return False
+    a, b, c = (item.get("elapsed_ms") for item in last)
+    shot, elapsed = proof.get("capture_started_ms"), proof.get("elapsed_ms")
+    return (type(budget_ms) is int and budget_ms > 0
+            and proof.get("timeout_ms") == budget_ms
+            and proof.get("deadline_scope") == "grace_then_final_check"
+            and proof.get("deadline_exceeded") is False
+            and all(type(v) in (float, int) for v in (a, b, c, shot, elapsed))
+            and 0 <= a < b < budget_ms <= shot <= c <= elapsed <= budget_ms + FINAL_CHECK_MS
+            and b - a >= MIN_CONDITION_GAP_MS and c - b >= MIN_CONDITION_GAP_MS)
+
+
 class ConditionObservationError(ValueError):
     def __init__(self, reason):
         super().__init__(reason)
@@ -94,15 +133,23 @@ class UIATextConditionProbe:
             runtime_id = list(element.GetRuntimeId())
             if not runtime_id:
                 return {"status": "unavailable", "reason": "uia_runtime_identity_missing"}
-            candidates.append({"runtime_id": runtime_id,
-                "bbox": [r.left - rect[0], r.top - rect[1], r.right - r.left, r.bottom - r.top]})
+            candidate = {"runtime_id": runtime_id,
+                "bbox": [r.left - rect[0], r.top - rect[1], r.right - r.left, r.bottom - r.top]}
+            if requires_settled_control(self.condition):
+                # UIA BOOL can be returned as integer 1. Unknown is never enabled.
+                candidate["enabled"] = element.CurrentIsEnabled == 1
+            candidates.append(candidate)
             if len(candidates) > 1:
                 return {"status": "ambiguous", "reason": "multiple_visible_exact_matches"}
-        return {"status": "matched", **candidates[0]} if candidates else {"status": "absent"}
+        if not candidates:
+            return {"status": "absent"}
+        status = "disabled" if candidates[0].get("enabled") is False else "matched"
+        return {"status": status, **candidates[0]}
 
 
 @feedback("waiting_ui")
-def observe_until_condition(probe, capture, baseline, *, timeout_ms, cancel, clock=perf_counter):
+def observe_until_condition(probe, capture, baseline, *, timeout_ms, cancel, clock=perf_counter, condition=None):
+    guarded = requires_settled_control(condition if condition is not None else getattr(probe, "condition", None))
     started = clock()
     deadline = started + timeout_ms / 1000
     samples = []
@@ -130,19 +177,37 @@ def observe_until_condition(probe, capture, baseline, *, timeout_ms, cancel, clo
         return value
 
     def key(value):
-        if value.get("status") != "matched":
+        if value.get("status") != "matched" or (guarded and value.get("enabled") is not True):
             return None
         return (value.get("runtime_id"), value.get("bbox"), value.get("target_window_handle"),
                 value.get("process_id"))
 
-    def finish(frame, status, rechecked):
+    def wait_for_probe():
+        remaining = deadline - clock()
+        if remaining <= 0:
+            return False
+        if cancel.wait(min(_POLL_SECONDS, remaining)):
+            raise ConditionObservationError("observation_condition_cancelled")
+        return clock() < deadline
+
+    def finish(frame, status, rechecked, finished, *, final_shot=None):
+        limit = deadline if final_shot is None else deadline + FINAL_CHECK_MS / 1000
         return frame, {"status": status, "source": "uia_exact_name", "baseline": baseline,
-            "samples": samples, "elapsed_ms": round((clock() - started) * 1000, 3),
+            "samples": samples, "elapsed_ms": round((finished - started) * 1000, 3),
             "timeout_ms": timeout_ms, "after_sha256": frame["sha256"],
-            "deadline_scope": "polling_budget_not_io_timeout", "deadline_exceeded": clock() > deadline,
+            "deadline_scope": "polling_budget_not_io_timeout" if final_shot is None else "grace_then_final_check",
+            "deadline_exceeded": finished > limit,
+            **({"capture_started_ms": round((final_shot - started) * 1000, 3)} if final_shot is not None else {}),
             "capture_elapsed_ms": round(capture_ms, 3),
             "after_capture_rechecked": rechecked, "task_effect_verified": None,
             "render_completion_verified": False, "automatic_retry_allowed": False}
+
+    if guarded:
+        # A menu-looking page may be replaced before the end of the grace
+        # period. Only collect the final samples, keeping the full wait.
+        delay = max(0, deadline - clock() - 4 * _POLL_SECONDS)
+        if delay and cancel.wait(delay):
+            raise ConditionObservationError("observation_condition_cancelled")
 
     while clock() < deadline:
         value = read()
@@ -150,21 +215,36 @@ def observe_until_condition(probe, capture, baseline, *, timeout_ms, cancel, clo
         saw_absence |= value.get("status") == "absent"
         current = key(value)
         if (at < deadline and saw_absence and current is not None and current == previous
-                and previous_at is not None and at - previous_at >= .099):
+                and previous_at is not None and (at - previous_at) * 1000 >= MIN_CONDITION_GAP_MS):
+            if guarded:
+                if cancel.wait(max(_POLL_SECONDS, deadline - clock())):
+                    raise ConditionObservationError("observation_condition_cancelled")
+                shot = clock()
+                frame = capture_frame()
+                rechecked = read()
+                finished = clock()
+                limit = deadline + FINAL_CHECK_MS / 1000
+                if (deadline <= shot and finished <= limit and key(rechecked) == current
+                        and (finished - at) * 1000 >= MIN_CONDITION_GAP_MS):
+                    return finish(frame, "condition_met", True, finished, final_shot=shot)
+                return finish(frame, "timed_out", False, finished, final_shot=shot)
+            # 先等到第三次采样时刻，再采原图并立即复探。短暂同名控件消失时
+            # 丢弃这张候选图，继续在原预算内等待，不能用第二次命中重复计数。
+            if not wait_for_probe():
+                break
             frame = capture_frame()
             rechecked = read()
-            if clock() < deadline and key(rechecked) == current:
-                return finish(frame, "condition_met", True)
+            finished = clock()
+            if (finished < deadline and key(rechecked) == current
+                    and (finished - at) * 1000 >= MIN_CONDITION_GAP_MS):
+                return finish(frame, "condition_met", True, finished)
             previous = None
         else:
             previous, previous_at = current, at
-        remaining = deadline - clock()
-        if remaining <= 0:
+        if not wait_for_probe():
             break
-        if cancel.wait(min(.1, remaining)):
-            raise ConditionObservationError("observation_condition_cancelled")
     check_cancel()
     # 超时仍提供当前原图，但不能把最后一次偶然命中补记为条件成功。
     frame = capture_frame()
     check_cancel()
-    return finish(frame, "timed_out", False)
+    return finish(frame, "timed_out", False, clock())

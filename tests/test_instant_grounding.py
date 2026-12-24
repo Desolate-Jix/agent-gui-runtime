@@ -72,6 +72,17 @@ def test_host_handoff_and_real_mcp_receipt_keep_image_and_null_verification(tmp_
     assert resolved["phase"] == "absent"
     assert unchanged_image["sha256"] == capture["sha256"]
     assert resolved["input_dispatched"] is False
+    (tmp_path / "commands").mkdir()
+    write_json(tmp_path / "commands/g-2.json", resolve)
+    write_json(tmp_path / "responses/g-2.json", {"status": "returned", "command": resolve,
+        "result": resolved, "observation": unchanged_image})
+    args = {"request_id": "g-2", "command": resolve}
+    default = asyncio.run(build_server(session).call_tool("instant_run", args))
+    explicit = asyncio.run(build_server(session).call_tool("instant_run", {**args, "images": "after"}))
+    assert not default.is_error and not explicit.is_error
+    assert not any(item.type == "image" for item in default.content)
+    assert any(item.type == "image" for item in explicit.content)
+    assert explicit.structured_content["image_delivery"][0]["sha256"] == capture["sha256"]
 
 
 def test_prepare_checks_capability_before_capturing_private_screen(tmp_path):

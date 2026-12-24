@@ -66,6 +66,23 @@ def command_queue_lock(session_dir):
         thread_lock.release()
 
 
+def pending_command_ids(session):
+    """Read both directories afresh. A directory or a partial write is not a response."""
+    unresolved = {p.name: p.stem for p in (session / "commands").glob("*.json")}
+    if unresolved:
+        try:
+            # Windows exposes the regular-file type in the directory listing.
+            # Avoid one extra filesystem lookup per historical command.
+            entries = os.scandir(session / "responses")
+        except FileNotFoundError:
+            return list(unresolved.values())
+        with entries:
+            for entry in entries:
+                if entry.name in unresolved and entry.is_file():
+                    del unresolved[entry.name]
+    return list(unresolved.values())
+
+
 def enqueue_command(session_dir, request_id, command, *, ignore_request_ids=()) -> bool:
     """锁内检查并持久化原命令；仅同 ID 同内容允许幂等返回。"""
 
@@ -83,12 +100,11 @@ def enqueue_command(session_dir, request_id, command, *, ignore_request_ids=()) 
             return False
         if (session / "closing.json").exists():
             raise ValueError("command_queue_closing")
-        pending = sorted(p.stem for p in commands.glob("*.json")
-                         if p.stem not in ignored and not (session / "responses" / p.name).is_file())
+        pending = sorted(key for key in pending_command_ids(session) if key not in ignored)
         if pending:
             raise CommandQueueBusy(pending)
         write_json_snapshot(path, command)
         return True
 
 
-__all__ = ["CommandQueueBusy", "command_queue_lock", "enqueue_command"]
+__all__ = ["CommandQueueBusy", "command_queue_lock", "enqueue_command", "pending_command_ids"]

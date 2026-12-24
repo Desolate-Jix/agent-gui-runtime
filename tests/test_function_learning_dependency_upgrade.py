@@ -1,4 +1,4 @@
-"""0.1.12 -> 0.1.13 release admission without GUI input, network or machine installation."""
+"""Release admission without GUI input, network or machine installation."""
 from hashlib import sha256
 import json
 from pathlib import Path
@@ -164,20 +164,21 @@ def test_finish_requires_this_releases_own_upgrade_evidence(tmp_path, monkeypatc
     ("wrong_library", "installed_learning_permission_contract_invalid"),
     ("host_started", "installed_learning_permission_contract_invalid"),
 ])
-def test_guest_selects_current_route_and_stops_on_incomplete_evidence(tmp_path, monkeypatch, damage, error):
+@pytest.mark.parametrize("baseline,version", [("0.1.12", "0.1.13"), ("0.1.13", "0.1.14")])
+def test_guest_selects_current_route_and_stops_on_incomplete_evidence(tmp_path, monkeypatch, damage, error, baseline, version):
     assets = tmp_path / "assets"
     assets.mkdir()
     files = {
         "AgentGUIRuntimeExecution-Setup.exe": b"new",
         "AgentGUIRuntimeExecution-update.zip": b"payload",
-        "Baseline-0.1.12-Setup.exe": b"old",
+        f"Baseline-{baseline}-Setup.exe": b"old",
         "probe_function_learning_updater_deep_path.py": b"probe",
         "DeepPathProbeFixtures.zip": b"fixture",
     }
-    target = {"version": "0.1.13", "component": "execution", "files": [],
+    target = {"version": version, "component": "execution", "files": [],
         "installer": {"sha256": sha256(b"new").hexdigest()}, "payload": {"sha256": sha256(b"payload").hexdigest()}}
     if damage == "previous_baseline":
-        files["Baseline-0.1.11-Setup.exe"] = files.pop("Baseline-0.1.12-Setup.exe")
+        files["Baseline-0.1.11-Setup.exe"] = files.pop(f"Baseline-{baseline}-Setup.exe")
     elif damage == "mismatched_pin":
         files["AgentGUIRuntimeExecution-update.zip"] = b"different"
     elif damage == "missing_probe":
@@ -199,8 +200,9 @@ def test_guest_selects_current_route_and_stops_on_incomplete_evidence(tmp_path, 
         calls.append(command)
         if command == "--check-install":
             installed.mkdir(parents=True)
+            (installed / "Uninstall.exe").write_bytes(b"new")
             (installed / ".component-install.json").write_text(json.dumps({
-                "version": "0.1.13", "root": str(installed), "product_id": guest.PRODUCT, "component": "execution"}))
+                "version": version, "root": str(installed), "product_id": guest.PRODUCT, "component": "execution"}))
             return json.dumps({"ok": True, "integration_written": False, "root": str(installed)})
         if command == "-NoProfile":
             assert args[-3:] == ("-DataRoot", installed / "data", "-Check")
@@ -211,7 +213,8 @@ def test_guest_selects_current_route_and_stops_on_incomplete_evidence(tmp_path, 
         if command == "--check-integration-failure":
             return json.dumps({"learning_shortcut_rollback": True})
         assert command == "--check-uninstall"
-        return "{}"
+        return json.dumps({"ok": True, "root": str(installed), "integration_written": False,
+                           "worker_cleanup_complete": True})
 
     monkeypatch.setenv("SystemRoot", str(tmp_path))
     monkeypatch.setattr(guest, "run", run)
@@ -219,12 +222,13 @@ def test_guest_selects_current_route_and_stops_on_incomplete_evidence(tmp_path, 
     monkeypatch.setattr(guest, "check_new_updater_deep_path", lambda *args: args[-1].update(passed=True))
     monkeypatch.setattr(guest, "check_public_baseline_upgrade", lambda *args: pytest.fail("old release route"))
     monkeypatch.setattr(guest, "check_exe_recovery_upgrade", lambda *args: args[-1].update(passed=True))
-    status = guest.main(["--assets", str(assets), "--report", str(report)])
+    explicit = ["--expected-version", version] if version == "0.1.13" else []
+    status = guest.main(["--assets", str(assets), "--report", str(report), *explicit])
     result = json.loads(report.read_text(encoding="utf-8"))
-    assert result["input_executed"] is False and result["expected_version"] == "0.1.13"
+    assert result["input_executed"] is False and result["expected_version"] == version
     if error:
         assert status == 1 and result["error"] == error and result["passed"] is False
         assert calls == (["--check-install", "-NoProfile"] if error.startswith("installed_learning") else [])
     else:
-        assert status == 0 and result["checks"]["public_0_1_12_exe_recovery"]["passed"]
+        assert status == 0 and result["checks"]["public_" + baseline.replace(".", "_") + "_exe_recovery"]["passed"]
         assert calls == ["--check-install", "-NoProfile", "--check-integration-failure", "--check-uninstall"]

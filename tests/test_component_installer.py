@@ -353,11 +353,18 @@ def test_locked_file_is_refused_without_killing_process(tmp_path):
         handle.Close()
 
 
-def test_check_modes_reject_root_outside_temp_without_creation(tmp_path):
+def test_check_modes_reject_root_outside_temp_without_creation(tmp_path, monkeypatch):
     setup = package(tmp_path)
-    outside = ROOT / ('installer-forbidden-test-' + tmp_path.name)
+    # An extracted release source tree can itself live under the system TEMP.
+    temp = tmp_path / 'isolated-temp'
+    temp.mkdir()
+    monkeypatch.setenv('TEMP', str(temp))
+    monkeypatch.setenv('TMP', str(temp))
+    assert run(setup, '--check-install', temp / 'inside').returncode == 0
+    outside = tmp_path / 'isolated-temp-sibling'
     result = run(setup, '--check-install', outside)
     assert result.returncode != 0
+    assert 'temp' in result.stderr.lower()
     assert not outside.exists()
 
 

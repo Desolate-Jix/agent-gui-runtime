@@ -133,13 +133,13 @@ class CurrentSDK(FakeSDK):
                 if args["request_id"] in self.pending_once:
                     self.pending_once.remove(args["request_id"])
                     return ToolResult({"request_id": args["request_id"], "status": "pending"})
-                return self._response(value, images=not (
+                return self._response(value, images=args.get("images") != "none" and not (
                     self.first_image_unavailable and command["kind"] == "step"))
             if name == "instant_result" and args["request_id"] in self.receipts:
                 self.calls.append((name, deepcopy(args)))
                 if self.after_read:
                     self.after_read(self.receipts[args["request_id"]])
-                return self._response(self.receipts[args["request_id"]])
+                return self._response(self.receipts[args["request_id"]], images=args.get("images") != "none")
             return await fallback(name, args)
 
         session.call_tool = call_tool
@@ -167,6 +167,50 @@ def found(state, *, status="found"):
 def verification(state):
     image = state["verification_image"]
     return {key: image[key] for key in ("request_id", "sha256", "capture_id") if key in image}
+
+
+@pytest.mark.parametrize("tool", ["instant_run", "instant_submit"])
+@pytest.mark.parametrize("mode", [None, "local_transition"])
+def test_step_envelope_uses_frozen_capabilities_before_validation(tmp_path, tool, mode):
+    sdk = CurrentSDK(tmp_path / "runtime")
+    command = deepcopy(CLICK)
+    if mode:
+        command["observation_mode"] = mode
+
+    async def scenario():
+        async with client(tmp_path, sdk) as opened:
+            with pytest.raises(ValueError, match="current_agent_capabilities_conflict"):
+                await opened.call(tool, {"request_id": "conflict", "command": {**command,
+                    "vision_capabilities": {**CAPS, "current_vision": "unsupported"}}})
+            assert not sdk.captures
+            result = await opened.call(tool, {"request_id": "prepare", "command": command})
+            assert result["status"] == "awaiting_grounding"
+            assert not sdk.inputs
+            assert "vision_capabilities" not in command
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("still_running", [True, False])
+def test_ordinary_continue_coalesces_running_without_replay_or_verdict(tmp_path, still_running):
+    sdk = CurrentSDK(tmp_path / "runtime")
+    sdk.continue_running = True
+    sdk.cancel_stays_running = still_running
+
+    async def scenario():
+        async with client(tmp_path, sdk) as opened:
+            state = (await opened.agent_prepare(CLICK, "original"))["current_agent"]
+            await opened.agent_resolve(found(state))
+            opened._worker_marker = lambda command_id: (command_id, "changed")
+            result = await opened.agent_continue("go")
+            assert result["initial_receipt_id"] == "go"
+            assert result["initial_client_timing"]["mcp_calls"] == 1
+            assert result["receipt"]["client_timing"]["status_calls"] == 1
+            assert result["status"] == ("running" if still_running else "verification_required")
+            assert sdk.inputs == ["original"]
+            with pytest.raises(ValueError, match="current_agent_verification_or_terminal_required"):
+                await opened.agent_prepare(CLICK)
+            sdk.cancel_stays_running = False
+    asyncio.run(scenario())
 
 
 def test_twenty_steps_one_connection_fresh_images_and_explicit_verification(tmp_path):
@@ -206,6 +250,7 @@ def test_twenty_steps_one_connection_fresh_images_and_explicit_verification(tmp_
     assert len(submissions) == 60
     assert all(args["command"]["vision_capabilities"]["current_vision"] == "supported"
                for args in submissions if args["command"]["kind"] == "step")
+    assert [args["images"] for args in submissions] == ["after", "none", "after"] * 20
 
 
 @pytest.mark.parametrize("configuration", [{}, {"image_transport": "supported"},
@@ -279,6 +324,7 @@ def test_pending_and_transport_timeout_read_original_receipt_without_resubmit(tm
     sent = [args["request_id"] for name, args in sdk.calls if name == "instant_run"]
     assert sent == ["original", "resolve-original", "continue-original"]
     assert [args["request_id"] for name, args in sdk.calls if name == "instant_result"] == ["original", "resolve-original"]
+    assert [args["images"] for name, args in sdk.calls if name == "instant_result"] == ["after", "none"]
     assert sdk.inputs == ["original"]
 
 
@@ -597,3 +643,48 @@ def test_current_agent_administrator_is_rejected_before_connection(tmp_path):
 def test_sdk_client_name_rejects_outer_whitespace_and_control_characters(tmp_path, name):
     with pytest.raises(ValueError, match="^current_agent_client_name_invalid$"):
         CurrentAgentClient(root=tmp_path, data_root=tmp_path / "data", client_name=name)
+
+
+def test_cancel_while_waiting_for_marker_does_not_wait_behind_worker(tmp_path):
+    sdk = CurrentSDK(tmp_path / "runtime")
+    sdk.continue_running = True
+
+    async def scenario():
+        async with client(tmp_path, sdk) as opened:
+            state = (await opened.agent_prepare(CLICK, "original"))["current_agent"]
+            await opened.agent_resolve(found(state))
+            listening = asyncio.Event()
+
+            def marker(command_id):
+                listening.set()
+                return (command_id, "running")
+
+            opened._worker_marker = marker
+            task = asyncio.create_task(opened.agent_continue("go"))
+            await asyncio.wait_for(listening.wait(), 1)
+            cancelled = await asyncio.wait_for(opened.agent_cancel(total_timeout=.5), 1)
+            await asyncio.wait_for(task, 1)
+            assert cancelled["current_agent"]["cancel_requested"] is True
+            commands = [a["command"]["kind"] for n, a in sdk.calls if n == "instant_run"]
+            assert commands.index("agent_command_cancel") < commands.index("agent_command_status")
+            assert sdk.inputs == ["original"]
+    asyncio.run(scenario())
+
+
+def test_missing_status_only_does_not_block_cancel_or_allow_more_input(tmp_path):
+    sdk = CurrentSDK(tmp_path / "runtime")
+
+    async def scenario():
+        async with client(tmp_path, sdk) as opened:
+            await opened.agent_prepare(CLICK, "original")
+            sdk.pending_once.add("poll")
+            await opened.agent_status("poll")
+            sdk.receipts["poll"] = {"request_id": "poll", "status": "not_found"}
+            missing = await opened.agent_status()
+            assert missing["status"] == "result_unknown"
+            with pytest.raises(ValueError, match="verification_or_terminal_required"):
+                await opened.agent_prepare(CLICK)
+            cancelled = await opened.agent_cancel()
+            assert cancelled["current_agent"]["runtime_status"] == "cancelled"
+            assert not sdk.inputs
+    asyncio.run(scenario())

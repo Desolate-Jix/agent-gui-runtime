@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import asyncio
 from contextlib import AsyncExitStack
+from contextvars import ContextVar
 from copy import deepcopy
 import json
 import inspect
@@ -14,6 +15,7 @@ import sys
 from time import monotonic, monotonic_ns
 from uuid import uuid4
 
+from scripts.session_cleanup import stop_and_wait_async
 from scripts.smoke_instant_mcp import server_arguments
 
 
@@ -188,6 +190,74 @@ class BenchmarkCallError(RuntimeError):
         super().__init__(f"{tool} returned {status} for request_id={request_id}")
 
 
+_command_clock = ContextVar("execution_command_clock", default=None)
+
+
+class _CommandClock:
+    """One client.run, including its MCP round trips and worker polling.
+
+    Context follows wait_for into the actual transport task. Count the actual
+    tool there: replay protection can redirect instant_run to instant_result.
+    Never attach the clock to the stored server receipt or use it as evidence.
+    """
+    def __init__(self):
+        self.start = monotonic_ns()
+        self.counts = dict(mcp_calls=0, status_calls=0, result_reads=0)
+        self.ns = dict(mcp=0, status=0, result_read=0, poll_sleep=0, decode=0)
+        self.server_totals = dict(worker_wait_ms=0., admission_ms=0., receipt_wait_ms=0., evidence_ms=0.)
+        self.server_samples = 0
+
+    def server_sample(self, value):
+        timing = value.get("server_timing")
+        if isinstance(timing, dict) and all(type(timing.get(key)) in (int, float)
+                and 0 <= timing[key] < math.inf for key in self.server_totals):
+            self.server_samples += 1
+            for key in self.server_totals:
+                self.server_totals[key] += timing[key]
+
+    def call(self, tool, args, elapsed):
+        self.counts["mcp_calls"] += 1
+        self.ns["mcp"] += elapsed
+        if tool == "instant_result":
+            self.counts["result_reads"] += 1
+            self.ns["result_read"] += elapsed
+        elif tool == "instant_run" and args["command"]["kind"] == "agent_command_status":
+            self.counts["status_calls"] += 1
+            self.ns["status"] += elapsed
+
+    async def sleep(self, seconds):
+        start = monotonic_ns()
+        await asyncio.sleep(seconds)
+        self.ns["poll_sleep"] += monotonic_ns() - start
+
+    def summary(self, receipt):
+        # These are nested observations of the last command/attempt, not
+        # additional phases to add to elapsed_ms. Preserve missing as null.
+        def obj(value):
+            return value if isinstance(value, dict) else {}
+
+        def ms(value):
+            if type(value) in (int, float) and 0 <= value < math.inf:
+                return value
+
+        result = obj(receipt.get("result"))
+        if result.get("contract_version") == "agent_command.v1":
+            result = obj(obj(result.get("last_execution")).get("receipt")) or obj(result.get("result"))
+        steps = obj(result.get("local_step_timings")).get("steps")
+        phases = {row["name"]: ms(row.get("elapsed_ms")) for row in steps
+                  if isinstance(row, dict) and isinstance(row.get("name"), str)} if isinstance(steps, list) else {}
+        return {**self.counts,
+                **({"server_totals": {"measured_calls": self.server_samples,
+                    "unmeasured_calls": self.counts["mcp_calls"] - self.server_samples,
+                    **{k: round(v, 3) for k, v in self.server_totals.items()}}} if self.server_samples else {}),
+                **{name + "_ms": round(value / 1e6, 3) for name, value in self.ns.items()},
+                "elapsed_ms": round((monotonic_ns() - self.start) / 1e6, 3),
+                "last_command_wall_ms": ms(receipt.get("command_wall_ms")),
+                "last_invocation_ms": ms(obj(result.get("invocation_timings")).get("total_ms")),
+                "last_route_ms": phases.get("route_call"),
+                "last_observation_ms": phases.get("post_action_observation")}
+
+
 class LearningBenchmarkClient:
     def __init__(self, *, root: Path, data_root: Path, evidence_dir: Path,
                  recognition_source: str = "local", model_directory: Path | None = None,
@@ -257,10 +327,15 @@ class LearningBenchmarkClient:
         if self._session is None:
             raise ValueError("benchmark_client_not_connected")
         request_id = args.get("request_id") if isinstance(args, dict) else None
+        clock = _command_clock.get()
         started = monotonic_ns()
         try:
             response = await self._session.call_tool(tool, args)
+            received = monotonic_ns()
             value = self._decode_response(response, tool, args)
+            if clock is not None:
+                clock.ns["decode"] += monotonic_ns() - received
+                clock.server_sample(value)
             status = str(value.get("status") or value.get("phase") or "returned")
             self._journal(tool, request_id, status, (monotonic_ns() - started) / 1_000_000)
             if getattr(response, "is_error", False) or getattr(response, "isError", False):
@@ -271,6 +346,9 @@ class LearningBenchmarkClient:
         except Exception:
             self._journal(tool, request_id, "transport_error", (monotonic_ns() - started) / 1_000_000)
             raise
+        finally:
+            if clock is not None:
+                clock.call(tool, args, monotonic_ns() - started)
 
     async def __aenter__(self):
         from mcp import ClientSession, StdioServerParameters
@@ -312,26 +390,15 @@ class LearningBenchmarkClient:
             raise
 
     async def _stop_and_wait(self):
-        stop = await self._invoke("instant_stop", {})
-        deadline = monotonic() + self.cleanup_timeout
-        settled_cancel = None
-        while True:
-            self._status = await self._invoke("instant_status", {})
-            if self._status.get("cleanup_verified") is True:
-                return
-            if monotonic() >= deadline:
-                raise TimeoutError("benchmark_cleanup_not_verified")
-            if stop.get("stop_requested") is False and not self._status.get("pending_ids"):
-                cancel = stop.get("task_plan_cancel_request_id")
-                if cancel and cancel != settled_cancel:
-                    result = await self._invoke("instant_result", {"request_id": cancel, "images": "none"})
-                    if result.get("request_id") != cancel or result.get("status") != "returned":
-                        raise ValueError("benchmark_plan_cancel_unresolved")
-                    settled_cancel = cancel
-                # A returned cancel request can still be waiting for the worker.
-                # Only the original owner can close the plan and admit stop.
-                stop = await self._invoke("instant_stop", {})
-            await asyncio.sleep(self.poll_interval)
+        async def invoke(tool, arguments):
+            value = await self._invoke(tool, arguments)
+            if tool == "instant_status":
+                # Preserve the last live diagnostics even if cleanup times out.
+                self._status = value
+            return value
+
+        self._status = await stop_and_wait_async(invoke,
+            timeout=self.cleanup_timeout, interval=self.poll_interval)
 
     async def __aexit__(self, exc_type, exc, tb):
         cleanup_error = None
@@ -379,6 +446,25 @@ class LearningBenchmarkClient:
         if name == "instant_status":
             self._status = deepcopy(value)
         return value
+
+    @staticmethod
+    def _receipt_wait(receipt, request_id, seconds_left):
+        """Only adopt the server's wait hint for the same pending outer receipt."""
+        if (not isinstance(receipt, dict) or receipt.get("status") != "pending"
+                or receipt.get("request_id") != request_id):
+            return {}
+        next_read = receipt.get("next")
+        if not isinstance(next_read, dict) or next_read.get("tool") != "instant_result":
+            return {}
+        args = next_read.get("arguments")
+        if not isinstance(args, dict) or args.get("request_id") != request_id:
+            return {}
+        wait = args.get("wait_ms")
+        if type(wait) is not int or not 0 < wait <= 120000:
+            return {}
+        # Reserve time for delivery and keep the legacy polling interval on tiny budgets.
+        wait = min(wait, 1000, int(seconds_left * 1000) - 100)
+        return {"wait_ms": wait} if wait >= 100 else {}
 
     def _plan_snapshot(self, value, *, run_id, start_request_id, previous):
         if (not isinstance(value, dict) or value.get("schema") != "task_plan_trial.v1"
@@ -717,10 +803,12 @@ class LearningBenchmarkClient:
                 state = "result_unknown"
             elif value.get("status") == "pending":
                 if monotonic() < deadline:
-                    await asyncio.sleep(min(self.poll_interval, deadline - monotonic()))
+                    wait = self._receipt_wait(value, current_id, deadline - monotonic())
+                    if not wait:
+                        await asyncio.sleep(min(self.poll_interval, deadline - monotonic()))
                     if monotonic() < deadline:
                         tool, args = (("instant_status", {}) if value.get("status_source") == "instant_status" else
-                            ("instant_result", {"request_id": current_id, "detail": "full", "images": "none"}))
+                            ("instant_result", {"request_id": current_id, "detail": "full", "images": "none", **wait}))
                         continue
                 state = "pending"
             elif value.get("status") == "returned":
@@ -767,7 +855,7 @@ class LearningBenchmarkClient:
                 await self._plan_event(result, snapshot, event_callback)
             return result
 
-    def _unsubmitted_result(self, request_id, command, status_request_id, command_id):
+    def _unsubmitted_result(self, request_id, command, status_request_id, command_id, *, images='none'):
         value = {"request_id": request_id, "original_request_id": request_id,
             "current_status_request_id": status_request_id, "status": "not_submitted",
             "client_state": "not_submitted", "accepted": False, "action_executed": False,
@@ -776,9 +864,24 @@ class LearningBenchmarkClient:
             value["command_id"] = command_id
         return value
 
-    async def run(self, request_id: str, command: dict, *, total_timeout: float = 120):
+    async def run(self, request_id: str, command: dict, *, total_timeout: float = 120, images="none"):
+        clock = _CommandClock()
+        token = _command_clock.set(clock)
+        try:
+            result = await self._run_command(request_id, command, total_timeout, images, clock)
+            result["client_timing"] = clock.summary(result)
+            return result
+        finally:
+            _command_clock.reset(token)
+
+    def _worker_marker(self, command_id):
+        return None
+
+    async def _run_command(self, request_id, command, total_timeout, images, clock):
         if type(total_timeout) not in (int, float) or not math.isfinite(total_timeout) or total_timeout < 0:
             raise ValueError("benchmark_total_timeout_invalid")
+        if images not in ("none", "after", "both"):
+            raise ValueError("benchmark_images_invalid")
         self._check_command("instant_run", {"request_id": request_id, "command": command})
         deadline = monotonic() + total_timeout
 
@@ -803,17 +906,26 @@ class LearningBenchmarkClient:
             raise ValueError("benchmark_agent_command_identity_missing")
         status_request_id = original_request_id if controls_worker else None
         command_id = expected_command_id if controls_worker else None
+        previous_marker = None
+        initial_budget = min(int(total_timeout * 1000), 25000)
+        if command.get("kind") == "form_fill":
+            # Keep delivery inside the caller's total timeout even on a short batch budget.
+            initial_budget = min(45000, max(0, int(total_timeout * 1000) - 100))
         value = await bounded_call("instant_run", {"request_id": request_id, "command": command,
-                                                "wait_ms": min(int(total_timeout * 1000), 25000),
-                                                "detail": "full", "images": "none"})
+                                                "wait_ms": initial_budget,
+                                                "detail": "full", "images": images})
         if value is None:
-            return self._unsubmitted_result(request_id, command, status_request_id, command_id)
+            return self._unsubmitted_result(request_id, command, status_request_id, command_id, images=images)
         while True:
             expected_id = status_request_id or original_request_id
             if value.get("request_id") != expected_id:
                 raise ValueError("benchmark_receipt_request_id_mismatch")
-            if value.get("status") == "result_unknown" and value.get("wait_expired") is True:
-                return self._result(value, original_request_id, status_request_id, command_id, "pending")
+            if value.get("status") in {"result_unknown", "not_found"}:
+                # Missing outer receipts settle neither the input nor a worker query.
+                # A local wait expiry still has its established pending contract.
+                state = ("pending" if value["status"] == "result_unknown" and value.get("wait_expired") is True
+                         else "result_unknown")
+                return self._result(value, original_request_id, status_request_id, command_id, state, images=images)
             result = value.get("result") if isinstance(value, dict) else None
             if isinstance(result, dict) and result.get("contract_version") == "agent_command.v1":
                 if result.get("command_id") != expected_command_id:
@@ -829,31 +941,51 @@ class LearningBenchmarkClient:
                 if state != "running":
                     raise ValueError("benchmark_agent_command_state_invalid")
                 if monotonic() >= deadline:
-                    return self._result(value, original_request_id, status_request_id, command_id, "pending")
-                await asyncio.sleep(min(self.poll_interval, max(0, deadline - monotonic())))
+                    return self._result(value, original_request_id, status_request_id, command_id, "pending", images=images)
+                # Only delay a repeat status query while the original local
+                # worker snapshot has not changed since *before* the last read.
+                # A change is a wake-up hint. Only MCP can report the outcome.
+                marker = self._worker_marker(command_id)
+                if marker is None:
+                    await clock.sleep(min(self.poll_interval, max(0, deadline - monotonic())))
+                elif marker == previous_marker:
+                    now = monotonic()
+                    # A cold desktop worker can spend tens of seconds importing
+                    # UIA and reading a field. Avoid reserializing its growing
+                    # history twice a second while the snapshot is identical.
+                    # The short sampling interval still wakes on publication.
+                    # Bound the fallback in case a filesystem misses a change.
+                    until = min(deadline, now + 4., max(now + min(.025, self.poll_interval), deadline - .1))
+                    while marker == previous_marker and (remaining := until - monotonic()) > 0:
+                        await clock.sleep(min(.025, self.poll_interval, remaining))
+                        marker = self._worker_marker(command_id)
+                else:
+                    await clock.sleep(min(.025, self.poll_interval, max(0, deadline - monotonic())))
+                previous_marker = marker
                 if monotonic() >= deadline:
-                    return self._result(value, original_request_id, status_request_id, command_id, "pending")
+                    return self._result(value, original_request_id, status_request_id, command_id, "pending", images=images)
                 next_status_id = "agent-status-" + uuid4().hex
                 updated = await bounded_call("instant_run", {"request_id": next_status_id,
                     "command": {"kind": "agent_command_status", "request": {"command_id": command_id}},
                     "wait_ms": min(int(max(0, deadline - monotonic()) * 1000), 25000),
-                    "detail": "full", "images": "none"})
+                    "detail": "full", "images": images})
                 if updated is None:
-                    return self._result(value, original_request_id, status_request_id, command_id, "pending")
+                    return self._result(value, original_request_id, status_request_id, command_id, "pending", images=images)
                 status_request_id, value = next_status_id, updated
                 continue
             if value.get("status") == "pending":
                 if monotonic() >= deadline:
-                    return self._result(value, original_request_id, status_request_id, command_id, "pending")
-                await asyncio.sleep(min(self.poll_interval, max(0, deadline - monotonic())))
+                    return self._result(value, original_request_id, status_request_id, command_id, "pending", images=images)
+                wait = self._receipt_wait(value, expected_id, deadline - monotonic())
+                if not wait:
+                    await clock.sleep(min(self.poll_interval, max(0, deadline - monotonic())))
                 if monotonic() >= deadline:
-                    return self._result(value, original_request_id, status_request_id, command_id, "pending")
+                    return self._result(value, original_request_id, status_request_id, command_id, "pending", images=images)
                 # 尚未形成回执的查询只回读它自己的 ID；执行命令不会重交。
-                current_id = status_request_id or original_request_id
-                updated = await bounded_call("instant_result", {"request_id": current_id,
-                                                           "detail": "full", "images": "none"})
+                updated = await bounded_call("instant_result", {"request_id": expected_id,
+                                                           "detail": "full", "images": images, **wait})
                 if updated is None:
-                    return self._result(value, original_request_id, status_request_id, command_id, "pending")
+                    return self._result(value, original_request_id, status_request_id, command_id, "pending", images=images)
                 value = updated
                 continue
             if status_request_id is not None:
@@ -861,23 +993,23 @@ class LearningBenchmarkClient:
             return self._result(value, original_request_id, status_request_id, command_id, "terminal")
 
     @staticmethod
-    def _result(receipt, original_request_id, status_request_id, command_id, client_state):
+    def _result(receipt, original_request_id, status_request_id, command_id, client_state, *, images="none"):
         value = deepcopy(receipt)
         value.update(original_request_id=original_request_id,
                      current_status_request_id=status_request_id,
                      client_state=client_state, automatic_retry_allowed=False)
         if command_id is not None:
             value["command_id"] = command_id
-        if client_state == "pending":
+        if client_state in {"pending", "result_unknown"}:
             current_id = status_request_id or original_request_id
-            if value.get("status") in {"pending", "result_unknown"}:
+            if value.get("status") in {"pending", "result_unknown", "not_found"}:
                 value["next"] = {"tool": "instant_result", "arguments": {"request_id": current_id,
-                    "detail": "full", "images": "none"}}
+                    "detail": "full", "images": images}}
             elif command_id is not None:
                 value["next"] = {"tool": "instant_run", "arguments": {
                     "request_id": "agent-status-" + uuid4().hex,
                     "command": {"kind": "agent_command_status", "request": {"command_id": command_id}},
-                    "detail": "full", "images": "none"}}
+                    "detail": "full", "images": images}}
             value["no_replay"] = True
         return value
 

@@ -189,6 +189,10 @@ def _source(session, request_id):
             or source["frames"]["before"]["sha256"] == source["frames"]["after"]["sha256"]
             or source["event"]["before"].get("capture_id") == source["event"]["after"].get("capture_id")):
         raise ValueError("function_memory_standalone_result_unproven")
+    if command.get("observation_condition") is not None:
+        from app.instant_receipt import result_condition_status
+        if result_condition_status(result.get("observation") or {}, command["observation_condition"]) != "condition_met":
+            raise ValueError("function_memory_standalone_condition_unconfirmed")
     check = command.get("decision_check") or (command["request"].get("metadata") or {}).get("decision_check")
     if check is not None and check.get("phase") == "after_action":
         _validate_after_decision(session, request_id, check, result)
@@ -252,6 +256,17 @@ def settle_automatic_step(session_dir, library_root, request_id):
         source, result = _source(session, request_id)
         catalog = FunctionMemoryCatalog(Path(library_root) / "function-memory")
         identity = automatic_step_id(source["application"], source["action"])
+        from .menu_sources import check_standalone, observed_preparation
+        from functools import cache
+        from .catalog import _exclusive
+
+        @cache
+        def preparation():
+            return observed_preparation(session, source, result)
+
+        scope = source["source_id"], preparation
+        with _exclusive(catalog.root):
+            check_standalone(catalog.root, *scope)
         try:
             existing = catalog.get(identity)
         except ValueError as error:
@@ -262,7 +277,7 @@ def settle_automatic_step(session_dir, library_root, request_id):
             if source["event"]["kind"] == "grounding_execute":
                 return _needs_review(session, request_id, "function_memory_standalone_trial_requires_memory_recipe")
             enabled = catalog.enable_standalone(identity, existing["revision_sha256"],
-                session_dir=session, execution_request_id=request_id)
+                session_dir=session, execution_request_id=request_id, standalone_source=scope)
             return {"status": "reused" if existing["status"] == "enabled" else "enabled",
                     "memory_id": identity, "revision_sha256": enabled["revision_sha256"]}
         proposed = suggest_runtime_click(session, request_id, expected_source_fingerprint=source["source_fingerprint"])
@@ -280,11 +295,13 @@ def settle_automatic_step(session_dir, library_root, request_id):
                 "completion": {"step_id": step["step_id"], "verification": deepcopy(step["verification"])}}}
         if inspect_runtime_step(session, request_id)["source_fingerprint"] != source["source_fingerprint"]:
             raise ValueError("function_memory_standalone_receipt_changed")
-        entry = catalog.save(definition, automatic_review=_review())
+        entry = catalog.save(definition, automatic_review=_review(), standalone_source=scope)
         return {"status": "learned", "memory_id": identity, "revision_sha256": entry["revision_sha256"]}
     except ExecutionReceiptPending:
         return {"status": "pending"}
     except Exception as error:
+        if str(error) in {"function_memory_menu_member", "function_memory_variable_preparation"}:
+            return {"status": "excluded", "saved": False, "reason": str(error)}
         return _needs_review(session, request_id, str(error) if str(error).startswith("function_memory_")
                 else "function_memory_standalone_evidence_unavailable")
 

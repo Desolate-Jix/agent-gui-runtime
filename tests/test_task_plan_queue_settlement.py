@@ -291,11 +291,13 @@ def test_stop_keeps_the_owner_when_the_original_dispatch_is_unresolved(stopped_s
         inspect(s.session)
 
 
-def test_client_reads_original_cancel_and_retries_only_stop(stopped_scene, instant):
+@pytest.mark.parametrize("sync", [True, False])
+def test_client_reads_original_cancel_and_retries_only_stop(stopped_scene, instant, sync):
     from scripts.learning_benchmark_client import LearningBenchmarkClient
+    from scripts.session_cleanup import stop_and_wait
     s = stopped_scene()
     receipts = []
-    async def invoke(tool, arguments):
+    def invoke(tool, arguments):
         if tool == "instant_stop":
             return instant.stop()
         if tool == "instant_result":
@@ -306,15 +308,56 @@ def test_client_reads_original_cancel_and_retries_only_stop(stopped_scene, insta
             command = read_json_snapshot(path)
             if command["kind"] == "close":
                 assert s.runtime.runner.status(s.run_id)["runner_state"] == "cancelled"
-                return {"cleanup_verified": True}
+                return {"cleanup_verified": True, "host_alive": False, "pending_ids": []}
             assert command["request"]["action"] == "cancel"
             control(s, command["request"], path.stem)
         if receipts:
             assert s.runtime.tick(force=True)["status"] == "cancelled"
         return instant.status()
-    client = SimpleNamespace(_invoke=invoke, cleanup_timeout=5, poll_interval=.001)
-    asyncio.run(LearningBenchmarkClient._stop_and_wait(client))
+    if sync:
+        state = stop_and_wait(invoke, timeout=5, interval=.001)
+    else:
+        async def async_invoke(tool, arguments):
+            return invoke(tool, arguments)
+        client = SimpleNamespace(_invoke=async_invoke, cleanup_timeout=5, poll_interval=.001)
+        asyncio.run(LearningBenchmarkClient._stop_and_wait(client))
+        state = client._status
     assert len(receipts) == 1 and receipts[0].startswith("stop-cancel-")
+    assert state["task_plan_cancel_request_id"] == receipts[0]
+    assert state["stop_attempts"] >= 2 and state["cleanup_verified"] is True
+
+
+@pytest.mark.parametrize("kind", ["partial", "unknown"])
+def test_sync_caller_preserves_unresolved_original_dispatch(stopped_scene, instant, kind, monkeypatch):
+    from scripts import session_cleanup
+    s = stopped_scene(kind=kind)
+    receipts = []
+    # Advance only the caller clock. The real runner still has to decide if
+    # cancellation can settle against the original worker evidence.
+    now = 0
+    monkeypatch.setattr(session_cleanup, "monotonic", lambda: now)
+
+    def invoke(tool, arguments):
+        nonlocal now
+        if tool == "instant_stop":
+            return instant.stop()
+        if tool == "instant_result":
+            receipts.append(arguments["request_id"])
+            return instant.result(receipts[-1])
+        assert tool == "instant_status"
+        now += 1
+        for path in _pending_command_paths(s.session, set()):
+            command = read_json_snapshot(path)
+            assert command["request"]["action"] == "cancel"
+            control(s, command["request"], path.stem)
+        s.runtime.tick(force=True)
+        return instant.status()
+
+    with pytest.raises(TimeoutError, match="benchmark_cleanup_not_verified"):
+        session_cleanup.stop_and_wait(invoke, timeout=4, interval=.001)
+    assert len(receipts) == 1
+    assert not (s.session / "closing.json").exists()
+    assert s.runtime.runner.status(s.run_id)["status"] == "cancel_requested"
 
 
 @pytest.mark.parametrize("asynchronous", [False, True])

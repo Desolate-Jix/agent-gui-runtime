@@ -485,14 +485,55 @@ def inspect_session_input_terminal(session_dir, library_root, *, admission_recor
                 _require(isinstance(state, dict) and state.get("contract_version") == "grounding_handoff.v1"
                          and state.get("request_id") == request.get("grounding_request_id") and state.get("execution_id") == eid
                          and state.get("phase") == "completed" and state.get("execution_result") == result
-                         and type(state.get("input_attempted")) is bool
-                         and (result.get("phase") == "returned"
-                              or result.get("phase") == "returned_observation_unavailable"
-                              and result.get("contract_version") == "local_direct_step_v1"
-                              and result.get("operation") == "execute_recognition_plan") and type(action) is bool
+                         and type(state.get("input_attempted")) is bool and type(action) is bool
                          and state.get("input_dispatched") is (None if state["input_attempted"] else False)
                          and (state["input_attempted"] or action is False), "grounding_unknown")
-                status = "completed"
+                if result.get("phase") == "not_dispatched":
+                    from .recognition_dispatch import recognition_plan_rejected_before_dispatch
+                    capture, identity = state["capture"], result["target_identity"]
+                    api = result.get("response") or {}
+                    _require(response["status"] == "returned" and action is False
+                             and "input_dispatched" in state
+                             and result.get("contract_version") == "local_direct_step_v1"
+                             and result.get("operation") == "execute_recognition_plan"
+                             and result.get("grounding_request_id") == state["request_id"]
+                             and result["request"]["goal"] == state["goal"]
+                             and capture["window_identity"] == {"handle": identity["target_window_handle"],
+                                 "process_id": identity["process_id"], "process_create_time": identity["process_create_time"]}
+                             and result.get("local_input_scope_closed") is True
+                             and result.get("automatic_retry_allowed") is False
+                             and result.get("action_executed") is False
+                             and recognition_plan_rejected_before_dispatch(api), "grounding_zero_input_unproven")
+                    # 独立点击在进入 click_point 前已认领目标。只有原输入层证实首次按下前
+                    # 拒绝，才能在保留 input_attempted=True 的同时结算为未派发。
+                    data = api["data"]
+                    _require(state["input_attempted"] is (data["dispatch_stage"] == "point_visibility")
+                             and data.get("click_result") is None, "grounding_dispatch_conflict")
+                    if state["input_attempted"]:
+                        from app.vision.grounding_contract import validate_grounding_result
+                        size = capture["image_size"]
+                        grounded = validate_grounding_result(state["result"], request_id=state["request_id"],
+                            capture_id=capture["capture_id"], image_size=(size["width"], size["height"]))
+                        candidate = next((row for row in grounded.candidates if row.id == grounded.selected_candidate_id), None)
+                        evidence = data["recognition_plan"]["grounding_evidence"]
+                        dispatch = data["input_dispatch_request"]
+                        _require(grounded.status == "found" and candidate is not None
+                                 and evidence["request_id"] == state["request_id"]
+                                 and evidence["capture_id"] == capture["capture_id"]
+                                 and evidence["source_sha256"] == capture["sha256"]
+                                 and evidence["source"] == state["configuration"]["source"]
+                                 and evidence["evidence_source"] == candidate.evidence_source
+                                 and dispatch["window_point"] == data["selected_click_point"] == candidate.click_point.model_dump()
+                                 and dispatch["bound_window"] == {"handle": identity["target_window_handle"],
+                                     "process_id": identity["process_id"], "rect": result["target_window_geometry"]["rect"]},
+                                 "grounding_dispatch_conflict")
+                    status = "not_dispatched"
+                else:
+                    _require(result.get("phase") == "returned"
+                             or result.get("phase") == "returned_observation_unavailable"
+                             and result.get("contract_version") == "local_direct_step_v1"
+                             and result.get("operation") == "execute_recognition_plan", "grounding_unknown")
+                    status = "completed"
             else:
                 _require(kind in _READ_ONLY, "kind_unknown")
                 status, action = response["status"], None

@@ -169,6 +169,68 @@ def _wait_for_focused_field(read):
             sleep(min(.025, remaining))
 
 
+def _read_typed_value(read, before, expected, spec, result, coordinator):
+    """原值暂未变化时，仅在能证明整次替换已派发的情况下短暂重读焦点。"""
+    from app.agent.text_field_evidence import same_text_field_instance
+    from app.core.text_value_comparison import compare_complete_text_values
+
+    from app.core.observation_policy import DEFAULT_NAVIGATION_RENDER_GRACE_MS
+
+    def guard():
+        cancelled = getattr(coordinator, "form_wait_cancelled", None)
+        stop = getattr(coordinator, "_cancel_wait", None)
+        if (callable(cancelled) and cancelled()) or (stop is not None and stop.is_set()):
+            raise InputSequenceInterrupted("agent_command_cancelled")
+
+    after = read()
+    deadline = perf_counter() + DEFAULT_NAVIGATION_RENDER_GRACE_MS / 1000
+    delays = (.025, .05, .1) + (.2,) * 9
+    unchanged_reads = 0
+    seen = {before.read_id}
+    while True:
+        if not same_text_field_instance(after.identity, before.identity) or after.source != before.source:
+            raise InputSequenceInterrupted("input_field_changed")
+        comparison = compare_complete_text_values(expected, after.value)
+        if (comparison["matched"] or after.value != before.value or not spec.clear_existing
+                or spec.submit_search or unchanged_reads == len(delays)):
+            break
+        if not unchanged_reads:
+            from app.core.input_sequence_partial import _completed_type, _identity
+            typed = result["steps"][-1]["receipt"]
+            identity = _identity(typed.get("target_identity"))
+            if (typed.get("phase") != "returned" or typed.get("local_input_scope_closed") is not True
+                    or identity != {"handle": before.identity.window_handle, "process_id": before.identity.process_id,
+                                    "process_create_time": before.identity.process_create_time}
+                    or not _completed_type(typed, spec.model_dump(), result["text_sha256"], identity)
+                    or before.observed_at_ns >= after.observed_at_ns or after.read_id in seen
+                    or after.capture_id != result["observation"]["capture"]["sha256"]):
+                break
+        delay = delays[unchanged_reads]
+        if perf_counter() + delay >= deadline:
+            break
+        guard()
+        # 保留原值摘要；最终 check_input 仍唯一，不用旧读证明新值。
+        result["field_reads"][-1]["name"] = "check_input_unchanged"
+        unchanged_reads += 1
+        previous = after
+        seen.add(previous.read_id)
+        started = perf_counter()
+        sleep(delay)
+        result["check_timings"].append({"name": "wait_for_value_publication",
+            "elapsed_ms": round((perf_counter() - started) * 1000, 3)})
+        guard()
+        if perf_counter() >= deadline:
+            raise InputSequenceInterrupted("input_value_publication_timeout")
+        after = read()
+        guard()
+        if perf_counter() >= deadline:
+            raise InputSequenceInterrupted("input_value_publication_timeout")
+        if (after.observed_at_ns <= previous.observed_at_ns or after.read_id in seen
+                or after.capture_id != previous.capture_id):
+            raise InputSequenceInterrupted("input_field_readback_not_fresh")
+    return after, comparison, unchanged_reads
+
+
 def _read_field(coordinator, target, point, capture, field_id, expected_identity, *, field_binding=None, post_input=False):
     from app.agent.native_identity import WindowsNativeIdentityReader, validate_native_identity_fact
     from app.agent.windows_text_field_reader import WindowsTextFieldReader
@@ -234,7 +296,7 @@ def _read_local_focus(coordinator, target, capture, field_id, binding, expected_
 
 def run_input_sequence(coordinator, target, request, *, observation_wait_ms=None, observation_condition=None, persist=None,
                        _tab_from=None, _expected_label=None, _on_field_complete=None, _prefer_current_uia=False,
-                       _declared_label=None, memory_bindings=None, learning_context=None,
+                       _declared_label=None, _tab_preview=None, memory_bindings=None, learning_context=None,
                         field_evidence_mode="legacy", visual_field_context=None,
                         action_review=None, action_review_deadline_ns=None, field_review_handler=None):
     """同一宿主串行命令内完成组合；不循环点击、不自动改写目标或重试输入。"""
@@ -353,6 +415,8 @@ def run_input_sequence(coordinator, target, request, *, observation_wait_ms=None
             raise
         finally:
             row["elapsed_ms"] = round((perf_counter() - at) * 1000, 3)
+            if focus_target is not None and focus_target.query_timings:
+                row["uia"] = dict(focus_target.query_timings)
         row.update(status=step.get("phase"), receipt=step)
         getter = getattr(coordinator, 'pre_action_approval_for_receipt', None)
         if callable(getter) and step.get('main_pre_action_review') is not None:
@@ -383,8 +447,8 @@ def run_input_sequence(coordinator, target, request, *, observation_wait_ms=None
             result["action_executed"] = True
         elif result["action_executed"] is not True and dispatched is None:
             result["action_executed"] = None
-        checkpoint()
         if (step.get("response") or {}).get("success") is not True or dispatched is not True:
+            checkpoint()
             raise InputSequenceInterrupted(name + "_input_not_confirmed")
         result["completed_steps"].append(name)
         if not (result["observation"].get("capture") or {}).get("sha256"):
@@ -469,7 +533,10 @@ def run_input_sequence(coordinator, target, request, *, observation_wait_ms=None
             from app.agent.windows_text_field_reader import probe_tab_focus_target
             local_binding = coordinator._owner.call(lambda: probe_tab_focus_target(
                 coordinator._windows(), target["handle"], target["process_id"],
-                _expected_label, previous.identity))
+                _expected_label, previous.identity, **({"require_plain": True} if _tab_preview is not None else {})))
+            if _tab_preview is not None and (local_binding["runtime_id"] != _tab_preview["runtime_id"]
+                    or local_binding["bbox"] != _tab_preview["bbox"]):
+                raise InputSequenceInterrupted("text_group_target_changed")
             x, y, w, h = local_binding["bbox"]
             located = {"selected_click_point": {"x": x + w // 2, "y": y + h // 2},
                 "selected_click_point_coordinate_space": "capture_image_pixels"}
@@ -748,15 +815,13 @@ def run_input_sequence(coordinator, target, request, *, observation_wait_ms=None
             if field_binding is not None or local_binding is not None else None)
         action("type", "type_text", {"text": spec.text, **keyboard_point,
             "click_before_typing": False, "clear_existing": spec.clear_existing}, 0, keyboard_target=keyboard_target)
-        after = read("check_input", point)
-        from app.agent.text_field_evidence import same_text_field_instance
-        if not same_text_field_instance(after.identity, before.identity) or after.source != before.source:
-            raise InputSequenceInterrupted("input_field_changed")
-        from app.core.text_value_comparison import compare_complete_text_values
-        comparison = compare_complete_text_values(expected, after.value)
+        after, comparison, unchanged_reads = _read_typed_value(
+            lambda: read("check_input", point), before, expected, spec, result, coordinator)
         result["input_check"] = {"status": "matched" if comparison["matched"] else "mismatch", "source": after.source,
             "expected_sha256": comparison["expected"]["sha256"], "actual_sha256": comparison["actual"]["sha256"],
             "comparison": comparison, "read_id": after.read_id}
+        if unchanged_reads:
+            result["input_check"]["unchanged_reads"] = unchanged_reads
         if not comparison["matched"]:
             raise InputSequenceInterrupted("input_value_mismatch")
         result["input_check"]["value_sha256"] = comparison["actual"]["sha256"]
@@ -784,10 +849,13 @@ def run_input_sequence(coordinator, target, request, *, observation_wait_ms=None
         raise
     except Exception as error:
         # 组合可能已有输入，必须保留子步回执，不把整个命令伪装成零副作用。
-        from app.core.screenshot import CaptureVisibilityError
-        reason = (str(error) if isinstance(error, InputSequenceInterrupted)
-                  else error.reason if isinstance(error, CaptureVisibilityError)
-                  else getattr(error, "reason_code", "input_sequence_failed"))
+        if isinstance(error, InputSequenceInterrupted):
+            # 已有序列原因码，避免在 worker 的回读失败路径首次加载截图/COM 后端。
+            reason = str(error)
+        else:
+            from app.core.screenshot import CaptureVisibilityError
+            reason = (error.reason if isinstance(error, CaptureVisibilityError)
+                      else getattr(error, "reason_code", "input_sequence_failed"))
         result.update(status="interrupted", interrupted_at=result["phase"],
             error={"code": reason, "type": type(error).__name__},
             next_action="inspect_partial_steps_and_current_state_before_a_new_command")

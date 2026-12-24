@@ -34,6 +34,10 @@
         <label for="learning-enabled"><input id="learning-enabled" type="checkbox" disabled aria-describedby="learning-help learning-status"><span data-studio-copy="automation.optIn">自动学习并复用已完成的固定操作</span></label>
         <p id="learning-help" class="muted small-text"><span data-studio-copy="automation.help">任务成功后保存可重复的按钮步骤，下次遇到相同目标时先查找已学功能。每次的数据、选区和结果仍由助手核对。</span></p>
         <p id="learning-status" class="muted small-text" role="status" aria-live="polite"></p>
+        <div class="live-choice">
+          <label for="live-assistance-enabled"><input id="live-assistance-enabled" type="checkbox" disabled aria-describedby="live-assistance-help"><span data-studio-copy="automation.liveOptIn">本地无法判断时，允许 GPT Live 辅助拆分功能</span></label>
+          <p id="live-assistance-help" class="muted small-text"><span data-studio-copy="automation.liveHelp">默认仅在本地学习。勾选不会开始录制或发送画面。使用 GPT Live 需要另行接入并授权客户端，发送操作画面可能产生费用。未接入时仍使用本地学习。</span></p>
+        </div>
       </div>
     </section>
 
@@ -45,6 +49,7 @@
           <span id="event-count" class="muted"><span data-studio-copy="recording.emptyCount">0 个操作</span></span><div class="button-wrap"><button type="button" data-action="pause_recording" class="subtle"><span data-studio-copy="recording.pause">暂停</span></button><button type="button" data-action="resume_recording" class="subtle"><span data-studio-copy="recording.resume">继续录制</span></button><button type="button" data-action="stop_recording" class="subtle"><span data-studio-copy="recording.stop">结束录制</span></button></div><p id="recording-help" class="muted small-text"><span data-studio-copy="recording.help">直接示范点击、拖动、滚动、输入或按键。结束后可查看操作顺序和截图。</span></p></div>
         <div id="saved-timelines" hidden><label for="timeline-select" id="saved-timeline-label" class="field-label"><span data-studio-copy="recording.drafts">录制草稿</span></label><select id="timeline-select"></select><button type="button" data-action="open_timeline" class="subtle full-width"><span data-studio-copy="recording.openDraft">打开录制草稿</span></button></div>
         <label for="memory-select" class="field-label"><span data-studio-copy="library.saved">已保存的功能</span></label>
+        <p id="learned-functions" class="muted small-text" role="status" hidden></p>
         <select id="memory-select"><option value="" data-studio-copy="library.choose">选择已有功能</option></select>
         <p id="catalog-warning" class="muted small-text" role="status" hidden></p>
         <label for="memory-version" class="field-label"><span data-studio-copy="library.version">版本</span></label>

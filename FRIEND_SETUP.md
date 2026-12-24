@@ -1,6 +1,6 @@
-# Agent GUI Runtime 0.1.13 · Function Learning / 功能学习
+# Agent GUI Runtime 0.1.14 · Function Learning / 功能学习
 
-[English](#english) · [中文](#中文) · [Release notes / 发布说明](docs/releases/FUNCTION_LEARNING_0113.md)
+[English](#english) · [中文](#中文) · [Release notes / 发布说明](docs/releases/FUNCTION_LEARNING_0114.md)
 
 ## English
 
@@ -8,9 +8,10 @@
 
 ### 1. Install or upgrade on Windows x64
 
-- **New installation.** Install [uv](https://docs.astral.sh/uv/getting-started/installation/), open a new PowerShell window and check `uv --version`. Run the [Windows installer](https://github.com/Desolate-Jix/agent-gui-runtime/releases/download/instant-v0.1.13/AgentGUIRuntimeExecution-Setup.exe). It installs for your Windows account. The folder name still ends in `Preview` for compatibility. The first setup needs internet access to prepare Python and dependencies, including CPU text recognition for learned buttons.
-- **From 0.1.12.** The built-in updater can find 0.1.13, but staging stops with `manual_install_required_dependencies_changed` because the dependencies changed. Finish active tasks, resolve pending receipts, stop Runtime and close the workbench. Back up your data folder and local client configuration outside the installation. Run the new EXE over the managed installation, then run the setup below. Keep the existing environment, settings and library. The installer refuses conflicting modified files, active sessions and unfinished updates. [Resolve update or cleanup failures](docs/RUNTIME_UPDATES.md) before retrying.
-- **Portable ZIP.** Extract `AgentGUIRuntime-0.1.13.zip` from the [release and checksums](https://github.com/Desolate-Jix/agent-gui-runtime/releases/tag/instant-v0.1.13) into a fresh, short, writable local path. In the first command below, use your extracted folder containing `scripts`, for example `D:\R13\AgentGUIRuntime`. Keep the old folder until you have checked the new one. Update any client launch paths and reuse the original data directory.
+- **New installation.** Install [uv](https://docs.astral.sh/uv/getting-started/installation/), open a new PowerShell window and check `uv --version`. Run the [Windows installer](https://github.com/Desolate-Jix/agent-gui-runtime/releases/download/instant-v0.1.14/AgentGUIRuntimeExecution-Setup.exe). It installs for your Windows account. The folder name still ends in `Preview` for compatibility. The first setup needs internet access to prepare Python and dependencies, including CPU text recognition for learned buttons.
+- **Upgrade from 0.1.13.** Dependencies are unchanged. Finish active tasks, resolve pending receipts, stop Runtime and close the workbench. Back up your data folder and local client configuration outside the installation. Run the new EXE over the managed installation, then run the setup below. Keep the existing environment, settings and library. The installer refuses conflicting modified files, active sessions and unfinished updates. [Resolve update or cleanup failures](docs/RUNTIME_UPDATES.md) before retrying.
+- **From 0.1.12.** The CPU text recognition dependencies changed in 0.1.13. If the updater reports `manual_install_required_dependencies_changed`, use the EXE as described above and run the setup commands below.
+- **Portable ZIP.** Extract `AgentGUIRuntime-0.1.14.zip` from the [release and checksums](https://github.com/Desolate-Jix/agent-gui-runtime/releases/tag/instant-v0.1.14) into a fresh, short, writable local path. In the first command below, use your extracted folder containing `scripts`, for example `D:\R14\AgentGUIRuntime`. Keep the old folder until you have checked the new one. Update any client launch paths and reuse the original data directory.
 
 Run in PowerShell. Setup uses uv to prepare Python 3.12 on a new installation. It can reuse an existing Python 3.11 or 3.12 `.venv-agent` environment and install missing OCR dependencies without rewriting client configuration. The last command checks imports and prints paths without starting a desktop session.
 
@@ -44,7 +45,11 @@ The data root is the **parent** of `memory-library`. The default is `%LOCALAPPDA
 2. Open a sample note in Notepad. Ask “Use Notepad's menus to zoom in one level. Keep the text unchanged and tell me the zoom before and after.” The agent checks the result. Runtime keeps eligible fixed clicks with screenshots, which can include visible document content.
 3. Open another sample note in a new chat with the same library. Ask “Make this note one notch larger without editing it. Check the zoom.” A matching function gets a trial on the current screen. The agent checks the result before enabling that revision. Later matching tasks can reuse it. You can check the saved functions in the workbench.
 
-The agent chooses the function by meaning and still handles changing data and final checks. Some successful actions lack enough evidence for reuse. If an action seems stuck, ask the agent to check its original receipt before any further input. [Trial states, handoff and troubleshooting](docs/releases/FUNCTION_LEARNING_0113.md#english) · [Execution options](docs/EXECUTION_GUIDE.md)
+The agent chooses the function by meaning and still handles changing data and final checks. Some successful actions lack enough evidence for reuse. If an action seems stuck, ask the agent to check its original receipt before any further input. [Learning and form handoff](docs/releases/FUNCTION_LEARNING_0114.md#english) · [Execution options](docs/EXECUTION_GUIDE.md)
+
+### 4. Try a sample form
+
+Use a test page with three labelled text boxes and fictional data. Ask “Enter Ada, Example and Wellington in First name, Last name and City. Verify every value. Leave the form open for my review without submitting.” A compatible agent can send the fields together. Runtime checks each target and value. If a check fails, inspect the original receipt before continuing. [Form checks and handoff](docs/verification/FORM_REVIEW_HANDOFF.md)
 
 ## 中文
 
@@ -52,9 +57,10 @@ The agent chooses the function by meaning and still handles changing data and fi
 
 ### 1. 在 Windows x64 安装或升级
 
-- **首次安装。** 安装 [uv](https://docs.astral.sh/uv/getting-started/installation/)，新开 PowerShell 窗口，运行 `uv --version`。打开 [Windows 安装器](https://github.com/Desolate-Jix/agent-gui-runtime/releases/download/instant-v0.1.13/AgentGUIRuntimeExecution-Setup.exe)，安装到当前 Windows 用户目录。为兼容旧安装，目录名仍以 `Preview` 结尾。首次配置需联网准备 Python 和依赖，包括用于核对已学按钮文字的 CPU 识别组件。
-- **从 0.1.12 升级。** 内置更新器能发现 0.1.13，但本次依赖有变化，准备更新时会停止并提示 `manual_install_required_dependencies_changed`。先完成任务，核清待处理回执，正常停止 Runtime 并关闭工作台。将数据目录和本地客户端配置备份到安装目录外。运行新版 EXE 更新原安装，再执行下方环境配置命令。保留原环境、配置和功能库。若存在同名文件被修改、会话未结束或更新中断等情况，安装器会停止覆盖。请先[处理更新或清理问题](docs/RUNTIME_UPDATES.zh-CN.md)再重试。
-- **便携 ZIP。** 在[发布页及校验清单](https://github.com/Desolate-Jix/agent-gui-runtime/releases/tag/instant-v0.1.13)下载 `AgentGUIRuntime-0.1.13.zip`，解压到全新、可写的本地短路径。将下方第一条命令中的位置换成解压后包含 `scripts` 的目录，例如 `D:\R13\AgentGUIRuntime`。验证新版前保留旧目录。修改客户端启动路径，继续使用原数据目录。
+- **首次安装。** 安装 [uv](https://docs.astral.sh/uv/getting-started/installation/)，新开 PowerShell 窗口，运行 `uv --version`。打开 [Windows 安装器](https://github.com/Desolate-Jix/agent-gui-runtime/releases/download/instant-v0.1.14/AgentGUIRuntimeExecution-Setup.exe)，安装到当前 Windows 用户目录。为兼容旧安装，目录名仍以 `Preview` 结尾。首次配置需联网准备 Python 和依赖，包括用于核对已学按钮文字的 CPU 识别组件。
+- **从 0.1.13 升级。** 本版依赖未变。先完成任务，核清待处理回执，正常停止 Runtime 并关闭工作台。将数据目录和本地客户端配置备份到安装目录外。运行新版 EXE 更新原安装，再执行下方环境配置命令。保留原环境、配置和功能库。若存在同名文件被修改、会话未结束或更新中断等情况，安装器会停止覆盖。请先[处理更新或清理问题](docs/RUNTIME_UPDATES.zh-CN.md)再重试。
+- **从 0.1.12 升级。** 0.1.13 引入了 CPU 文字识别依赖。如果更新器提示 `manual_install_required_dependencies_changed`，请按上一条使用 EXE 安装，再执行下方环境配置命令。
+- **便携 ZIP。** 在[发布页及校验清单](https://github.com/Desolate-Jix/agent-gui-runtime/releases/tag/instant-v0.1.14)下载 `AgentGUIRuntime-0.1.14.zip`，解压到全新、可写的本地短路径。将下方第一条命令中的位置换成解压后包含 `scripts` 的目录，例如 `D:\R14\AgentGUIRuntime`。验证新版前保留旧目录。修改客户端启动路径，继续使用原数据目录。
 
 在 PowerShell 中运行以下命令。新安装默认通过 uv 准备 Python 3.12。已有 Python 3.11 或 3.12 的 `.venv-agent` 环境可继续使用，配置脚本会补装缺失的 OCR 依赖并保留客户端配置。最后一条命令检查依赖、显示路径，不启动桌面会话。
 
@@ -88,16 +94,20 @@ $env:AGENT_GUI_MCP_TOKEN = [System.Net.NetworkCredential]::new('', (Read-Host 'L
 2. 用记事本打开一份示例笔记，告诉 Agent “用记事本的菜单把显示放大一档，保留原文，告诉我操作前后的缩放比例。” Agent 核验结果后，Runtime 会保存证据充分的固定点击及截图。截图可能含有文档中可见的内容。
 3. 打开另一份示例笔记，在共用同一功能库的新对话里说“这份笔记看着有点小，帮我调大一级，别改内容，检查缩放比例。” 匹配到功能后，Agent 在当前界面试运行，核验通过再启用该修订。以后遇到相同任务就可复用。可在工作台查看已保存的功能。
 
-Agent 根据任务含义选择功能，继续处理变化的数据和最终结果核验。部分操作即使成功，也可能缺少复用所需的证据。如果操作卡住，请让 Agent 先检查原请求回执，再决定如何继续。[试运行状态、接管与排错](docs/releases/FUNCTION_LEARNING_0113.md#中文) · [执行模式配置](docs/EXECUTION_GUIDE.zh-CN.md)
+Agent 根据任务含义选择功能，继续处理变化的数据和最终结果核验。部分操作即使成功，也可能缺少复用所需的证据。如果操作卡住，请让 Agent 先检查原请求回执，再决定如何继续。[功能学习与表单交回](docs/releases/FUNCTION_LEARNING_0114.md#中文) · [执行模式配置](docs/EXECUTION_GUIDE.zh-CN.md)
+
+### 4. 试填示例表单
+
+选择带有三个文字标签和文本框的测试页面，使用虚构资料。可以对 Agent 说「请在 First name、Last name 和 City 中依次输入 Ada、Example 和 Wellington。逐项核对，保留页面供我审核，不要提交。」兼容的 Agent 可以一次发来这些字段。Runtime 逐项检查目标和输入值。若核验失败，需先查看原始回执再继续。[表单检查与交回审核](docs/verification/FORM_REVIEW_HANDOFF.md)
 
 ---
 
 <details>
 <summary>Older execution and source-package instructions / 历史执行版与源码包说明</summary>
 
-For 0.1.13 Function Learning, use the instructions above. The older local-model setup below is optional.
+For 0.1.14 Function Learning, use the instructions above. The older local-model setup below is optional.
 
-使用 0.1.13 功能学习请按上方步骤操作。下方旧版的本地模型安装步骤可选。
+使用 0.1.14 功能学习请按上方步骤操作。下方旧版的本地模型安装步骤可选。
 
 > **执行 0.1.8 / Execution 0.1.8:** 当前安装和配置见[中文执行指南](docs/EXECUTION_GUIDE.zh-CN.md#安装与配置)或 [English guide](docs/EXECUTION_GUIDE.md#install-and-configure)。0.1.7 及更早版本须先手动安装本版，之后可使用[确认后更新](docs/RUNTIME_UPDATES.zh-CN.md)。后文保留早期执行源码包说明。默认视觉组合输入需要 Decision auto；无 Decision 时使用显式原生组合输入或基础单步。 / Follow the linked execution guide for current setup. Install 0.1.8 manually from 0.1.7 or earlier to enable [confirmed updates](docs/RUNTIME_UPDATES.md). The sections below retain earlier execution source-package instructions. Default visual sequences require Decision auto; explicit native sequences and basic actions remain available without it.
 

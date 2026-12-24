@@ -1,5 +1,6 @@
 """The public compact view should not resend a whole audit journal on every poll."""
 from copy import deepcopy
+from math import isfinite
 
 import pytest
 
@@ -62,7 +63,15 @@ def test_compact_original_request_keeps_all_review_and_recovery_controls(tmp_pat
     compact = call(server, "instant_result", {"request_id": "receipt-2", "detail": "compact"})
     _check_projection(compact["result"], original["result"])
     full = call(server, "instant_result", compact["full_receipt"]["arguments"])
-    assert full == receipt == original
+    # Timing belongs to each read, never to the original stored receipt.
+    for response in (compact, full):
+        timing = response["server_timing"]
+        assert set(timing) == {"worker_wait_ms", "admission_ms", "receipt_wait_ms", "evidence_ms"}
+        assert all(type(value) in (int, float) and isfinite(value) and value >= 0
+                   for value in timing.values())
+        assert timing["worker_wait_ms"] == timing["admission_ms"] == 0
+    assert receipt == original
+    assert full == {**original, "server_timing": full["server_timing"]}
     assert not host.submissions
 
 

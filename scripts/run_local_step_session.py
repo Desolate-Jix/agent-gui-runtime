@@ -299,7 +299,11 @@ def run_step_command(coordinator, target, command, *, workflow_bindings=None,
     automatic = prepare_automatic_step(coordinator, target, command, execution_request_id)
     if automatic is not None:
         request = automatic.pop("request")
-    # 默认时机由公共运行时决定，脚本只转交显式覆盖。
+    # 本地模型不支持 Agent 专用的 local_transition。显式模式仍保留原有完整等待。
+    wait_ms = command.get("observation_wait_ms")
+    if wait_ms is None and command.get("observation_mode") is not None:
+        from app.core.observation_policy import DEFAULT_NAVIGATION_RENDER_GRACE_MS
+        wait_ms = DEFAULT_NAVIGATION_RENDER_GRACE_MS
     return coordinator.execute_local_step(
         target_window_handle=target["handle"], target_process_id=target["process_id"],
         operation=operation, request=request, include_observation=True,
@@ -311,7 +315,7 @@ def run_step_command(coordinator, target, command, *, workflow_bindings=None,
         **({"execution_request_id": execution_request_id}
            if decision_check is not None or drag_target is not None else {}),
         **({"action_review": command["action_review"]} if command.get("action_review") is not None else {}),
-        observation_wait_ms=command.get("observation_wait_ms"),
+        observation_wait_ms=wait_ms,
         **({"memory_bindings": workflow_bindings} if workflow_bindings is not None else {}),
         **({"observation_condition": command["observation_condition"]}
            if command.get("observation_condition") is not None else {}))
@@ -443,6 +447,13 @@ def run_grounding_execution(store, coordinator, selected, request_id, command):
     from app.vision.grounding_commands import validate_grounding_command
     from app.vision.grounding_handoff import GroundingHandoffError
     request = validate_grounding_command(command["kind"], command["request"])
+    # Validate the optional result predicate before consuming a one-shot target.
+    from app.core.observation_policy import DEFAULT_NAVIGATION_RENDER_GRACE_MS, grounding_observation_mode
+    condition = command.get("observation_condition")
+    mode = grounding_observation_mode(command.get("observation_mode"), condition)
+    if condition is not None:
+        from app.execution.conditional_observation import validate_condition
+        condition = validate_condition(condition, DEFAULT_NAVIGATION_RENDER_GRACE_MS)
     state = store.get(request.grounding_request_id)
     identity = state["capture"]["window_identity"]
     if (not isinstance(selected, dict)
@@ -454,7 +465,10 @@ def run_grounding_execution(store, coordinator, selected, request_id, command):
         target = AgentGroundingTarget(claimed)
         result = coordinator.execute_local_step(target_window_handle=identity["handle"],
             target_process_id=identity["process_id"], operation="execute_recognition_plan",
-            request={"goal": target.goal}, grounding_target=target, include_observation=True)
+            request={"goal": target.goal}, grounding_target=target, include_observation=True,
+            standalone_grounding=mode == "local_transition",
+            **({"observation_wait_ms": DEFAULT_NAVIGATION_RENDER_GRACE_MS} if mode == "loading" else {}),
+            **({"observation_condition": condition} if condition is not None else {}))
         result["grounding_request_id"] = request.grounding_request_id
     except Exception as error:
         # 输入异常可能发生在派发之后，记录不确定性，绝不退回可执行状态。
@@ -538,6 +552,7 @@ def _pending_command_paths(out, done):
 
 
 def _run_session():
+    from app.core.json_snapshot import read_json_snapshot
     from app.function_memory.automatic_step import standalone_learning_command
     from app.function_memory.automation_settings import learning_enabled
     parser = argparse.ArgumentParser()
@@ -640,8 +655,12 @@ def _run_session():
         process_created = psutil.Process(bound.process_id).create_time()
         return {"handle": bound.handle, "process_id": bound.process_id, "process_create_time": process_created}
 
-    def capture():
-        identity = selected_target_identity()
+    def capture(*, bound_identity=None):
+        identity = bound_identity if bound_identity is not None else selected_target_identity()
+        if bound_identity is not None:
+            bound = co._windows().get_bound_window()
+            if (bound is None or bound.handle != identity["handle"] or bound.process_id != identity["process_id"]):
+                raise ValueError("returned window binding changed")
         image = ScreenshotService(window_manager=co._windows(), capture_dir=out / "captures").capture_window(
             focus_window=False, purpose="live-latency-observation")
         if psutil.Process(identity["process_id"]).create_time() != identity["process_create_time"]:
@@ -649,6 +668,12 @@ def _run_session():
         return {**image, "window": {"handle": identity["handle"], "process_id": identity["process_id"]},
                 "window_identity": identity,
                 "sha256": hashlib.sha256(Path(image["image_path"]).read_bytes()).hexdigest()}
+
+    def capture_returned_owner(parent):
+        selected = bind_recording_foreground(co, {
+            "handle": parent["handle"], "process_id": parent["process_id"],
+            "expected_window_identity": parent})
+        return selected["window"], co._owner.call(lambda: capture(bound_identity=parent))
 
     try:
         start_runtime_status(source=args.recognition_source)
@@ -702,6 +727,8 @@ def _run_session():
         sampler_thread = threading.Thread(target=sample_loop, daemon=True, name="live-process-sampler")
         sampler_thread.start()
         done = set()
+        from app.execution.modal_return import ModalReturn
+        modal_return = ModalReturn()
         pending_automatic_steps = set()
         def settle_automatic_steps():
             from app.function_memory.automatic_step import settle_automatic_step
@@ -739,7 +766,7 @@ def _run_session():
                     publish_report()
                 paths = _pending_command_paths(out, done)
             if (out / "closing.json").is_file():
-                closing_id = json.loads((out / "closing.json").read_text(encoding="utf-8"))["request_id"]
+                closing_id = read_json_snapshot(out / "closing.json")["request_id"]
                 paths.sort(key=lambda p: p.stem == closing_id)
             if not paths:
                 stop.wait(.03)
@@ -754,7 +781,8 @@ def _run_session():
             kind = None
             automatic_learning = False
             try:
-                command = json.loads(path.read_text(encoding="utf-8"))
+                # Only the snapshot read may retry a transient Windows sharing violation.
+                command = read_json_snapshot(path)
                 response["command"] = command
                 kind = command["kind"]
                 automatic_learning = standalone_learning_command(command, path.stem) and learning_enabled(co._memory_library_root)
@@ -803,6 +831,7 @@ def _run_session():
                 elif kind in {"desktop_capture", "desktop_click"}:
                     from app.desktop_review.desktop_command import prepare_desktop_target
                     # 丢弃旧应用选择，准备失败时不得误用旧坐标或旧目标。
+                    modal_return = ModalReturn()
                     target = None
                     desktop = prepare_desktop_target(co)
                     target = desktop["window"]
@@ -818,6 +847,7 @@ def _run_session():
                             execution_request_id=path.stem))
                         response["observation"] = response["result"].get("observation", {}).get("capture")
                 elif kind == "select":
+                    previous = modal_return.before_select(target)
                     if "expected_window_identity" in command:
                         response["result"] = bind_recording_foreground(co, command)
                         target = response["result"]["window"]
@@ -828,7 +858,9 @@ def _run_session():
                         response["result"] = co.confirm_window_preparation(preview["preparation_id"])
                         target = response["result"]["window"]
                         response["observation"] = co._owner.call(capture)
+                    modal_return.on_selected(target, previous)
                 elif kind == "launch":
+                    modal_return = ModalReturn()
                     target = None
                     preview = co.preview_application_launch(prefer_existing=command.get('prefer_existing', True),
                         **{key: command[key] for key in ("app_id", "name", "path", "url") if key in command})
@@ -836,6 +868,7 @@ def _run_session():
                     result = co.confirm_window_preparation(preview["preparation_id"])
                     target = result["window"]
                     response["result"] = result
+                    modal_return.on_selected(target)
                 elif kind == "maximize":
                     preview = co.preview_selected_window_maximize(target_window_handle=target["handle"],
                         target_process_id=target["process_id"])
@@ -843,6 +876,7 @@ def _run_session():
                     response["result"] = co.confirm_window_preparation(preview["preparation_id"])
                     response["observation"] = co._owner.call(capture)
                 elif kind == "close_launched_window":
+                    return_ticket = modal_return.prepare(target, command)
                     recovery_proof = None
                     if "request" in command:
                         from app.execution.launched_window_ownership import verify_recovered_launch_ownership
@@ -856,6 +890,10 @@ def _run_session():
                             and target["handle"] == command["handle"]
                             and target["process_id"] == command["process_id"]):
                         target = None
+                        if return_ticket is not None:
+                            target = modal_return.finish(return_ticket, response, capture_returned_owner)
+                        if target is None:
+                            modal_return = ModalReturn()
                 elif kind == "prepare_models":
                     response["result"] = prepare_models_for_source(co, args.recognition_source)
                 elif kind == "release_models":
@@ -867,12 +905,17 @@ def _run_session():
                         capture, command, recognition_source=args.recognition_source,
                         evidence_dir=out / 'read-text-evidence', coordinator=co, target=target)
                 elif kind == "step":
+                    return_ticket = modal_return.prepare(target, command)
                     response["result"] = run_step_command(co, target, command,
                         execution_request_id=path.stem,
                         session_directory=out,
                         workflow_bindings=workflow_bindings)
                     observed = response["result"].get("observation", {})
                     response["observation"] = observed.get("capture")
+                    if return_ticket is not None:
+                        owner = modal_return.finish(return_ticket, response, capture_returned_owner)
+                        if owner is not None:
+                            target = owner
                 elif kind == "form_fill":
                     from app.execution.form_fill import run_form_fill
                     progress = out / "sequence-progress"
@@ -939,38 +982,47 @@ def _run_session():
         status_base("stopping")
         terminal_phase = report.get('phase')
         def cleanup_retry_token():
-            from app.core.json_snapshot import read_json_snapshot
             path = out / 'cleanup-retry.json'
             return read_json_snapshot(path).get('request_id') if path.is_file() else None
+        def close_resource(operation, close):
+            try:
+                close()
+                return True
+            except Exception as error:
+                errors.append({"operation": operation, "error_type": type(error).__name__})
+                return False
         if recording_runtime is not None:
             close_recording_retaining_owner(recording_runtime, report, publish_report, cleanup_retry_token)
         if workflow_runtime is not None:
-            workflow_runtime.stop()
+            close_resource("workflow_stop", workflow_runtime.stop)
         if task_plan_runtime is not None:
-            task_plan_runtime.stop()
+            close_resource("task_plan_stop", task_plan_runtime.stop)
         if agent_jobs is not None:
             # 先停止组合命令再销毁协调器，未退出的输入线程不算清理完成。
-            while not agent_jobs.close(timeout=5):
-                report.update(phase='cleanup_pending', cleanup_verified=False,
-                    agent_command_cleanup={'status': 'waiting_for_worker', 'automatic_retry_allowed': False})
-                publish_report()
+            from types import SimpleNamespace
+            from app.desktop_review.session_cleanup import shutdown_retaining_owner
+            def drain_jobs():
+                report["agent_command_cleanup"] = {"status": "waiting_for_worker", "automatic_retry_allowed": False}
+                while not agent_jobs.close(timeout=5):
+                    report.update(phase="cleanup_pending", cleanup_verified=False)
+                    publish_report()
+            shutdown_retaining_owner(SimpleNamespace(shutdown=drain_jobs), report, publish_report, cleanup_retry_token)
             report['agent_command_cleanup'] = {'status': 'stopped'}
         if api_grounder is not None:
-            api_grounder.close()
+            close_resource("api_grounder_close", api_grounder.close)
         from app.core.decision_configuration import close_session_decision_service
         close_session_decision_service(decision_service, errors)
         if co is not None:
             from app.desktop_review.session_cleanup import shutdown_retaining_owner
             shutdown_retaining_owner(co, report, publish_report, cleanup_retry_token)
             report['phase'] = 'failed' if terminal_phase == 'failed' else 'stopped'
-        try:
-            if host is not None:
-                host.close()
-        except Exception as error:
-            errors.append({"operation": "host_close", "error_type": type(error).__name__})
+        if host is not None:
+            close_resource("host_close", host.close)
         stop.set()
         if sampler_thread is not None:
             sampler_thread.join(timeout=10)
+        # A final report must cover the HUD thread as well as the input owner.
+        report["status_bar_closed"] = close_resource("status_bar_close", close_runtime_status)
         report.update(finished_at=now(), cleanup_errors=errors, host_phase=host.status()["phase"] if host else "not_created",
             sampler_stopped=sampler_thread is None or not sampler_thread.is_alive())
         publish_report()
@@ -985,16 +1037,13 @@ def _run_session():
 
 def main():
     try:
-        result = _run_session()
+        return _run_session()
     except BaseException as error:
         try:
             close_runtime_status()
         except Exception as cleanup_error:
             error.add_note("Status bar cleanup also failed: " + type(cleanup_error).__name__)
         raise
-    else:
-        close_runtime_status()
-        return result
 
 
 if __name__ == "__main__":

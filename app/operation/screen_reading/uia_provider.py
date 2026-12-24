@@ -51,7 +51,7 @@ class _FiniteUIAChildren:
         return self.wrap(self.array.GetElement(index))
 
 
-def _finite_uia_children(wrapper):
+def _finite_uia_children(wrapper, *, wrap_info=None):
     """直接读取有限子元素数组；不使用会吞 COM 异常的 children 包装或兄弟游标。"""
     if isinstance(wrapper, CachedUIAWrapper):
         return wrapper.cached_children()
@@ -60,7 +60,8 @@ def _finite_uia_children(wrapper):
 
     api = IUIA()
     array = wrapper.element_info.element.FindAll(api.tree_scope["children"], api.true_condition)
-    return _FiniteUIAChildren(array, lambda element: wrapper.backend.generic_wrapper_class(UIAElementInfo(element)))
+    return _FiniteUIAChildren(array, lambda element:
+        (wrap_info or wrapper.backend.generic_wrapper_class)(UIAElementInfo(element)))
 
 
 def _bounded_uia_walk(root, *, budget, prune_documents=False):

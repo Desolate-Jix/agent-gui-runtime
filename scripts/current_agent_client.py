@@ -31,6 +31,7 @@ class CurrentAgentState:
     runtime_status: str | None = None
     runtime_terminal: bool = False
     action_executed: bool | None = None
+    result_condition: str | None = None
     pending_grounding_request_id: str | None = None
     capture_id: str | None = None
     image_size: dict | None = None
@@ -113,7 +114,7 @@ class CurrentAgentClient(ExecutionClient):
             recognition_source="agent_current", vision_capabilities=deepcopy(self._capabilities),
             missing_capabilities=[key for key in ("image_transport", "current_vision")
                                   if self._capabilities[key] != "supported"],
-            actions_enabled=self.allow_actions, automatic_retry_allowed=False,
+            actions_enabled=self.allow_actions and self._session is not None, automatic_retry_allowed=False,
             connection_active=self._session is not None,
             capability_status="eligible" if all(self._capabilities[key] == "supported"
                 for key in ("image_transport", "current_vision")) else "unavailable",
@@ -154,7 +155,7 @@ class CurrentAgentClient(ExecutionClient):
             raise ValueError("current_agent_click_command_required")
         command = deepcopy(command)
         if (command.get("kind") != "step" or command.get("operation") != "execute_recognition_plan"
-                or set(command) - {"kind", "operation", "request", "vision_capabilities"}
+                or set(command) - {"kind", "operation", "request", "vision_capabilities", "observation_condition", "observation_mode"}
                 or not isinstance(command.get("request"), dict)
                 or set(command["request"]) - {"goal", "click_kind"}):
             if (command.get("kind") != "step" or command.get("operation") != "drag"
@@ -187,6 +188,16 @@ class CurrentAgentClient(ExecutionClient):
             raise ValueError("current_agent_outer_request_id_reused")
         return request_id
 
+    async def _timed_read_or_send(self, tool, args, timeout):
+        from scripts.learning_benchmark_client import _CommandClock, _command_clock
+        clock = _CommandClock()
+        token = _command_clock.set(clock)
+        try:
+            receipt = await asyncio.wait_for(super().call(tool, args), timeout=timeout)
+            return {**receipt, "client_timing": clock.summary(receipt)}
+        finally:
+            _command_clock.reset(token)
+
     async def _send(self, purpose, command, request_id=None, *, total_timeout=30):
         total_timeout = self._timeout(total_timeout)
         request_id = self._new_outer_id(request_id, purpose, total_timeout)
@@ -198,10 +209,14 @@ class CurrentAgentClient(ExecutionClient):
         self._agent_state.pending_request_id = request_id
         self._agent_state.pending_operation = purpose
         try:
-            receipt = await asyncio.wait_for(super().call("instant_run", {
+            receipt = await self._timed_read_or_send("instant_run", {
                 "request_id": request_id, "command": command,
-                "wait_ms": min(int(total_timeout * 1000), 25000),
-                "detail": "full", "images": "after"}), timeout=total_timeout)
+                # Local coalescing runs outside the cancellation lock. Keep a
+                # status request short, with no additional server-side delay.
+                "wait_ms": min(int(total_timeout * 1000), 150 if purpose == "status" else 25000),
+                # Resolve binds the original capture. The same pixels are verified locally
+                # before both resolve and continue; the worker's after image is still required.
+                "detail": "full", "images": "none" if purpose == "resolve" else "after"}, timeout=total_timeout)
             self._consume(receipt, request_id, purpose)
             return receipt
         except BenchmarkCallError as error:
@@ -282,6 +297,11 @@ class CurrentAgentClient(ExecutionClient):
     def _bind_verification_image(self, receipt, result, request_id):
         state = self._agent_state
         observation = result.get("observation") or receipt.get("observation") or {}
+        expected = self._click_commands.get(state.command_id, {}).get("observation_condition")
+        if expected is not None:
+            from app.instant_receipt import result_condition_status
+            state.verification_image = state.verification_request_id = None
+            state.result_condition = result_condition_status(observation, expected)
         capture = observation.get("capture") or observation
         if not isinstance(capture, dict) or not isinstance(capture.get("sha256"), str):
             return
@@ -299,6 +319,16 @@ class CurrentAgentClient(ExecutionClient):
         if receipt.get("request_id") != request_id:
             raise ValueError("current_agent_receipt_request_id_mismatch")
         self._last_receipt = deepcopy(receipt)
+        if receipt.get("status") == "not_found" and purpose == "status":
+            # A cancelled read may never have reached the server. Keep the
+            # original worker reserved for status/cancel, never replay input.
+            request = self._requests.get(request_id, {})
+            if (state.command_id and state.pending_request_id == request_id
+                    and request.get("purpose") == "status" and request.get("command") == {
+                        "kind": "agent_command_status", "request": {"command_id": state.command_id}}):
+                state.pending_request_id = state.pending_operation = None
+                state.phase = "result_unknown"
+                return
         if receipt.get("status") in {"pending", "result_unknown", "not_found"}:
             state.phase = "result_unknown" if receipt["status"] != "pending" else "pending"
             return
@@ -386,9 +416,10 @@ class CurrentAgentClient(ExecutionClient):
         state = self._agent_state
         request_id, purpose = state.pending_request_id, state.pending_operation
         try:
-            receipt = await asyncio.wait_for(super().call("instant_result", {
-                "request_id": request_id, "detail": "full", "images": "after"}),
-                timeout=self._timeout(total_timeout))
+            total_timeout = self._timeout(total_timeout)
+            receipt = await self._timed_read_or_send("instant_result", {
+                "request_id": request_id, "detail": "full", "images": "none" if purpose == "resolve" else "after",
+                **self._receipt_wait(self._last_receipt, request_id, total_timeout)}, timeout=total_timeout)
             self._consume(receipt, request_id, purpose)
             return receipt
         except TimeoutError:
@@ -417,6 +448,36 @@ class CurrentAgentClient(ExecutionClient):
             "request": {"command_id": state.command_id}}, request_id, total_timeout=total_timeout)
         return self._response(receipt)
 
+    async def _after_worker_start(self, receipt, deadline):
+        # Never hold the adapter lock while waiting on a local worker. A
+        # concurrent cancellation or explicit status read takes precedence.
+        state = self._agent_state
+        rid = receipt["request_id"]
+        if (state.phase not in {"image_required", "running"} or state.pending_request_id
+                or state.cancel_requested or self._click_commands[state.command_id]["operation"] == "drag"):
+            return self._response(receipt)
+        if state.phase == "running":
+            until = min(deadline - .3, monotonic() + 4.)
+            while state.current_request_id == rid and self._agent_state is state:
+                marker = self._worker_marker(state.command_id)
+                if marker is None or monotonic() >= until:
+                    return self._response(receipt)
+                if marker[1] != "running":
+                    break
+                await asyncio.sleep(.025)
+        async with self._agent_lock:
+            if (self._agent_state is not state or state.current_request_id != rid or state.cancel_requested
+                    or state.pending_request_id or state.completed):
+                return self._response()
+            remaining = deadline - monotonic()
+            if remaining <= .3:
+                return self._response(receipt)
+            response = await self._agent_status_locked(total_timeout=min(remaining, 5.))
+            response["initial_receipt_id"] = rid
+            if "client_timing" in receipt:
+                response["initial_client_timing"] = receipt["client_timing"]
+            return response
+
     @staticmethod
     def _normalize_drag_request(request):
         from app.execution.local_action_contract import LocalDragRequest
@@ -441,12 +502,9 @@ class CurrentAgentClient(ExecutionClient):
             self._agent_state = CurrentAgentState(command_id=request_id, selected_target=deepcopy(target), phase="preparing")
             self._resolved_result = None
             self._click_commands[request_id] = deepcopy(command)
+            deadline = monotonic() + total_timeout
             receipt = await self._send("prepare", command, request_id, total_timeout=total_timeout)
-            # Original admission receipts can lack a deliverable image.  A new
-            # read-only worker query obtains the same capture; never recapture it.
-            if self._agent_state.phase == "image_required":
-                return await self._agent_status_locked(total_timeout=total_timeout)
-            return self._response(receipt)
+        return await self._after_worker_start(receipt, deadline)
 
     async def agent_resolve(self, result, request_id=None, *, total_timeout=30):
         from app.vision.grounding_contract import validate_grounding_result
@@ -480,10 +538,11 @@ class CurrentAgentClient(ExecutionClient):
             if state.completed or state.cancel_requested or state.pending_request_id or state.phase != "grounding_ready":
                 raise ValueError("current_agent_continue_not_ready")
             self._verify_image(state.original_image, state.grounding_capture, state.image_size)
+            deadline = monotonic() + self._timeout(total_timeout)
             receipt = await self._send("continue", {"kind": "agent_command_continue", "request": {
                 "command_id": state.command_id, "grounding_request_id": state.pending_grounding_request_id}},
                 request_id, total_timeout=total_timeout)
-            return self._response(receipt)
+        return await self._after_worker_start(receipt, deadline)
 
     async def agent_status(self, request_id=None, *, total_timeout=30):
         async with self._agent_lock:
@@ -533,6 +592,8 @@ class CurrentAgentClient(ExecutionClient):
                 raise ValueError("current_agent_verification_evidence_invalid") from None
             if verdict == "success" and (state.runtime_status != "completed" or state.action_executed is not True):
                 raise ValueError("current_agent_success_requires_completed_input")
+            if verdict == "success" and state.result_condition not in (None, "condition_met"):
+                raise ValueError("current_agent_result_condition_unconfirmed")
             if verdict != "uncertain" and state.action_executed is True:
                 image = state.verification_image
                 if image is None:
@@ -573,9 +634,11 @@ class CurrentAgentClient(ExecutionClient):
                 raise ValueError("current_agent_wait_ms_invalid")
             if args.get("detail", "compact") not in {"compact", "full"} or args.get("images", "after") not in {"none", "after", "both"}:
                 raise ValueError("current_agent_arguments_invalid")
+            if args["command"]["kind"] == "step":
+                # Apply the same frozen session capabilities as agent_prepare
+                # before validating observation options on the wire command.
+                return await self.agent_prepare(args["command"], args["request_id"], total_timeout=wait_ms / 1000)
             command = self._normalize_command(args["request_id"], args["command"])
-            if command["kind"] == "step":
-                return await self.agent_prepare(command, args["request_id"], total_timeout=wait_ms / 1000)
             if command["kind"] not in {"discover", "capture", "read_text", "select"}:
                 raise ValueError("current_agent_command_unsupported")
             async with self._agent_lock:

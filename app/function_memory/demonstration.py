@@ -51,20 +51,26 @@ def validate_observed_click(receipt):
         if receipt["physical_up_at"] != receipt["finished_at"]:
             raise ValueError("function_observed_click_physical_invalid")
     else:
-        pairs = receipt.get("physical_clicks")
-        if type(pairs) is not list or len(pairs) != 1 or type(pairs[0]) is not dict or "double_click_settings" in receipt:
-            raise ValueError("function_observed_click_physical_invalid")
-        sample = pairs[0]
-        start, end = sample.get("down_position"), sample.get("up_position")
-        stamps = [sample.get("native_down_time_ms"), sample.get("native_up_time_ms")]
-        if (any(type(point) is not list or len(point) != 2 or any(type(i) is not int for i in point)
-                for point in (action["position"], start, end))
-                or start != action["position"] or max(abs(a - b) for a, b in zip(start, end)) > 5
-                or sample.get("down_at") != receipt["occurred_at"] or sample.get("up_at") != receipt["finished_at"]
-                or any(type(i) is not int or not 0 <= i <= 0xffffffff for i in stamps)
-                or ((stamps[1] - stamps[0]) & 0xffffffff) > 600):
-            raise ValueError("function_observed_click_physical_invalid")
+        validate_physical_single(receipt)
     return deepcopy(action)
+
+
+def validate_physical_single(receipt):
+    """Check the physical pair only. Frame and settlement checks remain with the caller."""
+    action = receipt["action"]
+    pairs = receipt.get("physical_clicks")
+    if type(pairs) is not list or len(pairs) != 1 or type(pairs[0]) is not dict or "double_click_settings" in receipt:
+        raise ValueError("function_observed_click_physical_invalid")
+    sample = pairs[0]
+    start, end = sample.get("down_position"), sample.get("up_position")
+    stamps = [sample.get("native_down_time_ms"), sample.get("native_up_time_ms")]
+    if (any(type(point) is not list or len(point) != 2 or any(type(i) is not int for i in point)
+            for point in (action["position"], start, end))
+            or start != action["position"] or max(abs(a - b) for a, b in zip(start, end)) > 5
+            or sample.get("down_at") != receipt["occurred_at"] or sample.get("up_at") != receipt["finished_at"]
+            or any(type(i) is not int or not 0 <= i <= 0xffffffff for i in stamps)
+            or ((stamps[1] - stamps[0]) & 0xffffffff) > 600):
+        raise ValueError("function_observed_click_physical_invalid")
 
 
 class _DemonstrationSource:

@@ -6,6 +6,9 @@ import math
 import logging
 import time
 import uuid
+from contextlib import contextmanager
+from contextvars import ContextVar
+from time import perf_counter_ns
 from hashlib import sha256
 from collections.abc import Callable
 from typing import Any
@@ -1067,24 +1070,58 @@ def _native_window_process_id(handle):
         return None
 
 
+def _focus_name(value):
+    import unicodedata
+    return " ".join(unicodedata.normalize("NFC", value).split()).casefold().rstrip(":：").strip() if isinstance(value, str) else ""
+
+
+_FOCUS_TIMINGS = ContextVar("focus_query_timings", default=None)
+
+
+@contextmanager
+def measure_focus_queries(stats):
+    """Collect only elapsed time and counts in the current owner action, never UIA objects."""
+    token = _FOCUS_TIMINGS.set(stats)
+    try:
+        yield
+    finally:
+        _FOCUS_TIMINGS.reset(token)
+
+
+@contextmanager
+def _focus_phase(phase):
+    stats = _FOCUS_TIMINGS.get()
+    if stats is None:
+        yield
+        return
+    started = perf_counter_ns()
+    try:
+        yield
+    finally:
+        stats[phase + "_ms"] = round(stats.get(phase + "_ms", 0) + (perf_counter_ns() - started) / 1e6, 3)
+        stats[phase + "_count"] = stats.get(phase + "_count", 0) + 1
+
+
 def _verify_named_focus_hit(hit, handle, pid, window, label):
     """点击前完整扫描并核对标签与命中 RID；操作员模式也不能绕过。"""
-    import unicodedata
     from app.agent import windows_form_control_reader as forms
 
-    def normalize(value):
-        return " ".join(unicodedata.normalize("NFC", value).split()).casefold().rstrip(":：").strip() if isinstance(value, str) else ""
-
-    expected = normalize(label)
+    expected = _focus_name(label)
     if not expected:
         raise TextFieldReadError("text_field_label_invalid")
     try:
-        desktop, walker, wrap = forms._uia_factory()
-        root = desktop.window(handle=handle).wrapper_object()
-        if _top_window_handle(root) != handle or root.element_info.process_id != pid:
-            raise TextFieldReadError("text_field_window_or_process_changed")
-        matches = forms._scan_controls(root, walker, wrap, expected,
-            hit.element_info.control_type, {}, window, normalize_name=normalize, include_aliases=True)
+        with _focus_phase("label_root"):
+            desktop, walker, wrap = forms._uia_factory()
+            root = desktop.window(handle=handle).wrapper_object()
+            if _top_window_handle(root) != handle or root.element_info.process_id != pid:
+                raise TextFieldReadError("text_field_window_or_process_changed")
+        scan = {}
+        with _focus_phase("label_scan"):
+            matches = forms._scan_controls(root, walker, wrap, expected,
+                hit.element_info.control_type, scan, window, normalize_name=_focus_name, include_aliases=True)
+        stats = _FOCUS_TIMINGS.get()
+        if stats is not None:
+            stats["nodes"] = stats.get("nodes", 0) + scan.get("node_count", 0)
         if not matches:
             raise TextFieldReadError("text_field_label_not_found")
         if len(matches) != 1:
@@ -1194,7 +1231,8 @@ def probe_local_focus_target(manager, handle, pid, point, *, expected_label=None
     if window is None or fact is None or not (0 <= point[0] < window[2] and 0 <= point[1] < window[3]):
         raise TextFieldReadError("text_field_window_binding_changed")
     reader = WindowsTextFieldReader(window_manager=manager, native_identity_reader=native)
-    desktop = reader._desktop_factory(backend="uia")
+    with _focus_phase("desktop"):
+        desktop = reader._desktop_factory(backend="uia")
     started = reader._readiness_clock()
     hits = 0
     first_failure = None
@@ -1245,7 +1283,8 @@ def probe_local_focus_target(manager, handle, pid, point, *, expected_label=None
 
 def _probe_local_focus_hit(reader, desktop, handle, pid, point, window, fact, expected_label, *, expected_ancestor=None):
     """单次完整原守卫；精确字段失败不得转向祖先或作为重采资格。"""
-    raw = reader._from_point(desktop, window[0] + point[0], window[1] + point[1])
+    with _focus_phase("from_point"):
+        raw = reader._from_point(desktop, window[0] + point[0], window[1] + point[1])
     visits = []
     visited_infos = []
     try:
@@ -1268,12 +1307,8 @@ def _probe_local_focus_hit(reader, desktop, handle, pid, point, window, fact, ex
                             pass
                         else:
                             # 混合或不支持的整段属性不允许全量替换，也不回退到更宽泛祖先。
-                            reader._describe_target(current, handle, pid, window, box, point)
-                            _require_writable_hit_patterns(current, kind)
                             break
                     else:
-                        reader._describe_target(current, handle, pid, window, box, point)
-                        _require_writable_hit_patterns(current, kind)
                         break
             parent = current.parent()
             if parent is None or parent is current or _top_window_handle(parent) != handle:
@@ -1294,8 +1329,10 @@ def _probe_local_focus_hit(reader, desktop, handle, pid, point, window, fact, ex
             _require_composite_focus_ancestor(current, expected_ancestor, handle, pid, window)
         if expected_label is not None:
             _verify_named_focus_hit(current, handle, pid, window, expected_label)
-            if description != reader._describe_target(current, handle, pid, window, box, point):
-                raise TextFieldReadError("text_field_expected_identity_changed")
+        # Bracket the potentially slow label lookup with independent live reads.
+        if description != reader._describe_target(current, handle, pid, window, box, point):
+            raise TextFieldReadError("text_field_expected_identity_changed")
+        _require_writable_hit_patterns(current, kind)
         reader._verify_binding(handle, pid, fact["process_create_time"], window)
         if expected_ancestor is not None:
             _require_composite_focus_ancestor(current, expected_ancestor, handle, pid, window)
@@ -1355,7 +1392,161 @@ def _require_composite_focus_ancestor(field, expected, handle, pid, window):
     raise TextFieldReadError("text_field_expected_identity_changed")
 
 
-def probe_tab_focus_target(manager, handle, pid, label, previous):
+def _plain_tab_edit(node, label):
+    """只承认有确切名称、可聚焦且无已知复合键盘行为的普通 Edit。"""
+    element = node.element_info.element
+    name = element.CurrentName
+    if (node.element_info.control_type != "Edit"
+            or not isinstance(name, str)
+            or " ".join(name.split()).casefold() != " ".join(label.split()).casefold()
+            or not _explicit_uia_false(node.iface_value.CurrentIsReadOnly)
+            or element.CurrentAriaRole not in ("", "textbox")):
+        return False
+    focusable = element.CurrentIsKeyboardFocusable
+    if type(focusable) not in (int, bool) or focusable != 1:
+        return False
+    props = element.CurrentAriaProperties
+    if not isinstance(props, str) or len(props) > 8192 or "\\" in props:
+        return False
+    for token in props.casefold().split(";"):
+        key, _, value = token.partition("=")
+        if key.strip() in {"multiline", "autocomplete", "haspopup", "expanded", "readonly",
+                           "controls", "activedescendant", "tabindex", "owns"} and value.strip() not in {"false", "none"}:
+            return False
+    if element.CurrentFrameworkId == "Win32":
+        import win32con as flags
+        import win32gui
+        style = win32gui.GetWindowLong(element.CurrentNativeWindowHandle, flags.GWL_STYLE)
+        if not style & flags.WS_TABSTOP or style & (flags.ES_MULTILINE | flags.ES_PASSWORD |
+                flags.ES_READONLY | flags.ES_WANTRETURN | flags.ES_NUMBER):
+            return False
+    _require_writable_hit_patterns(node, "Edit")
+    return True
+
+
+def _same_tab_scope(source, target, walker, wrap):
+    """只在同一容器或同一容器下相邻的非交互行中尝试，不跨文档和组合控件。"""
+    from app.agent import windows_form_control_reader as forms
+
+    src, dst = source.element_info.element, target.element_info.element
+    if not src.CurrentFrameworkId or src.CurrentFrameworkId != dst.CurrentFrameworkId:
+        return False
+    if src.CurrentFrameworkId == "Win32":
+        import win32gui
+        first, second = src.CurrentNativeWindowHandle, dst.CurrentNativeWindowHandle
+        parent = win32gui.GetParent(first)
+        return bool(parent and parent == win32gui.GetParent(second)
+                    and win32gui.GetNextDlgTabItem(parent, first, False) == second
+                    and win32gui.GetNextDlgTabItem(parent, second, True) == first)
+    raw = [walker.GetParentElement(element) for element in (src, dst)]
+    if not all(raw):
+        return False
+    parents = [wrap(item) for item in raw]
+    if any(node.element_info.control_type not in {"Group", "Pane", "Document", "Window"}
+           for node in parents):
+        return False
+    if forms._same_element(*parents):
+        return True
+    if any(node.element_info.control_type not in {"Group", "Pane"}
+           or not _explicit_uia_false(node.element_info.element.CurrentIsKeyboardFocusable)
+           for node in parents):
+        return False
+    container = forms._tree_parent(parents[0], walker, wrap)
+    return container is not None and container == forms._tree_parent(parents[1], walker, wrap)
+
+
+def preview_tab_target(manager, handle, pid, previous, prior_label, label, *, diagnostics=None):
+    """只读预检。UIA 顺序只允许尝试一次 Tab，绝不授权向预测目标写入。"""
+    from app.agent import windows_form_control_reader as forms
+    from app.core.vision_admission_contract import AgentCommandCancelled
+
+    # 只发布固定的退回阶段，不记录字段文本、UIA 名称或供应方消息。
+    trace = diagnostics if diagnostics is not None else {}
+    trace["stage"] = "window"
+    if not callable(getattr(manager, "get_bound_window", None)):
+        return None
+    native = WindowsNativeIdentityReader(window_manager=manager)
+    identity, window = forms._window_snapshot(manager, native, handle, pid)
+    if (previous.window_handle != handle or previous.process_id != pid
+            or previous.process_create_time != identity["process_create_time"] or previous.window_rect != window):
+        raise TextFieldReadError("text_group_window_changed")
+    focused = _focused_field()
+    if (not _has_keyboard_focus(focused) or tuple(focused.element_info.runtime_id) != previous.runtime_id
+            or _top_window_handle(focused) != handle or focused.element_info.process_id != pid):
+        raise TextFieldReadError("text_group_previous_focus_changed")
+    try:
+        return _preview_adjacent_edit(handle, pid, window, previous, focused, prior_label, label, trace)
+    except AgentCommandCancelled:
+        raise
+    except forms.FormControlReadError as error:
+        if error.reason_code in {"form_control_window_mismatch", "form_control_tree_scope_changed",
+                                  "form_control_tree_identity_changed", "form_control_tree_runtime_id_conflict"}:
+            raise TextFieldReadError("text_group_window_changed") from None
+        return None
+    except TextFieldReadError as error:
+        if error.reason_code == "text_group_label_ambiguous":
+            raise
+        return None
+    except Exception:
+        # 非必选供应方属性不可用时，退回带完整点击前检查的逐字段识别。
+        return None
+    finally:
+        if forms._window_snapshot(manager, native, handle, pid) != (identity, window):
+            raise TextFieldReadError("text_group_window_changed")
+        if not _has_keyboard_focus(focused):
+            raise TextFieldReadError("text_group_previous_focus_changed")
+
+
+def _preview_adjacent_edit(handle, pid, window, previous, focused, prior_label, label, trace):
+    from app.agent import windows_form_control_reader as forms
+
+    trace["stage"] = "source_edit"
+    if _focus_name(prior_label) == _focus_name(label) or not _plain_tab_edit(focused, prior_label):
+        return None
+    trace["stage"] = "scan"
+    desktop, walker, wrap = forms._uia_factory()
+    root = desktop.window(handle=handle).wrapper_object()
+    if _top_window_handle(root) != handle or root.element_info.process_id != pid:
+        raise forms.FormControlReadError("form_control_window_mismatch")
+    nodes, scan = [], {}
+    matches = forms._scan_controls(root, walker, wrap, _focus_name(label), "Edit", scan, window,
+        normalize_name=_focus_name, include_aliases=True, scan_nodes=nodes)
+    if len(matches) > 1:
+        raise TextFieldReadError("text_group_label_ambiguous")
+    if not scan.get("scan_complete") or not scan.get("provider_tree_valid"):
+        return None
+    trace["stage"] = "target_edit"
+    if not matches or not _plain_tab_edit(matches[0], label):
+        return None
+    trace["stage"] = "source_order"
+    target = matches[0]
+    last = next(i for i, node in enumerate(nodes) if node is target)
+    sources = [i for i, node in enumerate(nodes) if forms._control_type(node.element_info) == "Edit"
+               and _focus_name(forms._control_name(node.element_info)) == _focus_name(prior_label)]
+    if len(sources) != 1 or sources[0] >= last or not forms._same_element(nodes[sources[0]], focused):
+        return None
+    trace["stage"] = "scope"
+    if not _same_tab_scope(focused, target, walker, wrap):
+        return None
+    trace["stage"] = "intervening_control"
+    for node in nodes[sources[0] + 1:last]:
+        if (forms._control_type(node.element_info) not in {"Text", "Image", "Group", "Pane", "Separator"}
+                or not _explicit_uia_false(node.element_info.element.CurrentIsKeyboardFocusable)):
+            return None
+    trace["stage"] = "geometry"
+    src = forms._describe(focused, handle, pid, window)
+    dst = forms._describe(target, handle, pid, window)
+    x, y, w, h = previous.control_bbox
+    tx, ty, tw, th = (dst["bbox"][k] for k in ("x", "y", "w", "h"))
+    if (tuple(src["runtime_id"]) != previous.runtime_id
+            or tuple(src["bbox"][k] for k in ("x", "y", "w", "h")) != previous.control_bbox
+            or not ((ty >= y + h and max(x, tx) < min(x + w, tx + tw))
+                    or (tx >= x + w and max(y, ty) < min(y + h, ty + th)))):
+        return None
+    return {"runtime_id": dst["runtime_id"], "bbox": [tx, ty, tw, th]}
+
+
+def probe_tab_focus_target(manager, handle, pid, label, previous, *, require_plain=False):
     """连续文本组合只接受当前焦点的确切标签，不猜 Tab 顺序、不扫描后自动点击。"""
     bound = manager.get_bound_window()
     if bound is None or bound.handle != handle or bound.process_id != pid:
@@ -1383,7 +1574,11 @@ def probe_tab_focus_target(manager, handle, pid, label, previous):
     reader = WindowsTextFieldReader(window_manager=manager, native_identity_reader=native)
     point = (box[0] + box[2] // 2, box[1] + box[3] // 2)
     description = reader._describe_target(wrapper, handle, pid, window, box, point)
-    _require_writable_hit_patterns(wrapper, "Edit")
+    if require_plain:
+        if not _plain_tab_edit(wrapper, label):
+            raise TextFieldReadError("text_group_target_changed")
+    else:
+        _require_writable_hit_patterns(wrapper, "Edit")
     if previous is not None and description["runtime_id"] == previous.runtime_id:
         raise TextFieldReadError("text_group_focus_did_not_advance")
     reader._verify_binding(handle, pid, fact["process_create_time"], window)
@@ -1522,7 +1717,9 @@ def _explicit_uia_false(value: Any) -> bool:
 
 def _process_id(info: Any, element: Any) -> int | None:
     for source in (info, element):
-        value = getattr(source, "process_id", getattr(source, "CurrentProcessId", None))
+        value = getattr(source, "process_id", None)
+        if value is None:
+            value = getattr(source, "CurrentProcessId", None)
         if type(value) is int and value > 0:
             return value
     return None
@@ -1544,16 +1741,23 @@ def _top_window_handle(wrapper: Any) -> int | None:
         initial = wrapper.element_info
         pid = _process_id(initial, getattr(initial, "element", None))
         current = wrapper
+        info = initial
         seen = set()
         # 虚拟控件只认最近可验证原生根，不能越过模态窗口找 owner。
         for _ in range(32):
-            if current is None:
+            if info is None:
                 return None
-            info = current.element_info
             current_pid = _process_id(info, getattr(info, "element", None))
             if pid is not None and current_pid != pid:
                 return None
-            value = getattr(info, "handle", getattr(current, "handle", 0))
+            # UIAElementInfo.handle also returns None on COM failure. A failed read
+            # must not be mistaken for a virtual node and crossed to an owner.
+            if type(info).__module__ == "pywinauto.uia_element_info":
+                value = info.element.CurrentNativeWindowHandle
+            else:
+                value = getattr(info, "handle", _DIAGNOSTIC_UNSET)
+                if value is _DIAGNOSTIC_UNSET:
+                    value = getattr(current, "handle", 0)
             if value not in (None, 0):
                 return _native_root_handle(value)
             if pid is None:
@@ -1563,7 +1767,13 @@ def _top_window_handle(wrapper: Any) -> int | None:
             if key in seen:
                 return None
             seen.add(key)
-            current = current.parent()
+            if type(info).__module__ == "pywinauto.uia_element_info":
+                # 与 UIAWrapper.parent 同一 ControlView 父边。避免只为取 PID/RID/句柄
+                # 反复构造父控件包装器（每级会再查询控件类型和 pattern）。
+                info = info.parent
+            else:
+                current = current.parent()
+                info = current.element_info if current is not None else None
         return None
     except Exception:
         return None

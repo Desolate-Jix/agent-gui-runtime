@@ -16,6 +16,9 @@ from .catalog import FunctionMemoryCatalog
 
 _HASH = re.compile(r"[0-9a-f]{64}\Z")
 _FIELDS = {
+    "learn_live": ({"action", "events"}, {"recording_id", "execution_request_ids"}),
+    "learn_recording": ({"action", "recording_id"}, set()),
+    "learn_actions": ({"action", "execution_request_ids"}, set()),
     "handoff_create": ({"action", "task_id", "source_run_id", "allowed_next"}, set()),
     "handoff_get": ({"action"}, {"handoff_id", "source_run_id"}),
     "handoff_decide": ({"action", "handoff_id", "decision_id", "basis_sha256", "decision", "reason"},
@@ -99,6 +102,9 @@ class FunctionMemoryService:
             error.missing_fields = sorted(required - set(request))
             error.unknown_fields = sorted(set(request) - required - optional)
             raise error
+        if action in {"learn_live", "learn_recording", "learn_actions"}:
+            from .live_learning import learn_live
+            return learn_live(self, request)
         if action.startswith("handoff_"):
             from .handoff import handle_handoff
             return handle_handoff(self, request)

@@ -2,6 +2,29 @@
 from copy import deepcopy
 
 
+def result_condition_status(observation, expected):
+    """Only the original requested condition and its exact final image count."""
+    if not isinstance(observation, dict) or observation.get("status") != "captured":
+        return "unconfirmed"
+    check = observation.get("condition") or {}
+    capture = observation.get("capture")
+    digest = capture.get("sha256") if isinstance(capture, dict) else None
+    if (not isinstance(check, dict) or check.get("expected") != expected
+            or not digest or check.get("after_sha256") != digest):
+        return "unconfirmed"
+    if check.get("status") == "timed_out":
+        return "timed_out"
+    if (check.get("status") == "condition_met" and check.get("after_capture_rechecked") is True
+            and check.get("deadline_exceeded") is False):
+        from app.core.observation_policy import DEFAULT_NAVIGATION_RENDER_GRACE_MS
+        from app.execution.conditional_observation import requires_settled_control, settled_control_confirmed
+        if requires_settled_control(expected) and not settled_control_confirmed(
+                check, DEFAULT_NAVIGATION_RENDER_GRACE_MS):
+            return "unconfirmed"
+        return "condition_met"
+    return "unconfirmed"
+
+
 def _compact_plan(plan):
     # These replay indexes grow with every step. The current wait, review
     # packet, caller_controls, evidence references and history remain intact.
@@ -119,9 +142,11 @@ def compact_receipt(receipt, *, full_receipt_path=None):
     elif result.get("contract_version") == "form_fill_v1":
         value["form"] = {key: deepcopy(result[key]) for key in (
             "status", "phase", "completed_fields", "interrupted_at", "action_executed",
-            "error", "total_ms", "next_action", "requested_fields", "remaining_fields", "text_navigation") if key in result}
+            "error", "total_ms", "next_action", "requested_fields", "remaining_fields", "unattempted_fields",
+            "automatic_retry_allowed", "text_navigation", "text_only") if key in result}
         value["form"]["fields"] = [{key: deepcopy(row[key]) for key in (
-            "index", "kind", "status", "check", "error", "action_executed", "option_match", "available_options", "timings") if key in row}
+            "index", "kind", "status", "check", "result_checks", "error", "action_executed", "option_match", "available_options",
+            "cancelled_before_dispatch", "timings", "navigation_route") if key in row}
             for row in result.get("fields", [])]
         for row, summary in zip(result.get("fields", []), value["form"]["fields"]):
             if row.get("status") == "interrupted" and row.get("steps"):
@@ -158,6 +183,8 @@ def compact_receipt(receipt, *, full_receipt_path=None):
                 'function_invocation', 'function_activation', 'current_task', 'business_verification') if key in result}
         elif result:
             value["result"] = deepcopy(_compact_plan(result))
+    if (receipt.get("agent_review") or {}).get("window_return"):
+        value["window_return"] = deepcopy(receipt["agent_review"]["window_return"])
     assessment = result.get("action_assessment", action.get("action_assessment"))
     if isinstance(assessment, dict):
         value["action_assessment"] = {key: deepcopy(assessment[key]) for key in

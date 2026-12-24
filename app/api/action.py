@@ -905,12 +905,12 @@ def _execute_plan_request_defaults(request: ExecuteRecognitionPlanRequest) -> tu
 
     provider_mode = provider_mode or "local_grounding"
     from app.core.local_text_focus import has_local_text_focus
-    from app.api.vision import _field_focus_uses_full_context
+    from app.operation.recognition.control_target import field_focus_uses_full_context
     control_target = metadata.get("control_target")
     # 仅本次已确认的普通字段聚焦保留整图细节，显式尺度仍由下方合并覆盖。
     field_focus = (has_local_text_focus() and metadata.get("semantic_action") != "fill_field"
         and (control_target is None or isinstance(control_target, dict))
-        and _field_focus_uses_full_context(request.goal, control_target))
+        and field_focus_uses_full_context(request.goal, control_target))
     vista_direct_defaults = {
         "enabled": True,
         "timeout_seconds": 45.0,
@@ -2842,6 +2842,10 @@ def execute_recognition_plan(request: ExecuteRecognitionPlanRequest) -> APIRespo
     confirmed_click = False
     pre_click_input_rejection = None
     try:
+        if local_policy_off and not (effective_metadata or {}).get("verification_policy"):
+            from app.core.settled_observation_scope import sample_toggle_before_click
+            sample_toggle_before_click(manager=window_manager, caller=execute_recognition_plan,
+                                       verifier=verifier, point=selected_point)
         for attempt_index in range(1, int(request.max_execution_attempts) + 1):
             with timer.step("execution_attempt", attempt=attempt_index):
                 with timer.step("capture_pre_action_state", attempt=attempt_index, enabled=request.enable_post_click_verification):

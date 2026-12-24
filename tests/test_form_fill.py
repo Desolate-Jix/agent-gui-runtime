@@ -60,7 +60,7 @@ def reader(monkeypatch, *answers):
     pending = iter(answers)
     calls = []
 
-    def read(coordinator, target, label, kind, *, expected_runtime_id=None):
+    def read(coordinator, target, label, kind, *, expected_runtime_id=None, observe_disabled=False):
         calls.append({"label": label, "kind": kind, "expected_runtime_id": expected_runtime_id})
         answer = next(pending)
         if isinstance(answer, Exception):

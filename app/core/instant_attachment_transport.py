@@ -4,7 +4,9 @@ from threading import RLock
 from uuid import uuid4
 import hashlib
 import json
+import math
 import re
+import time
 
 from .json_snapshot import read_json_snapshot as read_json
 
@@ -110,8 +112,8 @@ class InstantAttachmentTransport:
                 phase = "host_exited_without_cleanup_proof"
             pending = []
             if self.session:
-                pending = [p.stem for p in (self.session / "commands").glob("*.json")
-                           if not (self.session / "responses" / p.name).exists()]
+                from .instant_command_queue import pending_command_ids
+                pending = pending_command_ids(self.session)
             decision_status = report.get("decision_service", {"mode": "off"})
             if self.session and decision_status.get("mode", "off") != "off":
                 from app.core.decision_configuration import read_session_decision_status
@@ -205,13 +207,58 @@ class InstantAttachmentTransport:
                 "action_executed": state.get("action_executed")}
 
 
+    def _wait_for_response(self, directory, request_id, deadline, cancelled):
+        """Wake on atomic response publication. Only result() may interpret the receipt."""
+        try:
+            import win32con
+            import win32event
+            import win32file
+        except ImportError:
+            return
+        from .artifact_paths import artifact_io_path
+        _validate_request_id(request_id)
+        path = artifact_io_path(directory / "responses" / (request_id + ".json"))
+        command = artifact_io_path(directory / "commands" / (request_id + ".json"))
+        try:
+            handle = win32file.FindFirstChangeNotification(
+                str(path.parent), False, win32con.FILE_NOTIFY_CHANGE_FILE_NAME)
+            try:
+                # Arm first, then recheck: the worker can win the race before
+                # registration, or publish between the temp file and rename.
+                changes = 0
+                while not cancelled.is_set() and not path.is_file():
+                    remaining = deadline - time.monotonic()
+                    if remaining <= 0:
+                        break
+                    # Keep cancellation and dead-host checks bounded even when
+                    # this filesystem silently drops a change notification.
+                    status = win32event.WaitForSingleObject(handle, min(100, math.ceil(remaining * 1000)))
+                    if status == win32event.WAIT_TIMEOUT:
+                        if cancelled.is_set() or not command.exists():
+                            break
+                        with self.guard:
+                            if self.session != directory or not self._host_alive():
+                                break
+                        continue
+                    changes += 1
+                    if status != win32event.WAIT_OBJECT_0 or changes > 8:
+                        break  # noisy directory: return to bounded polling
+                    win32file.FindNextChangeNotification(handle)
+            finally:
+                win32file.FindCloseChangeNotification(handle)
+        except (OSError, win32file.error):
+            # Some volumes do not support notifications. The original caller
+            # still checks this exact ID with its remaining wait budget.
+            return
+
     def result(self, request_id):
         with self.guard:
             path = self._path(request_id, "responses")
             if not path.exists():
                 if not self._path(request_id, "commands").exists():
                     return {"request_id": request_id, "status": "not_found"}
-                pending = {"request_id": request_id, "status": "pending" if self.status()["host_alive"] else "result_unknown",
+                # Polling this ID needs the live owner check, not a full history and report scan.
+                pending = {"request_id": request_id, "status": "pending" if self._host_alive() else "result_unknown",
                            "automatic_retry_allowed": False}
                 progress_path = self._path(request_id, "sequence-progress")
                 if progress_path.is_file():
@@ -231,6 +278,9 @@ class InstantAttachmentTransport:
                     recorded = summary.get("automatic_function_memory") if isinstance(summary, dict) else None
                     learned = recorded.get(request_id) if isinstance(recorded, dict) else None
                     if isinstance(learned, dict):
+                        from app.function_memory.menu_sources import menu_member
+                        if menu_member(self.session, request_id, response):
+                            learned = {"status": "excluded", "saved": False, "reason": "function_memory_menu_member"}
                         response["automatic_learning"] = {**learning, **deepcopy(learned)}
                 except (OSError, ValueError):
                     pass
@@ -347,6 +397,20 @@ class InstantAttachmentTransport:
                     "automatic_retry_allowed": False,
                     "next": "Read before/after images, judge success/failure/uncertain against the goal. The internal immediate diagnostic diff uses a different frame pair. No change is not necessarily failure. Never replay automatically.",
                 }
+                expected = (original_command or {}).get("observation_condition")
+                if expected is not None:
+                    from app.instant_receipt import result_condition_status
+                    checked = result_condition_status(result.get("observation") or {}, expected)
+                    receipt["agent_review"]["after"]["result_condition"] = checked
+                    if checked != "condition_met":
+                        receipt["agent_review"]["next"] = (
+                            "Pause. The requested result was not confirmed. Inspect the original receipt "
+                            "and current window. Do not continue or repeat the input automatically.")
+                adaptive = (result.get("observation") or {}).get("adaptive_wait")
+                if after and isinstance(adaptive, dict):
+                    # render_grace_ms 是原预算，完整采样记录只保留在原回执。
+                    receipt["agent_review"]["after"]["adaptive_wait"] = {key: adaptive[key] for key in
+                        ("budget_ms", "elapsed_ms", "early", "reason") if key in adaptive}
                 if not after:
                     receipt["agent_review"]["recovery"] = (result.get("observation") or {}).get("recovery")
                     receipt["agent_review"]["next"] = (
@@ -354,6 +418,9 @@ class InstantAttachmentTransport:
                         "Inspect recovery candidates (same process, not proven successors), then explicitly select "
                         "the intended current window and capture it under a new request_id. If no candidates are "
                         "available, discover current windows. Do not replay the original input; retain this receipt.")
+            if isinstance(result.get("window_return"), dict):
+                from app.execution.modal_return import project_window_return
+                project_window_return(receipt)
             from .decision_receipt import project_decision_receipt
             return project_decision_receipt(receipt, session_dir=self.session,
                                            profile_path=getattr(self, "decision_profile", None))

@@ -9,16 +9,18 @@
   </picture>
 </h1>
 
-**Runtime 0.1.13 · Function Learning for Windows**
+**Runtime 0.1.14 · Function Learning and Form Filling for Windows**
 
 Let your agent learn the menu actions you repeat.<br>
 Next time, use your own words, even if the data has changed.
 
-**[Download for Windows x64](https://github.com/Desolate-Jix/agent-gui-runtime/releases/download/instant-v0.1.13/AgentGUIRuntimeExecution-Setup.exe)** · [Try it](#function-learning) · [Quick start](#quick-start) · [Demos](#demos) · [Test results](#evaluation)
+**[Download for Windows x64](https://github.com/Desolate-Jix/agent-gui-runtime/releases/download/instant-v0.1.14/AgentGUIRuntimeExecution-Setup.exe)** · [Try it](#function-learning) · [Quick start](#quick-start) · [Demos](#demos) · [Test results](#evaluation)
 
 </div>
 
 Agent Review Instant connects an image-capable MCP agent to your Windows desktop. The agent can click buttons, enter text and check what changed. With **Function Learning** turned on, Runtime saves reusable sequences from successful clicks in a local library. Your agent can find them again in a new chat, even when you change the wording.
+
+**New in 0.1.14** · Demonstrate how to sort, filter and group orders in one window. On supported menus, Runtime can learn all three functions separately, so you can reuse just one. It can also fill consecutive text fields in a single request and check each value as it goes. [Release notes](docs/releases/FUNCTION_LEARNING_0114.md#english)
 
 <a id="function-learning"></a>
 
@@ -34,7 +36,7 @@ Open another note in a new chat. This time, just describe the result.
 
 ![Three live Notepad sessions showing learning, trial and reuse](docs/assets/demos/function-learning-0.1.13.en.gif)
 
-Edited from original Windows receipts. Tabs and blank space are cropped. Playback is accelerated. Three independent chats used the same revision. The three local calls totaled **9.70 s** on the first run and **4.35 s** on reuse. The full chats took **92.06 s** and **72.72 s**, respectively. [Step timings and the interrupted menu test](docs/verification/FUNCTION_LEARNING_0113_WINDOWS.md)
+**0.1.13 demo** · Edited from original Windows receipts. Tabs and blank space are cropped. Playback is accelerated. Three independent chats used the same revision. The three local calls totaled **9.70 s** on the first run and **4.35 s** on reuse. The full chats took **92.06 s** and **72.72 s**, respectively. [Step timings and the interrupted menu test](docs/verification/FUNCTION_LEARNING_0113_WINDOWS.md)
 
 | When | What happens |
 | --- | --- |
@@ -52,7 +54,7 @@ You can close the workbench after turning learning on. Keep the local service ru
 
 You need **Windows x64**, [uv](https://docs.astral.sh/uv/getting-started/installation/) and an MCP client that can use images and connect over Streamable HTTP. Your existing agent handles the Notepad example. Its own usage limits apply. You don't need a separate vision API key, local model weights or a GPU for this example.
 
-1. **Install [Runtime 0.1.13](https://github.com/Desolate-Jix/agent-gui-runtime/releases/tag/instant-v0.1.13)** using the Windows installer. First setup downloads the Python environment and dependencies, including CPU-based text recognition. Upgrading from 0.1.12? Use the EXE and follow the [environment update instructions](FRIEND_SETUP.md#english) to pick up changed dependencies.
+1. **Install [Runtime 0.1.14](https://github.com/Desolate-Jix/agent-gui-runtime/releases/tag/instant-v0.1.14)** using the Windows installer. First setup downloads the Python environment and dependencies, including CPU-based text recognition. Dependencies are unchanged from 0.1.13. Upgrading from 0.1.12? Use the EXE and follow the [environment update instructions](FRIEND_SETUP.md#english) to pick up changed dependencies.
 2. **Connect your agent.** Create a private random token as described in the [setup guide](FRIEND_SETUP.md#english). For the default installation, run these commands in PowerShell and enter the token at the hidden prompt. The last command allows the connected agent to operate the mouse and keyboard for this session.
 
    ```powershell
@@ -65,11 +67,26 @@ You need **Windows x64**, [uv](https://docs.astral.sh/uv/getting-started/install
 3. **Use the same service for both.** Point one MCP client to `http://127.0.0.1:17675/mcp` with the same bearer token. Keep PowerShell open. Follow the **Learning Studio** link it prints and select **Automatically learn and reuse completed fixed actions**. The preference stays with the local library. Desktop input permission is separate.
 4. **Try the [Notepad example](#function-learning).** Let the agent finish before using the mouse. To see what it learned, reopen the workbench and inspect the saved steps and before-and-after images.
 
-[Installation and troubleshooting](FRIEND_SETUP.md#english) · [What's new in 0.1.13](docs/releases/FUNCTION_LEARNING_0113.md#english) · [Update and rollback](docs/RUNTIME_UPDATES.md)
+[Installation and troubleshooting](FRIEND_SETUP.md#english) · [What's new in 0.1.14](docs/releases/FUNCTION_LEARNING_0114.md#english) · [Update and rollback](docs/RUNTIME_UPDATES.md)
 
 <a id="evaluation"></a>
 
 ## What we tested
+
+### Form filling and desktop tasks
+
+| Windows 11 VM | 0.1.13 | 0.1.14 source |
+|---|---:|---:|
+| Synthetic application form | 158.521 s | **117.845 s** |
+| MCP calls for the form | 188 | **43** |
+| Delayed result page | 30.049 s | 36.722 s |
+| All ten scenarios combined | 341.819 s | **286.202 s** |
+
+Both builds passed all seven form checks and all ten scenarios across Edge, Notepad, File Explorer, Calculator and native checkboxes. The delayed page took longer. The caller waited for the same enabled target in two observations. Neither build clicked early.
+
+These were scripted runs in a disconnected VM with software CPU emulation. Times include caller gaps from window selection through final checks. They exclude startup, model calls and human waits. No real application was submitted. [Test method, individual results and limits](docs/verification/FORM_REVIEW_HANDOFF.md)
+
+### Learning in Notepad · 0.1.13
 
 Three independent chats operated on different files in English Notepad using **one revision**. Each run checked the current zoom and the entire text.
 
@@ -150,7 +167,9 @@ Runtime keeps a local record of the fixed steps, their visual targets, and scree
 - **Best fit** — Repeated clicks in the same app with recognizable labels or icons. The agent must support Runtime's learning tools. A different layout or an ambiguous request can prevent a match.
 - **If something changes** — If a target is unclear, Runtime can stop for the agent to inspect the original screenshot and action result. If the outcome is unknown, resolve the original action before attempting another input.
 - **Privacy** — Screenshots can include private information. Images your agent reviews may reach its model provider. Start with sample data and an app you trust.
+- **Optional GPT Live assistance** — Local learning is the default. The switch alone starts no recording and sends no screenshots. A separately authorized observer can suggest how to group actions. Runtime checks each suggestion against the original evidence.
 - **Scope** — Learning is off by default. It does not automatically record everything on your desktop. Typing, selecting a range and checking the final result stay with the agent in the examples above. The installer is unsigned.
+
 
 [What the agent does](docs/development/FUNCTION_MEMORY_INTENT.md) · [MCP tools and saved data](docs/development/FUNCTION_MEMORY_API.md)
 
@@ -185,7 +204,7 @@ Each release's current downloads, accumulated by release date as of 2026-12-23; 
 
 | Start using it | Understand and integrate |
 | --- | --- |
-| [0.1.13 release notes](docs/releases/FUNCTION_LEARNING_0113.md#english) | [Excel preview results](docs/verification/FUNCTION_LEARNING_PREVIEW_EXCEL_20261203.zh-CN.md) |
+| [0.1.14 release notes](docs/releases/FUNCTION_LEARNING_0114.md#english) | [Excel preview results](docs/verification/FUNCTION_LEARNING_PREVIEW_EXCEL_20261203.zh-CN.md) |
 | [Installation guide](FRIEND_SETUP.md#english) | [Execution guide and detailed flow](docs/EXECUTION_GUIDE.md) |
 | [Agent / MCP guide](AGENT_GUIDE.md) | [Decision API configuration](docs/development/DECISION_API.md) |
 | [External vision API](docs/development/EXTERNAL_VISION_API.md) | [Visual text input](docs/development/VISUAL_EXECUTION_INPUT.md) |
@@ -244,6 +263,10 @@ Historical 0.1.3 prompt evaluation used **39 real UI screenshots across 30 scena
 
 <details>
 <summary>Release history</summary>
+
+### 0.1.13
+
+Opt-in learning lets a new chat find a previously learned function by meaning, trial it on the current screen and reuse it after verification. [Release notes](docs/releases/FUNCTION_LEARNING_0113.md#english) · [0.1.13 download](https://github.com/Desolate-Jix/agent-gui-runtime/releases/tag/instant-v0.1.13)
 
 ### 0.1.12
 

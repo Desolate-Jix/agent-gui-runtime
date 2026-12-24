@@ -125,6 +125,13 @@ def _frame(value):
                if key in value}}
 
 
+def runtime_source_id(session_name, request_id, receipt_sha, projection=None):
+    key = [session_name, request_id, receipt_sha]
+    if projection is not None:
+        key.append(projection)
+    return "learning-" + content_hash(key)[:32]
+
+
 SHARED_CAPTURE_PROJECTION = "same_invocation_capture_id.v1"
 
 

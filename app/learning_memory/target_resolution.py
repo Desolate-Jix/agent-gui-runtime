@@ -216,6 +216,14 @@ def _resolve_button_pair(library, reference, frame, goal, pair):
         evidence, hits = {}, []
         for role, locator, original_box, _ in pair:
             match = _template_match(library, locator, reference, frame, **options)
+            if (expanded and not resized and not local_off_row and role == "context_anchor"
+                    and match["status"] == "not_found"
+                    and match.get("text_identity", {}).get("reason") in {"flat_image", "current_label_not_found"}):
+                # Only a missing toolbar may relocate. Never escape an ambiguous
+                # row, a retained anchor, an OCR failure or a conflicting label.
+                # Both members now require independent visual and text proofs.
+                options["shifted_button_row"] = True
+                match = _template_match(library, locator, reference, frame, **options)
             status = match["status"]
             if not expanded and (status == "not_found" or not local_off_row and status == "matched" and
                     (not match.get("pixels_exact") or match["candidate"]["bbox"] != original_box)):
@@ -248,7 +256,13 @@ def _resolve_button_pair(library, reference, frame, goal, pair):
                 and current[i][axis] + current[i][extent] > current[j][axis]
                 for i, j in ((0, 1), (1, 0)) for axis, extent in (("x", "w"), ("y", "h"))
             )
-            if (any(abs(shifts[0][axis] - shifts[1][axis]) > 8 for axis in ("x", "y"))
+            if options.get("shifted_button_row"):
+                # A pair on a different row must move as a rigid group. OCR
+                # box jitter cannot compensate for a change in visual layout.
+                evidence["row_translation"] = anchor["row_translation"]
+            if (options.get("shifted_button_row") and (abs(anchor["row_translation"]["y"]) <= 8
+                    or anchor["row_translation"] != target["row_translation"])
+                    or any(abs(shifts[0][axis] - shifts[1][axis]) > 8 for axis in ("x", "y"))
                     or crossed or current[0] == current[1]):
                 size = [frame["image_size"][axis] for axis in ("width", "height")]
                 evidence["matcher_diagnostics"] = [{"role": "target",

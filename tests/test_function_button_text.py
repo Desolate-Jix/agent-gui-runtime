@@ -18,8 +18,72 @@ def png(size, *, fill="white", mark=True):
 @pytest.fixture(autouse=True)
 def clear_ocr_cache():
     button_text._read_rows.cache_clear()
+    button_text._cached_tile.cache_clear()
     yield
     button_text._read_rows.cache_clear()
+    button_text._cached_tile.cache_clear()
+
+
+def test_exact_tile_reuses_inference_across_distinct_rows_only(monkeypatch):
+    calls = []
+    rows = (("File", .99, (7, 5, 30, 14)), ("Edit", .99, (15, 27, 31, 14)))
+
+    def infer(image):
+        calls.append(image.size)
+        return rows
+
+    monkeypatch.setattr(button_text, "_infer_tile", infer)
+    source = png((100, 60), mark=False)
+    assert button_text._read_rows(source, (9, 15)) == rows[:1]
+    assert button_text._read_rows(source, (30, 38)) == rows[1:]
+    assert calls == [(100, 60)]
+    # Same RGB bytes with a different shape, or a change of just one pixel,
+    # requires its own inference.
+    image = Image.new("RGB", (60, 100), "white")
+    button_text._scan_tile(image)
+    image.putpixel((59, 99), (255, 255, 254))
+    button_text._scan_tile(image)
+    assert calls == [(100, 60), (60, 100), (60, 100)]
+
+
+def test_identical_tiles_at_different_offsets_still_block_duplicate_labels(monkeypatch):
+    calls = []
+
+    def infer(image):
+        calls.append(image.size)
+        box = (8, 10, 26, 15) if image.width == 48 else (210, 20, 40, 15)
+        return (("Filter", .99, box),)
+
+    monkeypatch.setattr(button_text, "_infer_tile", infer)
+    band = Image.new("RGB", (1104, 60), "white")
+    for x in (210, 714):
+        ImageDraw.Draw(band).rectangle((x, 20, x + 40, 35), fill="black")
+    output = BytesIO()
+    band.save(output, format="PNG")
+    result = button_text.match_button_text(png((48, 38)), output.getvalue())
+    assert result["status"] == "ambiguous"
+    assert "current_label_bbox" not in result
+    assert calls == [(48, 38), (600, 60)]
+
+
+def test_tile_cache_never_retains_backend_failure_or_oversized_pixels(monkeypatch):
+    calls = []
+
+    def infer(image):
+        calls.append(image.size)
+        if len(calls) == 1:
+            raise RuntimeError("unavailable")
+        return ()
+
+    monkeypatch.setattr(button_text, "_infer_tile", infer)
+    small = Image.new("RGB", (80, 40))
+    with pytest.raises(RuntimeError):
+        button_text._scan_tile(small)
+    assert button_text._scan_tile(small) == ()
+    large = Image.new("RGB", (600, 145))
+    button_text._scan_tile(large)
+    button_text._scan_tile(large)
+    assert calls == [(80, 40), (80, 40), (600, 145), (600, 145)]
 
 
 def setup_rows(monkeypatch, original=None, current=None):

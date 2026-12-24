@@ -17,7 +17,7 @@ from app.core.runtime_artifacts import RuntimeTimer
 from app.core.artifact_paths import (artifact_io_path, read_artifact_bytes,
     resolved_artifact_path, unique_image_artifact_path)
 from app.core.screenshot import ScreenshotService, CaptureVisibilityError
-from app.core.observation_policy import local_action_observation_kind, resolve_render_grace_ms
+from app.core.observation_policy import automatic_click_candidate, local_action_observation_kind, resolve_render_grace_ms
 from app.execution.conditional_observation import UIATextConditionProbe, observe_until_condition, validate_condition
 from app.execution.local_action_contract import LocalActionFieldsError, _validated_request
 from app.execution.decision_check import (execution_decision_scope, evaluate_post_action,
@@ -181,6 +181,7 @@ class LocalDirectStepMixin:
                            operation: str, request: dict, include_observation: bool = False,
                            observation_wait_ms: int | None = None, observation_condition: dict | None = None,
                            control_target=None, keyboard_target=None, focus_target=None, grounding_target=None,
+                           standalone_grounding=False,
                            memory_target=None, memory_action=None, memory_resolution=None,
                            memory_bindings=None, learning_context=None, selection_dispatch_boundary=None,
                             decision_check=None, execution_request_id=None, action_review=None,
@@ -328,6 +329,17 @@ class LocalDirectStepMixin:
                     and learning_context is None and memory_target is None
                     and not any(request.get(key) is not None for key in
                                 ("capture_roi", "target_memory", "selection_intent")))
+                timing_context["probe_toggle"] = (
+                    include_observation and observation_wait_ms is None and observation_condition is None
+                    and standalone_grounding is False and action_review is None and checked is None
+                    and focus_target is None and control_target is None and keyboard_target is None
+                    and learning_context is None and memory_target is None and function_memory_grounding is None
+                    and automatic_click_candidate(operation, request))
+                # 显式局部变化仍走原有逻辑，不依赖可访问性角色。
+                if (standalone_grounding is True and type(grounding_target) is AgentGroundingTarget
+                        and action_review is None and focus_target is None and observation_wait_ms is None
+                        and timing_context["observation_wait_ms"] >= 400):
+                    timing_context["standalone_grounding"] = grounding_target
                 if submitted_visual and timing_context["adaptive_observation"]:
                     timing_context["adaptive_submit_target"] = grounding_target
             with timer.step("coordinator_begin"):
@@ -546,12 +558,17 @@ class LocalDirectStepMixin:
                     from app.execution.popup_decision import popup_decision_scope
                     from app.execution.action_review import action_review_scope
                     observation_scope = nullcontext()
+                    toggle_probe = None
                     if shared_observation:
                         from app.api import action
                         from app.core.settled_observation_scope import _settled_observation_scope
+                        if timing_context.get("probe_toggle"):
+                            from .toggle_observation import ToggleProbe
+                            toggle_probe = ToggleProbe(manager, handle, pid, window_rect)
                         observation_scope = _settled_observation_scope(owner=self, manager=manager,
                             identity=identity, window_rect=window_rect, step_id=step_id, request=request,
                             caller=action.execute_recognition_plan, verifier=action.verifier,
+                            toggle_probe=toggle_probe,
                             before_capture=publish_before if shared_before else None,
                             function_memory_grounding=timing_context.get('function_memory_grounding') if shared_before else None)
                     drag_scope = nullcontext()
@@ -641,6 +658,12 @@ class LocalDirectStepMixin:
                         memory_observation = None
                         capability = timing_context.get("function_memory_grounding")
                         memory_transition = False
+                        standalone = timing_context.get("standalone_grounding")
+                        # 使用同次路由发布的完整前图，只有已确认派发的点击适用。
+                        standalone_transition = (shared_before and standalone is not None and standalone.input_claimed
+                            and ((response_data.get("result") or {}).get("execution_path") or {}).get("action_executed") is True)
+                        toggle_transition = (toggle_probe is not None and report["phase"] == "returned"
+                            and toggle_probe.matches_dispatch(response_data.get("result") or {}))
                         if capability is not None and wait_ms > 0:
                             from app.function_memory.observation import (
                                 memory_result_observation_context, memory_transition_matches, observe_memory_result,
@@ -651,7 +674,7 @@ class LocalDirectStepMixin:
                         if condition is not None:
                             after, condition_result = observe_until_condition(probe,
                                 lambda: _capture_observation(manager, reader, identity, handle, pid, output, roi),
-                                baseline, timeout_ms=wait_ms, cancel=self._cancel_wait, clock=perf_counter)
+                                baseline, timeout_ms=wait_ms, cancel=self._cancel_wait, clock=perf_counter, condition=condition)
                             condition_result["expected"] = condition
                         elif memory_observation is not None:
                             after, memory_result = observe_memory_result(
@@ -659,7 +682,8 @@ class LocalDirectStepMixin:
                                 lambda: _capture_observation(manager, reader, identity, handle, pid, output, roi),
                                 library_root=self._memory_library_root, timeout_ms=wait_ms,
                                 cancelled=cancelled, wait=self._cancel_wait.wait, clock=perf_counter)
-                        elif (memory_transition or timing_context.get("adaptive_observation")) and report["phase"] == "returned":
+                        elif report["phase"] == "returned" and (standalone_transition or toggle_transition
+                                or memory_transition or timing_context.get("adaptive_observation")):
                             from .adaptive_observation import observe_after_transition
                             submit_target = timing_context.get("adaptive_submit_target")
                             if submit_target is not None:
@@ -673,6 +697,7 @@ class LocalDirectStepMixin:
                             after, adaptive_result = observe_after_transition(
                                 lambda: _capture_observation(manager, reader, identity, handle, pid, output, roi),
                                 before=report["capture"], timeout_ms=wait_ms, cancel=self._cancel_wait,
+                                **({"toggle": toggle_probe} if toggle_transition else {}),
                                 clock=perf_counter, cancelled=cancelled)
                         else:
                             if wait_ms and self._cancel_wait.wait(wait_ms / 1000):
@@ -692,6 +717,8 @@ class LocalDirectStepMixin:
                             report["observation"].update(condition=condition_result, readiness=condition_result["status"])
                         if adaptive_result is not None:
                             report["observation"]["adaptive_wait"] = adaptive_result
+                        if toggle_probe is not None and toggle_probe.diagnostics:
+                            report["observation"]["toggle_diagnostics"] = toggle_probe.diagnostics
                         if memory_result is not None:
                             after["observation_budget_ms"] = wait_ms
                             report["observation"].update(function_memory_wait=memory_result,

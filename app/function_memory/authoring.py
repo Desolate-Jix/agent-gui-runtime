@@ -265,7 +265,8 @@ def inspect_runtime_step(session_dir, execution_request_id):
         if not resolved_artifact_path(terminal_path).is_relative_to(session):
             raise ValueError("function_memory_original_receipt_outside_session")
     effective, terminal = resolve_execution_receipt(response, receipt_path, identity)
-    source_id = "learning-" + content_hash([session.name, identity, receipt_sha])[:32]
+    from app.learning_memory.receipt_adapter import runtime_source_id
+    source_id = runtime_source_id(session.name, identity, receipt_sha)
     original_result = effective.get("result") or {}
     original_target = original_result.get("target_identity", original_result.get("target"))
     if (effective.get("command") or {}).get("kind") == "input_sequence":
@@ -277,7 +278,7 @@ def inspect_runtime_step(session_dir, execution_request_id):
     event = project_receipt(identity, response, receipt_path, ticket, recover_shared_capture_id=True)
     projection = event.get("projection_version")
     if projection is not None:
-        source_id = "learning-" + content_hash([session.name, identity, receipt_sha, projection])[:32]
+        source_id = runtime_source_id(session.name, identity, receipt_sha, projection)
         event["learning_id"] = source_id
     if event.get("terminal_receipt") != terminal:
         raise ValueError("function_memory_original_receipt_changed")
@@ -326,7 +327,8 @@ def _automatic_anchor(action, target_box, before_raw, after_raw):
     return [box[key] for key in ("x", "y", "w", "h")]
 
 
-def propose_step(session_dir, library_root, request, *, expected_source_fingerprint=None, prepared_anchor=None):
+def propose_step(session_dir, library_root, request, *, expected_source_fingerprint=None, prepared_anchor=None,
+                 verified_menu_label=None):
     """Import a draft target/anchor and optional after-image verification rule.
 
     Boxes are integer [x, y, width, height] in the original capture. Supplied
@@ -346,6 +348,14 @@ def propose_step(session_dir, library_root, request, *, expected_source_fingerpr
     session, identity = inspected["session"], inspected["execution_request_id"]
     event, receipt_sha = inspected["event"], inspected["receipt_sha256"]
     action, parameters = inspected["action"], inspected["parameters"]
+    if verified_menu_label is not None:
+        # Internal only. Bind the new recipe to the observed fixed control,
+        # never to data or instructions embedded in the original task goal.
+        if (expected_source_fingerprint is None or action["kind"] != "click"
+                or action.get("click_kind") != "single" or type(verified_menu_label) is not str
+                or not verified_menu_label.strip()):
+            raise ValueError("function_memory_menu_source_invalid")
+        action = {**action, "goal": "Click " + verified_menu_label}
     source_id, application = inspected["source_id"], inspected["application"]
     source_window_identity = inspected["window_identity"]
     if "application" in request and request["application"] != application:

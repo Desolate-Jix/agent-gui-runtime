@@ -10,6 +10,7 @@ from app.learning_memory.receipt_adapter import resolve_execution_receipt
 from app.learning_memory.workflow_trial import (
     _actual_action_executed, _execution_identity, _receipt_state, _verified_observation,
 )
+from .conditional_observation import MIN_CONDITION_GAP_MS, requires_settled_control, settled_control_confirmed
 from .decision_check import decision_frame, service_enabled
 from .task_plan_contract import _identifier
 from .task_plan_conditions import effective_plan_review_policy, semantic_binding
@@ -43,6 +44,7 @@ def _save_once(path, value):
 
 def _native_success(rule, effective, frame):
     result = effective["result"]
+    receipt = result
     if effective["command"]["kind"] == "input_sequence":
         steps = result.get("steps") or []
         if (not isinstance(steps, list) or not steps or not isinstance(steps[-1], dict)
@@ -51,10 +53,12 @@ def _native_success(rule, effective, frame):
         receipt = steps[-1].get("receipt")
         if not isinstance(receipt, dict):
             return False
-        observation = receipt.get("observation") or {}
-    else:
-        observation = result.get("observation") or {}
-    if not isinstance(observation, dict):
+    observation = receipt.get("observation") or {}
+    before = receipt.get("capture") or {}
+    # UIA 树可能先于画面更新。原图未变时交回主 Agent，不能自动排下一步。
+    if (not isinstance(observation, dict) or observation.get("status") != "captured"
+            or observation.get("readiness", "condition_met") != "condition_met"
+            or not isinstance(before, dict) or before.get("sha256") == frame["sha256"]):
         return False
     proof = observation.get("condition") or {}
     if (not isinstance(proof, dict) or proof.get("status") != "condition_met" or proof.get("source") != "uia_exact_name"
@@ -64,7 +68,7 @@ def _native_success(rule, effective, frame):
             or proof.get("after_capture_rechecked") is not True):
         return False
     samples = proof.get("samples")
-    if not isinstance(samples, list) or len(samples) < 3:
+    if not isinstance(samples, list) or len(samples) < 3 or any(not isinstance(s, dict) for s in samples):
         return False
     if not ((proof.get("baseline") or {}).get("status") == "absent"
             or any(item.get("status") == "absent" for item in samples[:-3])):
@@ -77,8 +81,16 @@ def _native_success(rule, effective, frame):
             or keys[0][2:] != (identity["handle"], identity["process_id"])):
         return False
     times = [s.get("elapsed_ms") for s in recent]
+    budget = effective["command"].get("observation_wait_ms")
+    if requires_settled_control(rule["condition"]):
+        return settled_control_confirmed(proof, budget)
+    elapsed = proof.get("elapsed_ms", times[-1])
     return (all(type(t) in (int, float) for t in times)
-            and times[1] - times[0] >= 99 and times[2] >= times[1])
+            and type(budget) is int and type(elapsed) in (int, float)
+            and proof.get("deadline_exceeded", False) is False and proof.get("timeout_ms", budget) == budget
+            and 0 <= times[0] and times[2] <= elapsed <= budget
+            and times[1] - times[0] >= MIN_CONDITION_GAP_MS
+            and times[2] - times[1] >= MIN_CONDITION_GAP_MS)
 
 
 def verify_task_plan_step(backend, *, session_dir, run_id, request_id, execution_id,
@@ -281,7 +293,8 @@ def verify_task_plan_step(backend, *, session_dir, run_id, request_id, execution
     elif step["verification"]["kind"] == "native_condition" and always_main:
         result.update(reason="decision_always_main")
     elif step["verification"]["kind"] == "native_condition" and not (
-            v2 and service_enabled(decision_service) and native_mismatch_eligible(step["verification"], effective, frame,
+            not requires_settled_control(step["verification"]["condition"])
+            and v2 and service_enabled(decision_service) and native_mismatch_eligible(step["verification"], effective, frame,
                 **({"condition_snapshot": condition_snapshot} if condition_snapshot is not None else {}))):
         result.update(reason="native_condition_requires_agent_review")
     else:
