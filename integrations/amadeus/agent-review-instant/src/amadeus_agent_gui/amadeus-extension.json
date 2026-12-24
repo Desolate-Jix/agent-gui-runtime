@@ -1,16 +1,16 @@
 {
   "schema": "amadeus.extension/v0",
   "id": "io.github.desolate-jix.gui-runtime",
-  "version": "0.0.9",
+  "version": "0.0.10",
   "display_name": {
     "en": "Windows Desktop Automation (GUI Runtime)",
     "zh-CN": "Windows 桌面操作（GUI Runtime）"
   },
   "description": {
-    "en": "Let Amadeus handle repetitive tasks in Windows apps: web searches, text editing and saving, and folder navigation. GUI Runtime clicks and types using screenshots, checks results, and can return uncertain steps to Amadeus for review. This extension connects Amadeus to Runtime; install and start Runtime separately and configure model APIs. No local GPU needed. Screenshots and task information go to your chosen model services; API fees may apply.",
-    "zh-CN": "让 Amadeus 帮你完成 Windows 软件中的重复操作：网页搜索、文本编辑与保存、文件夹导航。GUI Runtime 根据截图点击和输入、检查结果；遇到无法确认的步骤，可交回 Amadeus 审核。本扩展负责连接 Amadeus 与 Runtime；使用前需单独安装并启动 Runtime、配置模型 API。无需本地 GPU；截图和任务信息会发送给你选择的模型服务，API 可能收费。"
+    "en": "Let Pi search the web, edit files, browse folders and reuse clicks. Connector only. Install and start Windows GUI Runtime separately (0.1.14 recommended). 0.1.6 is only the HTTP MCP floor. Check auth and review/continue. Use a trusted loopback runtime_url and local connection_token (not an API key). Bind MCP and Skill to Pi. You update, stop and remove Runtime. Disabling or removing the connector leaves Runtime and data intact. Models may receive screenshots and task details. Fees may apply.",
+    "zh-CN": "让 Pi 搜网页、编辑文件、浏览文件夹，开启学习后还可复用固定点击。本扩展是连接器，需单独安装并启动 Windows GUI Runtime，推荐 0.1.14。0.1.6 仅为 HTTP MCP 最低协议起点，不保证后续各版兼容，请核实鉴权及审核／继续能力。runtime_url 填可信本机回环地址，connection_token 填本地连接令牌（非模型 API 密钥），将 MCP 与 Skill 都绑定到 Pi。用户自行更新、停止和卸载 Runtime。停用或卸载连接器不会停止或卸载 Runtime，也不会删除其数据。模型服务可能收到截图和任务信息并收费。"
   },
-  "homepage": "https://github.com/Desolate-Jix/agent-gui-runtime/blob/amadeus-extension-v0.0.9/integrations/amadeus/agent-review-instant/README.md",
+  "homepage": "https://github.com/Desolate-Jix/agent-gui-runtime/blob/amadeus-extension-v0.0.10/integrations/amadeus/agent-review-instant/README.md",
   "repository": "https://github.com/Desolate-Jix/agent-gui-runtime",
   "author": {
     "name": "Desolate-Jix"

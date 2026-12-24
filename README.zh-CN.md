@@ -180,7 +180,7 @@ Runtime 在本地保存固定步骤、用于识别目标的图像，以及操作
 
 0.1.7 引入的独立 `--current-agent` 适配器仅支持[基础点击](docs/development/CURRENT_AGENT_MODE.zh-CN.md)。按本文配置共享工作台和 Agent 时请使用 `-Mode agent`。
 
-**Amadeus 和 Pi** 可通过 [Windows 桌面操作扩展 0.0.9](https://github.com/Desolate-Jix/agent-gui-runtime/releases/download/amadeus-extension-v0.0.9/amadeus_agent_gui_runtime-0.0.9-py3-none-any.whl) 连接已安装并启动的 Runtime。[连接器指南](integrations/amadeus/agent-review-instant/README.zh-CN.md)为该扩展推荐的版本是 Runtime 0.1.11。上面的记事本学习测试使用 Codex CLI，未验证 Pi 的学习能力。卸载扩展不会停止或卸载单独运行的 Runtime。
+**Amadeus 和 Pi** · [Windows 桌面操作扩展 0.0.10](https://github.com/Desolate-Jix/agent-gui-runtime/releases/download/amadeus-extension-v0.0.10/amadeus_agent_gui_runtime-0.0.10-py3-none-any.whl) 连接单独安装的 Runtime 0.1.14。在共享工作台开启功能学习后，可以跨 Work 会话复用固定操作。请核对所用 Amadeus 的图片传递能力和所需工具。[安装方法与限制](integrations/amadeus/agent-review-instant/README.zh-CN.md)。卸载扩展不会停止或卸载 Runtime，也不会删除其数据。
 
 [早期连接器测试](docs/verification/AMADEUS_CONNECTOR_005_20261026.md) · [旧版 0.0.2 stdio 指南](integrations/amadeus/agent-review-instant/README.stdio-0.0.2.zh-CN.md) · [执行模式历史与限制](docs/EXECUTION_GUIDE.zh-CN.md#发布边界与历史记录)
 

@@ -180,7 +180,7 @@ You can run desktop tasks without learning. For external Luna and Decision servi
 
 The separate `--current-agent` adapter introduced in 0.1.7 supports [basic clicks](docs/development/CURRENT_AGENT_MODE.md). For the shared workbench and agent in this guide, use `-Mode agent`.
 
-**Amadeus and Pi** can connect to an installed, running Runtime via [Windows Desktop Automation 0.0.9](https://github.com/Desolate-Jix/agent-gui-runtime/releases/download/amadeus-extension-v0.0.9/amadeus_agent_gui_runtime-0.0.9-py3-none-any.whl). The [connector guide](integrations/amadeus/agent-review-instant/README.md) recommends Runtime 0.1.11 for that connector. The Notepad learning tests above used Codex CLI. They do not establish learning support in Pi. Removing the connector leaves Runtime installed and running independently.
+**Amadeus and Pi** · [Windows Desktop Automation 0.0.10](https://github.com/Desolate-Jix/agent-gui-runtime/releases/download/amadeus-extension-v0.0.10/amadeus_agent_gui_runtime-0.0.10-py3-none-any.whl) connects to a separately installed Runtime 0.1.14. Enable Function Learning in the shared Studio to reuse fixed actions across Work sessions. Check image support and the required tools in your Amadeus build. [Setup and limits](integrations/amadeus/agent-review-instant/README.md). Removing the connector leaves Runtime and its data in place.
 
 [Earlier connector test](docs/verification/AMADEUS_CONNECTOR_005_20261026.md) · [Archived 0.0.2 stdio setup](integrations/amadeus/agent-review-instant/README.stdio-0.0.2.md) · [Execution history and limits](docs/EXECUTION_GUIDE.md#release-boundaries-and-history)
 

@@ -1,80 +1,37 @@
-# Windows Desktop Automation (GUI Runtime)
+# Windows Desktop Automation for Amadeus · 0.0.10
 
-[简体中文](README.zh-CN.md)
+[简体中文](README.zh-CN.md) · [Download the connector](https://github.com/Desolate-Jix/agent-gui-runtime/releases/tag/amadeus-extension-v0.0.10) · [Install Runtime 0.1.14](https://github.com/Desolate-Jix/agent-gui-runtime/releases/tag/instant-v0.1.14)
 
-**Let Amadeus handle repetitive clicks, typing and copy-paste.**
+**Ask Pi to work in your Windows apps.** For example, ask it to search the web, edit a note or navigate folders. Runtime locates the controls, clicks or types and captures what changed. Pi checks the result and stops when it cannot confirm what happened.
 
-Once installed and configured, this extension lets you describe a desktop task to Amadeus and have it operate Windows apps through GUI Runtime. Runtime is the local program that captures screenshots, locates targets, clicks, types and checks results. This extension connects those capabilities to Amadeus.
+**Teach a repeatable action during a normal task.** Turn on Function Learning once in Learning Studio. In the next Work session, describe the outcome in your own words. Pi can look for a matching function, use the current data and check the result. For example, a saved sequence for opening a chart menu can be useful on a new worksheet. The agent still has to choose the data. Learning does not approve future tasks or guarantee that every demonstration produces a reusable function.
 
-## Why install it
+## What to install
 
-- **Complete tasks across multiple steps.** Chain actions such as opening a page, entering content and moving to the next step, reducing repetitive manual work.
-- **Work through the app's interface.** Locate buttons and input fields from screenshots for tasks performed on the desktop, without writing a separate integration for every target app.
-- **Return uncertain steps for review.** Amadeus's execution agent can inspect the relevant screenshot when a step needs review. If the original task can still continue, an approved review lets it resume without starting over.
+1. On Windows x64 install [GUI Runtime 0.1.14](https://github.com/Desolate-Jix/agent-gui-runtime/releases/download/instant-v0.1.14/AgentGUIRuntimeExecution-Setup.exe) separately. See the [Runtime setup guide](https://github.com/Desolate-Jix/agent-gui-runtime/blob/instant-v0.1.14/FRIEND_SETUP.md#english). You manage updates, shutdown and removal.
+2. Use Amadeus with Pi, native Streamable HTTP MCP and Skill support. The connector contributes the server declaration and instructions. It cannot install or run Runtime. Existing 0.0.8 and 0.0.9 connections keep their settings if you keep the same URL and token.
+3. Choose **one** of the two Runtime services below. Give permission only for the intended task. A Pi model that can inspect the returned images is needed for visual decisions. Screenshots and task information may reach the model services you choose, which may charge for calls. No local GPU is required.
 
-## What can you use it for?
+[Wheel](https://github.com/Desolate-Jix/agent-gui-runtime/releases/download/amadeus-extension-v0.0.10/amadeus_agent_gui_runtime-0.0.10-py3-none-any.whl) · [Source](https://github.com/Desolate-Jix/agent-gui-runtime/releases/download/amadeus-extension-v0.0.10/extension-source-0.0.10.zip) · [Preflight](https://github.com/Desolate-Jix/agent-gui-runtime/releases/download/amadeus-extension-v0.0.10/preflight.json) · [Verification scope](https://github.com/Desolate-Jix/agent-gui-runtime/blob/amadeus-extension-v0.0.10/docs/releases/AMADEUS_CONNECTOR_0010.md)
 
-These task examples come from existing controlled Runtime tests:
+## A. Share Learning Studio with Pi
 
-- **Browser:** enter a search term, inspect the results and open the target page.
-- **Notepad:** enter or edit text, then save it to a specified file.
-- **7-Zip:** open a folder, enter a subfolder and return to its parent.
+From the installed Runtime folder in PowerShell, run setup once. On subsequent launches, run the last two lines. Use a private random URL-safe local token of 32–256 characters, such as the output of `secrets.token_urlsafe(32)`. Keep it out of chat, URLs and logs.
 
-It is intended for people who repeatedly click, enter text, or inspect pages and folders in Windows apps. Different apps and interfaces still need validation; these Runtime examples do not mean every scenario has been verified with the current Amadeus extension. Direct Amadeus/Pi evidence includes 7-Zip folder navigation and review/continue in historical versions. See the compatibility section below for exact versions and scope.
+```powershell
+.\scripts\setup_function_learning.ps1 -NoLaunch
+$env:AGENT_GUI_MCP_TOKEN = [System.Net.NetworkCredential]::new('', (Read-Host 'Local MCP token' -AsSecureString)).Password
+.\scripts\start_function_learning.ps1 -Mode agent -Port 17665
+```
 
-## What do you need?
+- For an authorized desktop task, append `-AllowLocalInput` to the launch command. Input is disabled by default. Enabling it also disables automatic risk interception. This grants no permission to submit forms, pay or perform unrelated actions.
+- Open the printed **Learning Studio** address, enable **Automatically learn and reuse completed fixed actions** and keep the service running. Use the same data directory each time. If you use a custom library, pass the same `-DataRoot` to setup and startup. Never run two input owners on one desktop.
+- Connect Pi as described below. In a test window, try “Open the View menu and zoom in once. Keep the text unchanged.” On a second document try “Make this note one level larger.” Pi checks the current app, original images and receipts. A matching draft needs a successful trial and a result check. Ambiguous matches, changed controls or incomplete evidence may require fresh recognition or a stop. Check the library to see what was actually saved.
+- This service uses `agent_current`. Pi needs access to the actual images and must be able to return correctly bound targets. No separate Runtime vision key is needed for this route. **GPT Live is optional and off by default.** It needs a separately authorized observer. The connector provides no observer, recording service or Live credentials.
 
-- **A Windows computer and a compatible Amadeus build.** This extension connects to the Pi execution agent.
-- **GUI Runtime, installed and started separately.** The extension does not include Runtime or start it for you.
-- **Model API and local connection configuration.** This extension uses external model APIs, so no local GPU or model-weight download is needed. Screenshots and task information go to your chosen model services, which may charge API fees. Configure the local connection token separately from model API keys.
+## B. Keep using an external vision API
 
-Configure the connection and explicitly authorize desktop input before starting a task. Disabling or uninstalling the extension does not stop or uninstall Runtime, or delete its data. Installation, configuration and version compatibility details follow.
-
-## Downloads and compatibility
-
-- [Connector 0.0.9 release](https://github.com/Desolate-Jix/agent-gui-runtime/releases/tag/amadeus-extension-v0.0.9)
-- [Connector wheel: amadeus_agent_gui_runtime-0.0.9-py3-none-any.whl](https://github.com/Desolate-Jix/agent-gui-runtime/releases/download/amadeus-extension-v0.0.9/amadeus_agent_gui_runtime-0.0.9-py3-none-any.whl)
-- [Connector source: extension-source-0.0.9.zip](https://github.com/Desolate-Jix/agent-gui-runtime/releases/download/amadeus-extension-v0.0.9/extension-source-0.0.9.zip)
-- [Author preflight: preflight.json](https://github.com/Desolate-Jix/agent-gui-runtime/releases/download/amadeus-extension-v0.0.9/preflight.json)
-- [Recommended Runtime 0.1.11 Windows installer](https://github.com/Desolate-Jix/agent-gui-runtime/releases/download/instant-v0.1.11/AgentGUIRuntimeExecution-Setup.exe)
-  and [Runtime release/checksums](https://github.com/Desolate-Jix/agent-gui-runtime/releases/tag/instant-v0.1.11)
-
-Install the Runtime yourself on the Windows computer running Amadeus, then
-import the connector wheel. See the [Runtime installation guide](https://github.com/Desolate-Jix/agent-gui-runtime/blob/instant-v0.1.11/README.md#quick-start).
-The connector and Runtime have independent version numbers and release tags;
-connector 0.0.9 does not update Runtime 0.1.11.
-
-| Combination or capability | Supported scope and evidence |
-| --- | --- |
-| Runtime 0.1.11 + connector 0.0.9 | Recommended Runtime and this connector. Inspect the actual running service and the scope of its validation evidence before input; a version pair alone does not prove installed GUI execution. |
-| Runtime 0.1.6 + connector 0.0.4 | Historical controlled installed Pi evidence covers four navigation steps, explicit TEST double refusal, Main review/continue and cleanup. It does not validate the 0.0.9/0.1.11 combination. |
-| Minimum protocol contract | 0.1.6 introduced the authenticated HTTP MCP entry point and pre-action review needed by this connector route; the running service must also supply field-review/continue. This protocol floor does not qualify every later Runtime, including all future 0.1.x releases. |
-| Runtime 0.1.5 or earlier | Not usable by this HTTP connector: 0.1.5 has no HTTP MCP entry point, even though field-result review existed there. |
-| Runtime 0.1.7 current-Agent mode | Not qualified through Amadeus by this connector. This Skill supports the existing **external API route** only. |
-| Later Runtime or Amadeus versions | Compatibility is not assumed. A maintainer must manually check the actual version, native HTTP/Skill support, required tools and command schemas, authentication and cleanup/review contracts. No automatic compatibility probe is supplied. |
-
-The recorded Amadeus baseline is upstream `9547f39` / `0.17.1-alpha.1` with native
-Pi 1.2.0. The [historical evidence and its limits](https://github.com/Desolate-Jix/agent-gui-runtime/blob/instant-v0.1.6/docs/verification/MAIN_PRE_ACTION_REVIEW_20261023.md)
-are separate from the [historical 0.0.5 author validation record](https://github.com/Desolate-Jix/agent-gui-runtime/blob/amadeus-extension-v0.0.5/docs/verification/AMADEUS_CONNECTOR_005_20261026.md)
-and independent store review. Do not treat a release number or preflight success
-as proof of desktop execution.
-
-## What runs where
-
-| Component | Responsibility |
-| --- | --- |
-| Amadeus / Pi | Plans the task, owns its approval UI and uses its native HTTP MCP client. |
-| Connector 0.0.9 | Resource-only connection declaration and Skill; no launcher, executable selector, model weights or Runtime dependencies. |
-| Local Runtime | Provides the authenticated loopback service, vision/Decision configuration, input gates, receipts and host cleanup. It is installed and started independently. |
-
-The Host uses Python 3.12. The Runtime API setup defaults new environments to
-Python 3.12, retains supported Python 3.11 environments and requires **no local
-GPU or model-weight download**. Optional local-model setup has its separate
-Python 3.11 contract and is outside this connector's supported route. A shared
-Python minor version does not mean sharing a virtual environment; each
-component keeps its locked dependencies.
-
-## Start the local Runtime
+Use this alternative if you already run a separate vision and Decision service. The existing connection fields still apply. This route alone does not open the shared Studio. Do not start both examples on the same port.
 
 Install the Runtime first. Install `uv` if setup requests it. Copy
 `configs/vision-api-openai-luna.example.json` and
@@ -124,8 +81,8 @@ a public bind, tunnel or reverse proxy.
 ## Install and connect
 
 1. Use an Amadeus build with native Streamable HTTP MCP and Skill contributions;
-   check its actual installed version against the recorded baseline above.
-2. Download and install the **0.0.9 wheel** in Settings → Extensions. Inspect its
+   compare your installed build with the linked verification scope.
+2. Download and install the **0.0.10 wheel** in Settings → Extensions. Inspect its
    identity and disclosure; installation starts disabled.
 3. Set `runtime_url` to `http://127.0.0.1:17665/mcp`, or the port you selected.
    Use only your trusted local Runtime. Set secret `connection_token` to the
@@ -143,6 +100,8 @@ a public bind, tunnel or reverse proxy.
 The connector cannot start, install, upgrade or reconfigure the external
 Runtime and does not receive provider API keys. `network: ["*"]` discloses
 configurable HTTP access; it is not an OS sandbox or desktop authorization.
+
+Before sending input, check the running version, authentication, delivery of original images and review/continue support. Runtime 0.1.6 is the HTTP MCP protocol minimum. Check each later release separately. Learning also needs `instant_memory` and function discovery. Stop if a required capability is missing. Amadeus uses Python 3.12. Runtime uses its own Python 3.11 or 3.12 environment. For a handoff, open the application independently before the task.
 
 ## A small reproducible task
 
@@ -178,8 +137,8 @@ navigation example, not compression/extraction or a performance benchmark.
 
 ## Task, review and cleanup
 
-Use the packaged [Skill](https://github.com/Desolate-Jix/agent-gui-runtime/blob/amadeus-extension-v0.0.9/integrations/amadeus/agent-review-instant/src/amadeus_agent_gui/skills/gui-execution/SKILL.md)
-and [reference](https://github.com/Desolate-Jix/agent-gui-runtime/blob/amadeus-extension-v0.0.9/integrations/amadeus/agent-review-instant/src/amadeus_agent_gui/skills/gui-execution/references/runtime.md).
+Use the packaged [Skill](https://github.com/Desolate-Jix/agent-gui-runtime/blob/amadeus-extension-v0.0.10/integrations/amadeus/agent-review-instant/src/amadeus_agent_gui/skills/gui-execution/SKILL.md)
+and [reference](https://github.com/Desolate-Jix/agent-gui-runtime/blob/amadeus-extension-v0.0.10/integrations/amadeus/agent-review-instant/src/amadeus_agent_gui/skills/gui-execution/references/runtime.md).
 Keep one MCP connection and one input owner for the whole Work. Pending,
 unknown or interrupted input keeps its original request/run/command IDs; never
 replay it with a new ID to extend a wait.
@@ -227,8 +186,8 @@ Pi must not call them to take over the old session or continue its workflow.
 This restriction does not remove Main's bound-image review/continue path in
 the original live session: that path retains the original job and existing
 input gates. For settlement diagnostics and migration from Runtime 0.1.8, see
-the [Runtime settlement recovery guide](https://github.com/Desolate-Jix/agent-gui-runtime/blob/instant-v0.1.11/docs/RUNTIME_018_SETTLEMENT_RECOVERY.md).
-Runtime 0.1.11 also fixes release of an initialized HTTP owner before any
+the [Runtime settlement recovery guide](https://github.com/Desolate-Jix/agent-gui-runtime/blob/instant-v0.1.14/docs/RUNTIME_018_SETTLEMENT_RECOVERY.md).
+Runtime 0.1.11 fixed release of an initialized HTTP owner before any
 Runtime start attempt. DELETE can accept `cleanup_verified=false` only when the
 server's lifecycle evidence proves no start attempt, attached resources or
 pending work. Initial phase or `host_alive=false` alone is insufficient. Any
@@ -249,7 +208,11 @@ Keep original evidence; an unknown settlement is not proof that no input ran.
 
 ## Version changes and installation scope
 
-**0.0.9** makes the store title, description and bilingual introduction easier to understand: what desktop tasks Runtime can help with, why to install it, and what setup is needed. Connection fields, permissions, HTTP transport and execution/review behavior are unchanged from 0.0.8. Existing 0.0.8 settings need no migration. Runtime remains a separate installation; 0.1.11 is still recommended. This is a documentation/metadata update, with no new GUI performance or compatibility claim.
+**0.0.10** restores installation requirements in both store descriptions and adds instructions for Pi to discover, try and reuse learned actions with Runtime 0.1.14. Connection fields and permissions are unchanged.
+
+### Earlier releases
+
+**0.0.9** makes the store title, description and bilingual introduction easier to understand: what desktop tasks Runtime can help with, why to install it, and what setup is needed. Connection fields, permissions, HTTP transport and execution/review behavior are unchanged from 0.0.8. Existing 0.0.8 settings need no migration. Runtime remains a separate installation; 0.1.11 was recommended at the time. This is a documentation/metadata update, with no new GUI performance or compatibility claim.
 
 Previous release:
 
