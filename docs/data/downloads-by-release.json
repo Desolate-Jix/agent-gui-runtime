@@ -127,11 +127,11 @@
     {
       "tag": "amadeus-extension-v0.0.8",
       "published_at": "2026-10-28T01:17:32Z",
-      "downloads": 28,
+      "downloads": 29,
       "components": {
         "installer": 0,
         "update": 0,
-        "extension": 28
+        "extension": 29
       }
     },
     {
@@ -147,11 +147,11 @@
     {
       "tag": "amadeus-extension-v0.0.9",
       "published_at": "2026-11-06T02:06:48Z",
-      "downloads": 7,
+      "downloads": 8,
       "components": {
         "installer": 0,
         "update": 0,
-        "extension": 7
+        "extension": 8
       }
     },
     {
@@ -177,9 +177,9 @@
     {
       "tag": "instant-v0.1.14",
       "published_at": "2026-12-24T07:19:19Z",
-      "downloads": 5,
+      "downloads": 6,
       "components": {
-        "installer": 3,
+        "installer": 4,
         "update": 2,
         "extension": 0
       }
@@ -187,11 +187,11 @@
     {
       "tag": "amadeus-extension-v0.0.10",
       "published_at": "2026-12-24T08:25:58Z",
-      "downloads": 0,
+      "downloads": 3,
       "components": {
         "installer": 0,
         "update": 0,
-        "extension": 0
+        "extension": 3
       }
     }
   ]
