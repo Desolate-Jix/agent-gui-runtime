@@ -262,5 +262,11 @@
     "installer": 61,
     "update": 14,
     "extension": 75
+  },
+  {
+    "date": "2026-12-25",
+    "installer": 62,
+    "update": 14,
+    "extension": 78
   }
 ]
